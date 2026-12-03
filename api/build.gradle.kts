@@ -16,7 +16,7 @@ dependencies {
     // Spigot rather than Paper on purpose: anything that compiles here exists on every server
     // the plugin supports, from Spigot 1.21 to Paper and Folia 26.x.
     compileOnly("org.spigotmc:spigot-api:1.21.11-R0.1-SNAPSHOT")
-    compileOnlyApi("org.jspecify:jspecify:1.0.0")
+    compileOnlyApi("org.jspecify:jspecify:1.0.1")
 }
 
 java {

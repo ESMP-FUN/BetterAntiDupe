@@ -2,7 +2,8 @@ package com.esmpfun.antidupe.metrics
 
 import dev.faststats.Attributes
 import dev.faststats.ErrorTracker
-import dev.faststats.bukkit.BukkitContext
+import dev.faststats.FastStatsContext
+import dev.faststats.bukkit.FastStatsBukkit
 import dev.faststats.data.Metric
 import org.bukkit.plugin.java.JavaPlugin
 import java.util.logging.Level
@@ -10,7 +11,7 @@ import java.util.logging.Logger
 
 /** Nothing sent identifies a server or a player: no IPs, names, UUIDs or item data. */
 class MetricsService private constructor(
-    private val context: BukkitContext,
+    private val context: FastStatsContext,
     private val errorTracker: ErrorTracker?,
     private val logger: Logger
 ) {
@@ -68,7 +69,7 @@ class MetricsService private constructor(
                     .map { (label, _) -> label }
                     .toTypedArray()
 
-                val factory = BukkitContext.Factory(plugin, TOKEN)
+                val factory = FastStatsBukkit.builder(plugin).token(TOKEN)
                     .metrics { metrics ->
                         metrics
                             .addMetric(Metric.string("storage_backend") { backend })
@@ -95,7 +96,7 @@ class MetricsService private constructor(
                 val errorTracker = if (errorReporting) buildErrorTracker() else null
                 if (errorTracker != null) factory.errorTrackerService(errorTracker)
 
-                val context = factory.create()
+                val context = factory.build()
                 context.ready()
 
                 plugin.logger.info(

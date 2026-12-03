@@ -10,15 +10,15 @@ buildscript {
     dependencies {
         // 7.9.1+ reads Java 25 class files (the Paper 26.x API).
         classpath("com.guardsquare:proguard-gradle:7.10.0")
-        classpath("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.20")
+        classpath("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
     }
     configurations.classpath {
-        resolutionStrategy.force("org.jetbrains.kotlin:kotlin-metadata-jvm:2.4.20")
+        resolutionStrategy.force("org.jetbrains.kotlin:kotlin-metadata-jvm:2.5.0")
     }
 }
 
 plugins {
-    kotlin("jvm") version "2.4.20"
+    kotlin("jvm") version "2.5.0"
     id("com.gradleup.shadow") version "9.6.1"
     id("xyz.jpenilla.run-paper") version "3.1.0"
 }
@@ -107,7 +107,7 @@ project(":common") {
         // kotlinx-coroutines-reactive. Lettuce declares it optional, so it is not pulled transitively
         // and must be listed here or the Redis backend dies with NoClassDefFoundError on enable.
         "implementation"("org.jetbrains.kotlinx:kotlinx-coroutines-reactive:1.11.0")
-        "implementation"("io.lettuce:lettuce-core:7.7.0.RELEASE")
+        "implementation"("io.lettuce:lettuce-core:7.9.0.RELEASE")
         // Every Paper and Spigot server ships sqlite-jdbc, and the plugin class loader asks the server
         // first, so a shaded copy was never loaded. Compiled against the oldest bundled version.
         "compileOnly"("org.xerial:sqlite-jdbc:3.49.1.0")
@@ -115,7 +115,7 @@ project(":common") {
         // Update checking and verified install staging. Falls back to plain text without Adventure.
         "implementation"("com.github.darkstarworks.PluginPulse:pluginpulse-core:v0.8.0")
         // Anonymous usage metrics and (opt-in) error reporting, both switchable in config.yml.
-        "implementation"("dev.faststats.metrics:bukkit:0.28.0")
+        "implementation"("dev.faststats.metrics:bukkit:0.33.0")
     }
 }
 

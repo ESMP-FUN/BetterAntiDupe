@@ -11,6 +11,7 @@ import io.lettuce.core.api.coroutines
 import io.lettuce.core.api.coroutines.RedisCoroutinesCommands
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -180,7 +181,11 @@ class RedisLedgerStorage internal constructor(
     override suspend fun getRecentAcquisitions(player: UUID, material: Material, windowMs: Long): Int {
         val recentKey = "$KEY_RECENT$player:${material.name}"
         val cutoff = System.currentTimeMillis() - windowMs
-        val members = redis.zrangebyscore(recentKey, Range.create(cutoff.toDouble(), Double.POSITIVE_INFINITY)).toList()
+        // The coroutine API dropped ZRANGEBYSCORE and ZREVRANGE in favour of ZRANGE ... BYSCORE/REV,
+        // which needs Redis 6.2. The async calls keep older Redis servers working.
+        @Suppress("DEPRECATION")
+        val members = connection.async()
+            .zrangebyscore(recentKey, Range.create(cutoff.toDouble(), Double.POSITIVE_INFINITY)).await()
         var total = 0
         for (m in members) { m.substringBefore(':').toIntOrNull()?.let { if (it > 0) total += it } }
         return total
@@ -188,7 +193,8 @@ class RedisLedgerStorage internal constructor(
 
     override suspend fun getPlayerEntries(player: UUID, limit: Long, offset: Long): List<LedgerEntry> {
         val key = "${KEY_PLAYER_ENTRIES}$player:entries"
-        val ids = redis.zrevrange(key, offset, offset + limit - 1).toList()
+        @Suppress("DEPRECATION")
+        val ids = connection.async().zrevrange(key, offset, offset + limit - 1).await()
         return ids.mapNotNull { getEntry(UUID.fromString(it)) }
     }
 
