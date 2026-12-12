@@ -68,7 +68,11 @@ class WorldStock(
      * items are left out, so an old dupe can be missed but no honest take reads as one.
      */
     suspend fun seedIfNeeded(players: Set<UUID>) {
-        if (storage.adjustWorldStock(SEED_MARKER, Material.AIR, 1) == 1) {
+        val claimed = storage.adjustWorldStock(SEED_MARKER, Material.AIR, 1) == 1
+        // A count cut short by a crash would read later takes as dupes; running it again only errs high.
+        val unfinished = !claimed && storage.adjustWorldStock(SEED_MARKER, SEED_PROGRESS, 0) == SEED_RUNNING
+        if (claimed || unfinished) {
+            storage.setWorldStock(SEED_MARKER, SEED_PROGRESS, SEED_RUNNING)
             val totals = HashMap<Pair<UUID, Material>, Int>()
             for (player in players) {
                 var offset = 0L
@@ -85,6 +89,7 @@ class WorldStock(
                 storage.adjustWorldStock(key.first, key.second, amount)
                 seeded++
             }
+            storage.setWorldStock(SEED_MARKER, SEED_PROGRESS, SEED_DONE)
             logger.info("[Ledger] Counted items already stored away from existing history ($seeded owner and item pairs)")
         }
         ready = true
@@ -93,6 +98,9 @@ class WorldStock(
     companion object {
         /** Claims the one-time history count for every server sharing the storage. */
         val SEED_MARKER: UUID = UUID(0L, 0L)
+        private val SEED_PROGRESS = Material.STONE
+        private const val SEED_RUNNING = 1
+        private const val SEED_DONE = 2
         private const val PAGE = 500L
         private val FRESH_SOURCES = listOf("MINE:", "MOB_DEATH:", "LOOT_TABLE")
 

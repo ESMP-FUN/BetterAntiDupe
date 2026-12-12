@@ -91,6 +91,20 @@ class WorldStockTest {
     }
 
     @Test
+    fun `a history count cut short runs again on the next start`() = runBlocking {
+        val storage = MemoryLedgerStorage(Logger.getAnonymousLogger())
+        storage.appendBuilt(alice, LedgerAction.CONTAINER_PUT, block, -10, LedgerMetadata())
+        storage.adjustWorldStock(WorldStock.SEED_MARKER, Material.AIR, 1)
+        storage.setWorldStock(WorldStock.SEED_MARKER, Material.STONE, 1)
+        val ws = stock(storage, mutableListOf()).also { it.ready = false }
+
+        ws.seedIfNeeded(setOf(alice))
+        ws.seedIfNeeded(setOf(alice))
+
+        assertEquals(10, storage.adjustWorldStock(alice, block, 0))
+    }
+
+    @Test
     fun `drawing down takes only what was stored, quietly`() = runBlocking {
         val alerts = mutableListOf<Alert>()
         val storage = MemoryLedgerStorage(Logger.getAnonymousLogger())
