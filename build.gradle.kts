@@ -24,7 +24,7 @@ plugins {
 }
 
 group = "com.esmpfun"
-version = "4.9.5"
+version = "4.10.0"
 project(":api").version = version
 
 // ============================================================================

@@ -2,7 +2,7 @@
 
 All notable changes to BetterAntiDupe will be documented in this file.
 
-## [Unreleased]
+## [4.10.0] - 2026-12-13
 
 ### Added
 - **Supports Minecraft 26.4.** The plugin now uses Paper's 26.4 support when it finds it, and every check was looked over against what 26.4 adds: frostbites and their ice balls, brittle ice and icicles, the new jukebox menu, data-driven dispensers and keyboard control of menus. Nothing new opens a way to duplicate items. A jukebox playing the music discs from the chest on top of it is left alone, since the discs only swap between those two blocks and keep their mark.
