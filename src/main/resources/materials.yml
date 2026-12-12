@@ -25,6 +25,9 @@
 tracked_materials:
   - DIAMOND_BLOCK
   - NETHERITE_INGOT
+  # Nine ingots in one block: without it, blocks could be copied unseen and
+  # crafted back into ingots that look honestly made.
+  - NETHERITE_BLOCK
   - BEACON
   - ENCHANTED_GOLDEN_APPLE
   - SHULKER_BOX
@@ -61,5 +64,6 @@ alert_thresholds:
   NETHER_STAR: 1
   ELYTRA: 1
   NETHERITE_INGOT: 2
+  NETHERITE_BLOCK: 1
   DIAMOND_BLOCK: 3
   default: 5

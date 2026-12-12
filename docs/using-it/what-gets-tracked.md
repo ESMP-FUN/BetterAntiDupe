@@ -2,7 +2,11 @@
 
 The plugin keeps a record of a short list of valuable items. Out of the box that is:
 
-`DIAMOND_BLOCK`, `NETHERITE_INGOT`, `BEACON`, `ENCHANTED_GOLDEN_APPLE`, `SHULKER_BOX`, `ELYTRA`, `NETHER_STAR`
+`DIAMOND_BLOCK`, `NETHERITE_INGOT`, `NETHERITE_BLOCK`, `BEACON`, `ENCHANTED_GOLDEN_APPLE`, `SHULKER_BOX`, `ELYTRA`, `NETHER_STAR`
+
+{% hint style="info" %}
+**Track the block form of anything you track.** If netherite ingots are tracked but netherite blocks are not, a duper can turn nine ingots into a block, copy the blocks where nobody is counting, and craft them back into ingots that look honestly made. Servers set up before 4.10 should add `NETHERITE_BLOCK` to their own `materials.yml`; the file is never overwritten.
+{% endhint %}
 
 Shulker boxes of **every** colour are always tracked, even if you remove them from the list. They are how duped goods get moved around, so they stay watched.
 
@@ -51,6 +55,7 @@ alert_thresholds:
   ENCHANTED_GOLDEN_APPLE: 1
   ELYTRA: 1
   NETHERITE_INGOT: 2
+  NETHERITE_BLOCK: 1
   DIAMOND_BLOCK: 3
   default: 5
 ```
