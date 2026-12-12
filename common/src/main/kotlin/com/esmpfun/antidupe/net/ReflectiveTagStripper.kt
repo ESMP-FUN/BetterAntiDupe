@@ -73,6 +73,36 @@ class ReflectiveTagStripper(
         .getOrElse { craftItemStackClass.getMethod("asBukkitCopy", Class.forName("net.minecraft.world.item.ItemInstance")) }
     private val asNMSCopy = craftItemStackClass.getMethod("asNMSCopy", org.bukkit.inventory.ItemStack::class.java)
 
+    // A plain item (no data at all beyond its type and count) has nothing to strip, and turning it
+    // into a Bukkit copy on the network thread for every slot of every packet is costly.
+    private val componentsPatch = runCatching { nmsItemClass.getMethod("getComponentsPatch") }.getOrNull()
+    private val patchIsEmpty = runCatching { componentsPatch?.returnType?.getMethod("isEmpty") }.getOrNull()
+
+    private fun isPlainItem(nmsItem: Any): Boolean = try {
+        val patch = componentsPatch?.invoke(nmsItem)
+        patch != null && patchIsEmpty?.invoke(patch) == true
+    } catch (e: Throwable) {
+        false
+    }
+
+    // Block entities a client draws items for (shelves, campfires) send those items as raw NBT, in
+    // their own update packet and inside chunk packets, with no ItemStack to strip.
+    private val compoundTagClass: Class<*>? =
+        listOf("net.minecraft.nbt.CompoundTag", "net.minecraft.nbt.NBTTagCompound")
+            .firstNotNullOfOrNull { runCatching { Class.forName(it) }.getOrNull() }
+    private val listTagClass: Class<*>? =
+        listOf("net.minecraft.nbt.ListTag", "net.minecraft.nbt.NBTTagList")
+            .firstNotNullOfOrNull { runCatching { Class.forName(it) }.getOrNull() }
+    private val compoundEntries: Field? = compoundTagClass?.declaredFields
+        ?.firstOrNull { !Modifier.isStatic(it.modifiers) && Map::class.java.isAssignableFrom(it.type) }
+        ?.apply { isAccessible = true }
+    private val listEntries: Field? = listTagClass?.declaredFields
+        ?.firstOrNull { !Modifier.isStatic(it.modifiers) && List::class.java.isAssignableFrom(it.type) }
+        ?.apply { isAccessible = true }
+    private val compoundCopy = compoundTagClass?.methods
+        ?.firstOrNull { it.name == "copy" && it.parameterCount == 0 && it.returnType == compoundTagClass }
+    private val targetKeyNames: Set<String> = targetKeys.map { it.toString() }.toSet()
+
     // Spigot before 26.1 names some of these differently, so both names are listed.
     private val targetPackets = setOf(
         "ClientboundContainerSetSlotPacket", "PacketPlayOutSetSlot",
@@ -201,6 +231,16 @@ class ReflectiveTagStripper(
                     }
                     msg
                 }
+            } else if (name in TAG_PACKETS) {
+                try { rewriteTagPacket(msg) ?: msg } catch (e: Throwable) {
+                    if (loggedPacketNames.add(name)) {
+                        logger.warning("[TagStripper] Could not take the owner mark out of a shelf or campfire the" +
+                            " server sent to a player, so it may show up in their game client. Tracking and dupe" +
+                            " detection still work as normal. Please report this with your server version and" +
+                            " these details: $name, ${e.message}")
+                    }
+                    msg
+                }
             } else if (name in targetPackets) {
                 try { rewritePacket(msg) ?: msg } catch (e: Throwable) {
                     if (loggedPacketNames.add(name)) {
@@ -242,7 +282,9 @@ class ReflectiveTagStripper(
         var changed = false
         val out = ArrayList<Any?>()
         for (p in subPackets) {
-            val replaced = if (p != null && p.javaClass.simpleName in targetPackets) {
+            val replaced = if (p != null && p.javaClass.simpleName in TAG_PACKETS) {
+                try { rewriteTagPacket(p) } catch (e: Throwable) { null }
+            } else if (p != null && p.javaClass.simpleName in targetPackets) {
                 try { rewritePacket(p) } catch (e: Throwable) {
                     if (loggedPacketNames.add(p.javaClass.simpleName)) {
                         logger.warning("[TagStripper] Could not take the owner mark out of something the server" +
@@ -353,8 +395,88 @@ class ReflectiveTagStripper(
                 .apply { isAccessible = true }
         }
 
+    /**
+     * A block entity update carries one tag and is rebuilt around a stripped copy. A chunk carries
+     * a list of them; the stripped copies are swapped into that list, since the chunk packet is
+     * built for this send and rebuilding it would lose Paper's own state on it.
+     */
+    private fun rewriteTagPacket(msg: Any): Any? {
+        val tagType = compoundTagClass ?: return null
+        val cls = msg.javaClass
+        val fields = instanceFieldCache.computeIfAbsent(cls) { collectInstanceFields(cls) }
+        val tagField = fields.firstOrNull { it.type == tagType }
+        if (tagField != null) {
+            val stripped = strippedCopy(tagField.get(msg) ?: return null) ?: return null
+            return if (cls.isRecord) reconstructRecord(msg, cls, mapOf(tagField.name to stripped))
+                else reconstructOrMutate(msg, cls, fields, mapOf(tagField.name to stripped))
+        }
+        val dataField = fields.firstOrNull { it.type.simpleName == "ClientboundLevelChunkPacketData" } ?: return null
+        val data = dataField.get(msg) ?: return null
+        val dataFields = instanceFieldCache.computeIfAbsent(data.javaClass) { collectInstanceFields(data.javaClass) }
+        val infoPrefix = data.javaClass.name + "$"
+        val listField = dataFields.firstOrNull {
+            List::class.java.isAssignableFrom(it.type) && it.genericType.typeName.contains(infoPrefix)
+        } ?: return null
+        @Suppress("UNCHECKED_CAST")
+        val infos = listField.get(data) as? MutableList<Any?> ?: return null
+        for (i in infos.indices) {
+            val info = infos[i] ?: continue
+            val infoFields = instanceFieldCache.computeIfAbsent(info.javaClass) { collectInstanceFields(info.javaClass) }
+            val field = infoFields.firstOrNull { it.type == tagType || it.type == java.util.Optional::class.java } ?: continue
+            val raw = field.get(info)
+            val tag = if (raw is java.util.Optional<*>) raw.orElse(null) else raw
+            val stripped = strippedCopy(tag ?: continue) ?: continue
+            val value = if (raw is java.util.Optional<*>) java.util.Optional.of(stripped) else stripped
+            if (info.javaClass.isRecord) infos[i] = reconstructRecord(info, info.javaClass, mapOf(field.name to value))
+            else field.set(info, value)
+        }
+        return null
+    }
+
+    /** A copy of [tag] without our item data, or null when it holds none. */
+    private fun strippedCopy(tag: Any): Any? {
+        if (!tagHasKeys(tag, 0)) return null
+        val copy = compoundCopy?.invoke(tag) ?: return null
+        stripTag(copy, 0)
+        return copy
+    }
+
+    private fun keyMatches(key: String): Boolean =
+        if (stripAll) key.substringBefore(':') !in whitelist else key in targetKeyNames
+
+    private fun tagHasKeys(tag: Any?, depth: Int): Boolean {
+        if (tag == null || depth > MAX_TAG_DEPTH) return false
+        if (compoundTagClass?.isInstance(tag) == true) {
+            val entries = compoundEntries?.get(tag) as? Map<*, *> ?: return false
+            (entries[BUKKIT_VALUES]?.let { compoundEntries.get(it) } as? Map<*, *>)?.let { values ->
+                if (values.keys.any { it is String && keyMatches(it) }) return true
+            }
+            return entries.values.any { tagHasKeys(it, depth + 1) }
+        }
+        if (listTagClass?.isInstance(tag) == true) {
+            return (listEntries?.get(tag) as? List<*>)?.any { tagHasKeys(it, depth + 1) } == true
+        }
+        return false
+    }
+
+    private fun stripTag(tag: Any?, depth: Int) {
+        if (tag == null || depth > MAX_TAG_DEPTH) return
+        if (compoundTagClass?.isInstance(tag) == true) {
+            @Suppress("UNCHECKED_CAST")
+            val entries = compoundEntries?.get(tag) as? MutableMap<String, Any?> ?: return
+            entries[BUKKIT_VALUES]?.let { values ->
+                @Suppress("UNCHECKED_CAST")
+                (compoundEntries.get(values) as? MutableMap<String, Any?>)?.keys?.removeIf { keyMatches(it) }
+            }
+            entries.values.forEach { stripTag(it, depth + 1) }
+        } else if (listTagClass?.isInstance(tag) == true) {
+            (listEntries?.get(tag) as? List<*>)?.forEach { stripTag(it, depth + 1) }
+        }
+    }
+
     /** @return a fresh NMS item with the offending keys removed, or null if nothing to strip. */
     private fun stripItem(nmsItem: Any): Any? {
+        if (isPlainItem(nmsItem)) return null
         val bukkit = asBukkitCopy.invoke(null, nmsItem) as org.bukkit.inventory.ItemStack
         if (!stripBukkitStack(bukkit, 0)) return null
         return asNMSCopy.invoke(null, bukkit)
@@ -489,6 +611,12 @@ class ReflectiveTagStripper(
 
     private companion object {
         const val MAX_RECURSION_DEPTH = 10
+        const val MAX_TAG_DEPTH = 32
+        /** Where Bukkit keeps plugin item data inside the item's custom data. */
+        const val BUKKIT_VALUES = "PublicBukkitValues"
+        val TAG_PACKETS = setOf(
+            "ClientboundBlockEntityDataPacket", "PacketPlayOutTileEntityData", "ClientboundLevelChunkWithLightPacket"
+        )
         val LISTENER_TYPES = setOf("ServerGamePacketListenerImpl", "PlayerConnection")
         val CONNECTION_TYPES = setOf("Connection", "NetworkManager")
     }
