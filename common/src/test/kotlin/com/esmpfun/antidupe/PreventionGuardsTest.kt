@@ -3,6 +3,8 @@ package com.esmpfun.antidupe
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class PreventionGuardsTest {
 
@@ -39,7 +41,14 @@ class PreventionGuardsTest {
     fun `grace covers a round trip and is capped`() {
         assertEquals(1000L, HiddenMenuGuard.graceMs(0))
         assertEquals(1400L, HiddenMenuGuard.graceMs(200))
-        assertEquals(5000L, HiddenMenuGuard.graceMs(10_000))
+        assertEquals(3000L, HiddenMenuGuard.graceMs(10_000))
         assertEquals(1000L, HiddenMenuGuard.graceMs(-1))
+    }
+
+    @Test
+    fun `a click inside the menu ends the grace at once`() {
+        assertTrue(HiddenMenuGuard.inGrace(openedAt = 0, now = 100, pingMs = 50, clickedInMenu = false))
+        assertFalse(HiddenMenuGuard.inGrace(openedAt = 0, now = 100, pingMs = 50, clickedInMenu = true))
+        assertFalse(HiddenMenuGuard.inGrace(openedAt = 0, now = 5_000, pingMs = 9_999, clickedInMenu = false))
     }
 }

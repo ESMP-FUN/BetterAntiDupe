@@ -43,15 +43,13 @@ class RevertedPlacementGuard(
         val replaced = if (event is BlockMultiPlaceEvent) event.replacedBlockStates else listOf(event.blockReplacedState)
         // Spigot's saved copy of a replaced chest is a plain block state, not a container, so
         // every replaced spot is checked once the real block is back.
-        val spots = replaced.map { it.location }
         val player = event.player
-        if (replaced.any { it.type == Material.ROOTED_DIRT }) {
-            for (spot in spots) scheduler.runAtLocationLater(spot, 1L, Runnable { removeRoots(player, spot) })
-            return
-        }
         // The container is restored after this event returns. Run on each spot's own region thread.
-        for (spot in spots) {
-            scheduler.runAtLocationLater(spot, 1L, Runnable { restore(player, spot) })
+        for (state in replaced) {
+            val spot = state.location
+            val fix = if (state.type == Material.ROOTED_DIRT) Runnable { removeRoots(player, spot) }
+                else Runnable { restore(player, spot) }
+            scheduler.runAtLocationLater(spot, 1L, fix)
         }
     }
 

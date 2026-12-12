@@ -14,7 +14,9 @@ import org.bukkit.event.block.Action
 import org.bukkit.event.block.BlockBreakEvent
 import org.bukkit.event.block.BlockPlaceEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
+import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryCloseEvent
+import org.bukkit.event.inventory.InventoryDragEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerCommandPreprocessEvent
@@ -44,25 +46,41 @@ class HiddenMenuGuard(
 ) : Listener {
 
     private val openedAt = ConcurrentHashMap<UUID, Long>()
+    /** Players who clicked inside the menu since it opened, so their game is showing it. */
+    private val clickedIn = ConcurrentHashMap.newKeySet<UUID>()
     private val lastAlertAt = ConcurrentHashMap<UUID, Long>()
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onOpen(event: InventoryOpenEvent) {
         openedAt[event.player.uniqueId] = System.currentTimeMillis()
+        clickedIn.remove(event.player.uniqueId)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onClose(event: InventoryCloseEvent) {
         openedAt.remove(event.player.uniqueId)
+        clickedIn.remove(event.player.uniqueId)
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onMenuClick(event: InventoryClickEvent) {
+        if (openedAt.containsKey(event.whoClicked.uniqueId)) clickedIn.add(event.whoClicked.uniqueId)
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onMenuDrag(event: InventoryDragEvent) {
+        if (openedAt.containsKey(event.whoClicked.uniqueId)) clickedIn.add(event.whoClicked.uniqueId)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onQuit(event: PlayerQuitEvent) {
         openedAt.remove(event.player.uniqueId)
+        clickedIn.remove(event.player.uniqueId)
         lastAlertAt.remove(event.player.uniqueId)
     }
 
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    // Not ignoreCancelled: Bukkit reports every click into the air as already cancelled.
+    @EventHandler(priority = EventPriority.LOWEST)
     fun onInteract(event: PlayerInteractEvent) {
         if (event.action == Action.PHYSICAL) return
         // Not Action.isLeftClick(): that one is Paper-only.
@@ -105,7 +123,7 @@ class HiddenMenuGuard(
             return
         }
         val now = System.currentTimeMillis()
-        if (now - since < graceMs(player.ping)) return
+        if (inGrace(since, now, player.ping, player.uniqueId in clickedIn)) return
         if (!fromClientPacket()) return
         if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)) return
 
@@ -152,7 +170,7 @@ class HiddenMenuGuard(
         private val WORLD_ACTION_PACKETS = setOf(
             "PacketPlayInUseItem", "PacketPlayInBlockPlace", "PacketPlayInUseEntity", "PacketPlayInBlockDig",
             "PacketPlayInHeldItemSlot", "PacketPlayInArmAnimation", "ServerboundPickItemFromBlockPacket",
-            "ServerboundPickItemFromEntityPacket", "ServerboundChatCommandSignedPacket"
+            "ServerboundPickItemFromEntityPacket", "ServerboundChatCommandSignedPacket", "ServerboundChatCommandPacket"
         )
 
         /** Console lines stay English whatever the server language. */
@@ -163,7 +181,7 @@ class HiddenMenuGuard(
         )
 
         private const val BASE_GRACE_MS = 1_000L
-        private const val MAX_GRACE_MS = 5_000L
+        private const val MAX_GRACE_MS = 3_000L
         private const val ALERT_EVERY_MS = 30_000L
 
         /**
@@ -171,6 +189,13 @@ class HiddenMenuGuard(
          * covers a round trip on top of a fixed margin.
          */
         fun graceMs(pingMs: Int): Long = (BASE_GRACE_MS + 2L * pingMs.coerceAtLeast(0)).coerceAtMost(MAX_GRACE_MS)
+
+        /**
+         * A click inside the menu proves the game already shows it, and packets arrive in the
+         * order they were sent, so any world action after that click was made with the menu open.
+         */
+        fun inGrace(openedAt: Long, now: Long, pingMs: Int, clickedInMenu: Boolean): Boolean =
+            !clickedInMenu && now - openedAt < graceMs(pingMs)
 
         private val walker = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
 

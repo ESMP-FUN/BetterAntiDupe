@@ -45,7 +45,9 @@ class DisconnectGuard(private val logger: Logger) : Listener {
         left.remove(event.player.uniqueId)
     }
 
-    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    // Not ignoreCancelled: Bukkit reports every click into the air as already cancelled, and
+    // emptying a bundle into the air is the very action this has to stop.
+    @EventHandler(priority = EventPriority.LOWEST)
     fun onInteract(event: PlayerInteractEvent) {
         if (gone(event.player, event)) stopUsing(event.player)
     }
@@ -64,6 +66,10 @@ class DisconnectGuard(private val logger: Logger) : Listener {
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onDrag(event: InventoryDragEvent) { (event.whoClicked as? Player)?.let { gone(it, event) } }
+
+    /** A queued /sell or /ah sell would hand a plugin items the save already wrote down. */
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onCommand(event: org.bukkit.event.player.PlayerCommandPreprocessEvent) { gone(event.player, event) }
 
     /** True, and the action cancelled, when the player was already saved and removed. */
     private fun gone(player: Player, event: Cancellable): Boolean {

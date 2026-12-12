@@ -183,7 +183,10 @@ class DuperPreventionListener(
         // Carpet-on-piston-arm variant, also used by TNT dupers: the rail or carpet sits on the
         // head block, which never appears in event.blocks, and a plain retract moves nothing at
         // all, yet pulling the arm back is exactly what dislodges and dupes it.
-        val aboveHead = event.block.getRelative(event.direction).getRelative(BlockFace.UP)
+        // getDirection() is the pull direction while a sticky piston drags a block, which points
+        // away from the head, so the head is found from the way the piston faces.
+        val facing = (event.block.blockData as? org.bukkit.block.data.Directional)?.facing ?: event.direction
+        val aboveHead = event.block.getRelative(facing).getRelative(BlockFace.UP)
         if (!preventTnt) {
             markRailCarpetDrops(event.blocks, aboveHead)
             return
