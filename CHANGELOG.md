@@ -6,6 +6,10 @@ All notable changes to BetterAntiDupe will be documented in this file.
 
 ### Added
 - **Supports Minecraft 26.4.** The plugin now uses Paper's 26.4 support when it finds it, and every check was looked over against what 26.4 adds: frostbites and their ice balls, brittle ice and icicles, the new jukebox menu, data-driven dispensers and keyboard control of menus. Nothing new opens a way to duplicate items. A jukebox playing the music discs from the chest on top of it is left alone, since the discs only swap between those two blocks and keep their mark.
+- **Stops the "bundle dupe".** A cheat client could jam its own connection so the server saved the player and took them out of the world while their game kept sending actions, and a bundle being emptied kept dropping its contents after the save. Once a player has left, nothing they still send can use, drop or move an item. Paper fixed part of this in 26.2; this covers every version. New setting `prevent-disconnect-dupers`, on by default.
+
+### Fixed
+- **Hanging roots copied when a hoe use is blocked.** Using a hoe on rooted dirt where a land claim or region plugin forbids building dropped hanging roots while the dirt came back, so every click gave another one. `prevent-reverted-placement-dupers` now removes those roots too.
 
 ## [4.9.5] - 2026-11-21
 

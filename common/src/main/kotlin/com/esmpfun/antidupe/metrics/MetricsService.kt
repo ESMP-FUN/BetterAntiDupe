@@ -64,6 +64,7 @@ class MetricsService private constructor(
                     "container-desync" to "prevent-container-desync-dupers",
                     "hidden-menu" to "prevent-hidden-menu-dupers",
                     "reverted-placement" to "prevent-reverted-placement-dupers",
+                    "disconnect" to "prevent-disconnect-dupers",
                     "shutdown" to "prevent-shutdown-dupers"
                 ).filter { (_, key) -> config.getBoolean(key, true) }
                     .map { (label, _) -> label }

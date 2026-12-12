@@ -625,6 +625,7 @@ class BetterAntiDupe : JavaPlugin() {
         val desync = config.getBoolean("prevent-container-desync-dupers", true)
         val hiddenMenu = config.getBoolean("prevent-hidden-menu-dupers", true)
         val reverted = config.getBoolean("prevent-reverted-placement-dupers", true)
+        val disconnect = config.getBoolean("prevent-disconnect-dupers", true)
         reportPaperDupeSettings(rail, carpet, gravity, tnt)
         if (rail || carpet || gravity || tnt || desync) {
             server.pluginManager.registerEvents(
@@ -633,11 +634,12 @@ class BetterAntiDupe : JavaPlugin() {
         }
         if (hiddenMenu) server.pluginManager.registerEvents(HiddenMenuGuard(logger, ::dispatchAlert), this)
         if (reverted) server.pluginManager.registerEvents(RevertedPlacementGuard(scheduler, logger, ::dispatchAlert), this)
+        if (disconnect) server.pluginManager.registerEvents(DisconnectGuard(logger), this)
         val active = listOfNotNull(
             "rail".takeIf { rail }, "carpet".takeIf { carpet },
             "gravity".takeIf { gravity }, "tnt".takeIf { tnt },
             "container-desync".takeIf { desync }, "hidden-menu".takeIf { hiddenMenu },
-            "reverted-placement".takeIf { reverted }
+            "reverted-placement".takeIf { reverted }, "disconnect".takeIf { disconnect }
         )
         if (active.isEmpty()) logger.info("Duper prevention fully disabled in config")
         else logger.info("✓ Duper prevention active: ${active.joinToString(", ")}")

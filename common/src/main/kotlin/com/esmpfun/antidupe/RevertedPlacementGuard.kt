@@ -26,6 +26,9 @@ import java.util.logging.Logger
  * the place event fires. When any plugin cancels that event the container comes back: on Paper
  * still full, on Spigot empty. Either way one tick later the world is put back as it was: the
  * container holds its items and nothing extra lies on the ground.
+ *
+ * PaperMC/Paper#13536 is the same leak for a hoe on rooted dirt: the hanging roots drop before
+ * the event, the dirt comes back, and the roots stay on the ground, as often as the player clicks.
  */
 class RevertedPlacementGuard(
     private val scheduler: PlatformScheduler,
@@ -42,6 +45,10 @@ class RevertedPlacementGuard(
         // every replaced spot is checked once the real block is back.
         val spots = replaced.map { it.location }
         val player = event.player
+        if (replaced.any { it.type == Material.ROOTED_DIRT }) {
+            for (spot in spots) scheduler.runAtLocationLater(spot, 1L, Runnable { removeRoots(player, spot) })
+            return
+        }
         // The container is restored after this event returns. Run on each spot's own region thread.
         for (spot in spots) {
             scheduler.runAtLocationLater(spot, 1L, Runnable { restore(player, spot) })
@@ -100,6 +107,33 @@ class RevertedPlacementGuard(
         }
         if (removed > 0 || returned > 0) report(player, block.type, spot, removed, returned)
     }
+
+    private fun removeRoots(player: Player, spot: Location) {
+        val block = spot.block
+        if (block.type != Material.ROOTED_DIRT) return
+        // The roots pop out of whichever face was clicked, half a block or so beyond it.
+        val box = BoundingBox.of(block).expand(1.0)
+        val roots = block.world.getNearbyEntities(box) {
+            it is Item && it.isValid && it.ticksLived <= 2 && it.itemStack.type == Material.HANGING_ROOTS
+        }
+        if (roots.isEmpty()) return
+        if (ApiEvents.stepAside(Protection.REVERTED_PLACEMENT, player, spot)) return
+        var removed = 0
+        for (item in roots) {
+            removed += (item as Item).itemStack.amount
+            item.remove()
+        }
+        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement")
+        val now = System.currentTimeMillis()
+        val prev = lastRootsLogAt.get()
+        if (now - prev < 10_000 || !lastRootsLogAt.compareAndSet(prev, now)) return
+        logger.warning("[DuperPrevention] ${player.name} used a hoe on rooted dirt where they may not build, at " +
+            "${spot.world?.name},${spot.blockX},${spot.blockY},${spot.blockZ}. The dirt came back, so the $removed " +
+            "hanging roots it dropped were removed.")
+    }
+
+    // Each click repeats it, so one console line per 10 seconds is plenty.
+    private val lastRootsLogAt = java.util.concurrent.atomic.AtomicLong(0)
 
     private fun report(player: Player, type: Material, spot: Location, removed: Int, returned: Int) {
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement")

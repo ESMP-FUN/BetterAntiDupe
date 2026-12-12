@@ -83,6 +83,18 @@ When the last eye of ender goes into an end portal frame, the portal replaces wh
 
 The plugin puts it all back the moment it happens: the container keeps its items and nothing extra is left on the ground. Staff get a low-priority alert, because an innocent player can trigger it too.
 
+The same happens with a hoe on rooted dirt where the player may not build: the dirt comes back, but the hanging roots it dropped used to stay on the ground, once for every click. Those roots are removed as well.
+
+</details>
+
+<details>
+
+<summary><strong>Bundle dupes after leaving</strong> (<code>prevent-disconnect-dupers</code>)</summary>
+
+A cheat client can jam its own connection so the server saves the player and takes them out of the world while their game is still sending actions. Anything that leaves their inventory after that save, such as the contents of a bundle they were emptying, would exist twice: once in the saved inventory and once on the ground.
+
+Once a player has left, nothing they still send can use, drop or move an item, and an item they were using (like a bundle being emptied) stops. Paper fixed part of this in 26.2; the setting covers every version. Costs nothing for normal players.
+
 </details>
 
 ## Caught: everything else

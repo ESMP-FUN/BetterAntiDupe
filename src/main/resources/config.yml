@@ -208,7 +208,19 @@ prevent-hidden-menu-dupers: true
 # frame with a container where the portal would appear. The plugin puts it
 # all back, so the container keeps its items and nothing is doubled. Staff get
 # a low-priority alert.
+# The same goes for a hoe on rooted dirt where the player may not build: the
+# dirt comes back but the hanging roots it dropped stayed on the ground, as
+# many times as the player clicked. Those roots are removed too.
 prevent-reverted-placement-dupers: true
+
+# Stop a player who has already left the server from still using or dropping
+# items. A cheat client can jam its own connection so the server saves the
+# player and takes them out of the world while their game keeps sending
+# actions. Anything that leaves their inventory after that save, like the
+# contents of a bundle they were emptying, exists twice: once in the saved
+# inventory and once on the ground. This is the "bundle dupe". Paper fixed part
+# of it in 26.2; this covers every version. Costs nothing for normal players.
+prevent-disconnect-dupers: true
 
 # Close every open window when the server starts shutting down. On restart the
 # server saves player data and world data as two separate steps, and an item
