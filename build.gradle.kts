@@ -37,9 +37,7 @@ project(":api").version = version
 // ============================================================================
 val paper121 = "1.21.11-R0.1-SNAPSHOT"
 val paper262 = "26.2.build.129-stable"
-val paper263 = "26.3.build.249-stable"
-// TODO(26.4): no Paper 26.4 API is published yet. Point this at it once it is.
-val paper264 = (findProperty("paper264Api") as String?) ?: paper263
+val paper264 = (findProperty("paper264Api") as String?) ?: "26.4.build.64-alpha"
 
 val paperApi = mapOf(
     ":common" to paper121,

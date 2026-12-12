@@ -73,9 +73,6 @@ class ReflectiveTagStripper(
         .getOrElse { craftItemStackClass.getMethod("asBukkitCopy", Class.forName("net.minecraft.world.item.ItemInstance")) }
     private val asNMSCopy = craftItemStackClass.getMethod("asNMSCopy", org.bukkit.inventory.ItemStack::class.java)
 
-    // TODO(26.4): the snapshots keep every name below, and 26.4 adds no packet that carries
-    // items. Re-test on the first Paper 26.4 build that a marked item shows no owner mark in the
-    // client and the console never prints the "sends some item information" warning.
     // Spigot before 26.1 names some of these differently, so both names are listed.
     private val targetPackets = setOf(
         "ClientboundContainerSetSlotPacket", "PacketPlayOutSetSlot",

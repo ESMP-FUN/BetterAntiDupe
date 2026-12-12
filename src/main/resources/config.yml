@@ -244,6 +244,9 @@ detection:
 #   BLOCK - machines are not allowed to move watched items at all. Hoppers
 #           under a chest of diamond blocks simply will not pick them up.
 #           This changes how the game plays, so only pick it if you mean it.
+# On Minecraft 26.4 a jukebox with a chest on top plays the music discs in that
+# chest, swapping them in and out by itself. That is allowed in every mode: the
+# discs only go back and forth between those two blocks and keep their mark.
 hopper_tracking: LOG
 
 # What happens when someone switches out of creative mode.

@@ -35,7 +35,7 @@ To confirm it's working, mine a diamond block and run
 | | |
 |---|---|
 | **Server software** | Paper, Folia, Spigot, or a Paper-compatible fork (Purpur, Pufferfish, ...) |
-| **Minecraft** | 1.21.0 - 1.21.11, 26.x |
+| **Minecraft** | 1.21.0 - 1.21.11, 26.1 - 26.4 |
 | **Java** | 21+ for 1.21.x, 25+ for 26.x |
 | **External services** | None. SQLite is bundled; Redis is optional for multi-server networks. |
 

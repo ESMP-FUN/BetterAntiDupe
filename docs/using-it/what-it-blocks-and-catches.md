@@ -175,6 +175,8 @@ Dupers sometimes drop duped goods into a chest and let hoppers carry them away, 
 | `BLOCK` | Hoppers, droppers and crafters cannot move tracked items at all. This changes how the game plays. |
 | `OFF` | Machine-moved items are ignored. For very redstone-heavy servers. |
 
+On Minecraft 26.4 a jukebox with a chest on top plays the music discs in that chest by itself. That is allowed with every setting, because the discs only swap between those two blocks and keep their mark.
+
 </details>
 
 <details>

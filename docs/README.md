@@ -18,7 +18,7 @@ The defaults are sensible. Most servers install it and never open the config.
 |                   |                                                                  |
 | ----------------- | ---------------------------------------------------------------- |
 | Server software   | **Paper**, **Folia**, **Spigot**, or a Paper fork like **Purpur** |
-| Minecraft version | **1.21.x** and **26.x**, all with the same download            |
+| Minecraft version | **1.21.x** and **26.x** (up to 26.4), all with the same download |
 | Java              | **21 or newer** for 1.21.x, **25 or newer** for 26.x              |
 | Anything else     | Nothing. Redis is only needed if several servers share records.  |
 

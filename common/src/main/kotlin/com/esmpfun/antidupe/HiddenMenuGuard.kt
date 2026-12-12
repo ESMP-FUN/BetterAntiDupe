@@ -179,9 +179,6 @@ class HiddenMenuGuard(
          * a command through Player.chat goes through the same handler, so that is ruled out.
          * On a server with other names nothing matches, and the guard stays silent.
          */
-        // TODO(26.4): the snapshots keep these handler and packet names, but re-test on the first
-        // Paper 26.4 build: a menu hidden by a cheat client must still be caught, and a plugin's
-        // fake break or place event, or a command from a menu button, must not be.
         private fun fromClientPacket(): Boolean = walker.walk { frames ->
             var client = false
             for (frame in frames) {

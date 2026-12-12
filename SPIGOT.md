@@ -16,7 +16,7 @@ The defaults are sensible, and nothing is ever taken from a player until you dec
 [SIZE=6][COLOR=#0000ff][B]Will it work on my server?[/B][/COLOR][/SIZE]
 [LIST]
 [*][B]Server software:[/B] Paper, Folia, Spigot, or a Paper fork
-[*][B]Minecraft:[/B] 1.21.x and 26.x, all with the same download
+[*][B]Minecraft:[/B] 1.21.x and 26.x (up to 26.4), all with the same download
 [*][B]Java:[/B] 21+ for 1.21.x or 25+ for 26.x
 [*][B]Anything else:[/B] Nothing. Redis is optional.
 [/LIST]
