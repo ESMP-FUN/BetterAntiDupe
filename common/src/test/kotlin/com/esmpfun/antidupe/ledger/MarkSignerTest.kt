@@ -52,6 +52,14 @@ class MarkSignerTest {
     }
 
     @Test
+    fun `a hand-written signature counts as fake, not as another server's`() {
+        val ours = MarkSigner(listOf(MarkSigner.newSecret()))
+        for (sig in listOf("zz:abc", "ffff:short", "FFFF:AAAAAAAAAAAAAAAA", "abcd:AAAAAAAAAAAAAAA!", "abcde:AAAAAAAAAAAAAAAA")) {
+            assertEquals(MarkSigner.Verdict.FORGED, ours.verify(alice, sig), sig)
+        }
+    }
+
+    @Test
     fun `an older key still verifies but counts as outdated`() {
         val old = MarkSigner.newSecret()
         val oldSig = MarkSigner(listOf(old)).sign(alice)

@@ -44,10 +44,23 @@ class MarkSigner(secrets: List<ByteArray>) {
     fun verify(owner: UUID, signature: String): Verdict {
         val split = signature.indexOf(':')
         if (split <= 0) return Verdict.FORGED
+        // Only a well-formed signature can come from another server's key; anything else was
+        // written by hand and must not pass as one to dodge the faked-mark alert.
+        if (!looksSigned(signature, split)) return Verdict.FORGED
         val key = ring.firstOrNull { it.id == signature.substring(0, split) } ?: return Verdict.OTHER_KEY
         val expected = mac(key, owner).toByteArray(Charsets.US_ASCII)
         val given = signature.substring(split + 1).toByteArray(Charsets.US_ASCII)
         return if (MessageDigest.isEqual(expected, given)) Verdict.VALID else Verdict.FORGED
+    }
+
+    private fun looksSigned(signature: String, split: Int): Boolean {
+        if (split != KEY_ID_CHARS || signature.length != split + 1 + MAC_CHARS) return false
+        for (i in 0 until split) if (signature[i] !in '0'..'9' && signature[i] !in 'a'..'f') return false
+        for (i in split + 1 until signature.length) {
+            val c = signature[i]
+            if (c !in 'A'..'Z' && c !in 'a'..'z' && c !in '0'..'9' && c != '-' && c != '_') return false
+        }
+        return true
     }
 
     /** True for a valid signature made with an older key, which should be rewritten. */
@@ -70,6 +83,9 @@ class MarkSigner(secrets: List<ByteArray>) {
         private const val DOMAIN = "adp-owner-mark-v1|"
         // 96 bits: a guessed signature is right once in 2^96 tries.
         private const val MAC_BYTES = 12
+        /** 12 bytes in unpadded base64. */
+        private const val MAC_CHARS = 16
+        private const val KEY_ID_CHARS = 4
         private const val MAX_CACHED = 50_000
 
         /** Four hex characters naming a key without revealing anything about it. */
