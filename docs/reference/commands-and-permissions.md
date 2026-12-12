@@ -33,7 +33,7 @@ Not sure how these fit together? [When an alert comes in](../using-it/when-an-al
 
 | Command               | What it does |
 | --------------------- | ------------ |
-| `/adp fixstacks [player]` | Fixes items in a player's inventory that look the same but will not stack. Leave the name out to fix your own. Items marked to someone else are left as they are. |
+| `/adp fixstacks [player]` | Fixes items in a player's inventory that look the same but will not stack. Leave the name out to fix your own. Unmarked items are given the player's mark and added to their record, so they do not show up as extras afterwards. Items marked to someone else are left as they are. |
 | `/adp marks`           | How owner mark signing is doing: the key in use, whether old marks are trusted, and how many were signed or found faked since the last start |
 | `/adp setup`           | A guided tour of the main settings, one at a time. Your answers are saved to `config.yml` and work straight away. `/adp setup continue` carries on after a pause. |
 | `/adp reload`          | Apply changes to `messages.yml`, alerts and removal settings without a restart. It tells you if anything you changed still needs one. |

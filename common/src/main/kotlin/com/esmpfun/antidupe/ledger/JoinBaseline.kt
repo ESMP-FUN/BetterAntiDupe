@@ -25,8 +25,9 @@ class JoinBaseline(private val storage: LedgerStorage) {
                 player = player,
                 action = LedgerAction.RECONCILE,
                 material = Material.AIR,
-                quantity = 0,
-                metadata = LedgerMetadata(notes = "BASELINE_MARKER")
+                // A new record follows the current counting rule from the start.
+                quantity = 1,
+                metadata = LedgerMetadata(notes = "BASELINE_MARKER|${CountingRules.NOTE}")
             )
             for ((material, actual) in snapshot()) {
                 if (actual <= 0) continue

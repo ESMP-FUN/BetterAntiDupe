@@ -28,6 +28,21 @@ class OwnershipManager(
 
     private companion object {
         private const val MAX_RECURSION_DEPTH = 10
+
+        /** Input slots of menus that hand their items back on close; result slots are only a preview. */
+        private val PERSONAL_INPUT_SLOTS = mapOf(
+            org.bukkit.event.inventory.InventoryType.CRAFTING to 1..4,
+            org.bukkit.event.inventory.InventoryType.WORKBENCH to 1..9,
+            org.bukkit.event.inventory.InventoryType.ANVIL to 0..1,
+            org.bukkit.event.inventory.InventoryType.SMITHING to 0..2,
+            org.bukkit.event.inventory.InventoryType.GRINDSTONE to 0..1,
+            org.bukkit.event.inventory.InventoryType.STONECUTTER to 0..0,
+            org.bukkit.event.inventory.InventoryType.LOOM to 0..2,
+            org.bukkit.event.inventory.InventoryType.CARTOGRAPHY to 0..1,
+            org.bukkit.event.inventory.InventoryType.ENCHANTING to 0..1,
+            org.bukkit.event.inventory.InventoryType.MERCHANT to 0..1,
+            org.bukkit.event.inventory.InventoryType.BEACON to 0..0,
+        )
         private val NO_MARK = Mark(MarkState.NONE, null, null)
     }
 
@@ -126,20 +141,21 @@ class OwnershipManager(
     /**
      * Gives [player] the mark on every unmarked stack of a [tracked] material they carry, then
      * signs their own old marks, so stacks that differ only in marking merge again. Stacks marked
-     * to someone else are left alone. Returns how many items were marked. Player's thread only.
+     * to someone else are left alone. Returns how many items were marked, by material, so the
+     * caller can credit them. Player's thread only.
      */
-    fun claimUnmarked(player: Player, tracked: (Material) -> Boolean): Int {
+    fun claimUnmarked(player: Player, tracked: (Material) -> Boolean): Map<Material, Int> {
         val inventory = player.inventory
-        var count = 0
+        val claimed = HashMap<Material, Int>()
         for (slot in 0 until inventory.size) {
             val item = inventory.getItem(slot) ?: continue
             if (!tracked(item.type) || readMark(item).state != MarkState.NONE) continue
             setOwner(item, player.uniqueId)
             inventory.setItem(slot, item)
-            count += item.amount
+            claimed.merge(item.type, item.amount, Int::plus)
         }
         signOwnMarks(player)
-        return count
+        return claimed
     }
 
     /**
@@ -280,7 +296,8 @@ class OwnershipManager(
      */
     fun retagNested(
         holder: ItemStack, owner: UUID, isTracked: (Material) -> Boolean,
-        budget: MutableMap<Material, Int>? = null, depth: Int = 0
+        budget: MutableMap<Material, Int>? = null, depth: Int = 0,
+        claimable: ((ItemStack) -> Boolean)? = null
     ): NestedRetag {
         if (depth >= MAX_RECURSION_DEPTH) return NestedRetag(false, null)
         val meta = holder.itemMeta ?: return NestedRetag(false, null)
@@ -292,14 +309,14 @@ class OwnershipManager(
             if (isTracked(inner.type)) {
                 val current = getOwner(inner)
                 val allowed = budget?.get(inner.type) ?: if (budget == null) Int.MAX_VALUE else 0
-                if (current != owner && inner.amount <= allowed) {
+                if (current != owner && inner.amount <= allowed && (claimable == null || claimable(inner))) {
                     setOwner(inner, owner)
                     budget?.merge(inner.type, -inner.amount, Int::plus)
                     if (previous == null) previous = current
                     modified = true
                 }
             }
-            val deeper = retagNested(inner, owner, isTracked, budget, depth + 1)
+            val deeper = retagNested(inner, owner, isTracked, budget, depth + 1, claimable)
             if (deeper.changed) {
                 modified = true
                 if (previous == null) previous = deeper.previousOwner
@@ -440,10 +457,14 @@ class OwnershipManager(
         return count
     }
 
-    /** Must be called on the player's thread; async callers snapshot here, then compute off-thread. */
+    /**
+     * Must be called on the player's thread; async callers snapshot here, then compute off-thread.
+     * Counts the held item on the cursor and the input slots of an open crafting grid or station
+     * too: items parked there are still the player's, and come back to the inventory on close.
+     */
     fun snapshotOwnedDeep(player: Player, materials: Set<Material>): Map<Material, Int> {
         val counts = HashMap<Material, Int>()
-        for (item in player.inventory.contents) {
+        for (item in player.inventory.contents.asSequence() + heldOutsideInventory(player)) {
             if (item == null) continue
             if (item.type in materials && isOwnedBy(item, player)) {
                 counts.merge(item.type, item.amount, Int::plus)
@@ -542,6 +563,65 @@ class OwnershipManager(
             count += countAllInContainer(inner, material, depth + 1)
         }
         return count
+    }
+
+    /** The cursor and the input slots of the open crafting grid or station, which belong to the player alone. */
+    fun heldOutsideInventory(player: Player): Sequence<ItemStack> = sequence {
+        player.itemOnCursor.takeIf { !it.type.isAir }?.let { yield(it) }
+        val top = player.openInventory.topInventory
+        for (slot in personalInputSlots(top)) top.getItem(slot)?.takeIf { !it.type.isAir }?.let { yield(it) }
+    }
+
+    fun personalInputSlots(top: org.bukkit.inventory.Inventory): List<Int> =
+        PERSONAL_INPUT_SLOTS[top.type]?.filter { it < top.size }.orEmpty()
+
+    /**
+     * Takes up to [wanted] of [owner]'s [material] out of a shulker box or bundle held as
+     * [holder], at any depth, writing the contents back. Returns how many were taken.
+     */
+    fun takeOwnedNested(holder: ItemStack, owner: UUID, material: Material, wanted: Int, depth: Int = 0): Int {
+        if (wanted <= 0 || depth >= MAX_RECURSION_DEPTH) return 0
+        val meta = holder.itemMeta ?: return 0
+        var taken = 0
+        fun takeFrom(inner: ItemStack): Int {
+            var n = 0
+            if (inner.type == material && getOwner(inner) == owner) {
+                n = minOf(inner.amount, wanted - taken)
+                inner.amount -= n
+            }
+            if (inner.amount > 0) n += takeOwnedNested(inner, owner, material, wanted - taken - n, depth + 1)
+            return n
+        }
+        if (meta is BlockStateMeta && meta.hasBlockState()) {
+            val state = meta.blockState
+            if (state is Container) {
+                val inv = state.inventory
+                var changed = false
+                for (slot in 0 until inv.size) {
+                    if (taken >= wanted) break
+                    val inner = inv.getItem(slot) ?: continue
+                    val n = takeFrom(inner)
+                    if (n > 0) {
+                        taken += n
+                        inv.setItem(slot, if (inner.amount > 0) inner else null)
+                        changed = true
+                    }
+                }
+                if (changed) meta.blockState = state
+            }
+        }
+        if (meta is BundleMeta && taken < wanted) {
+            val items = meta.items.map { it.clone() }.toMutableList()
+            var changed = false
+            for (inner in items) {
+                if (taken >= wanted) break
+                val n = takeFrom(inner)
+                if (n > 0) { taken += n; changed = true }
+            }
+            if (changed) meta.setItems(items.filter { it.amount > 0 })
+        }
+        if (taken > 0) holder.itemMeta = meta
+        return taken
     }
 
     // Yielding armorContents or the offhand as well would scan a held container twice:

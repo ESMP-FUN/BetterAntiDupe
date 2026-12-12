@@ -108,6 +108,13 @@ enforcement:
   # silent to them and only shows in your console and the item's history.
   notify_player: true
 
+  # Also take extras out of shulker boxes and bundles the player carries, and
+  # off the item held on the mouse or left in a crafting grid. Those are
+  # counted as theirs, so leaving them alone would let a duper keep the
+  # copies by packing them away. Off: only loose items are taken, and the
+  # console tells you how many it could not reach.
+  take_from_boxes: true
+
 # Run a console command when you confirm a duper with /adp ledger confirm.
 # {player} is replaced with their name. Leave empty to do nothing.
 # For example: "tempban {player} 7d Item duplication"

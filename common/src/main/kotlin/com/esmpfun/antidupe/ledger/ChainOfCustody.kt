@@ -276,9 +276,10 @@ class ChainOfCustody private constructor(
     fun reconcileAsync(
         player: Player,
         ignoreCooldown: Boolean = false,
+        quiet: Boolean = false,
         callback: ((ReconciliationResult) -> Unit)? = null
     ) {
-        reconciliationEngine.reconcileAsync(player, ignoreCooldown, callback)
+        reconciliationEngine.reconcileAsync(player, ignoreCooldown, quiet, callback)
     }
 
     suspend fun quickCheck(player: Player, material: Material): QuickCheckResult =
@@ -305,6 +306,15 @@ class ChainOfCustody private constructor(
             quantity = amount,
             metadata = LedgerMetadata(notes = "SYSTEM_GRANT:$source")
         )
+        eventHandler.claimGranted(player, material, amount)
+    }
+
+    /** Player's thread only. */
+    fun fixStacks(player: Player): Int = eventHandler.fixStacks(player)
+
+    /** Menus closed while the server stops need no balance check. */
+    fun beginShutdown() {
+        eventHandler.shuttingDown = true
     }
 
     /** Declare items another plugin took out of a player's inventory, so the record drops with them. */

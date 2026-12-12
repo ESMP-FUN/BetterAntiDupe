@@ -35,14 +35,6 @@ class StationAccountingTest {
     }
 
     @Test
-    fun `craft count follows shift clicks`() {
-        assertEquals(1, StationAccounting.craftCount(false, 9, 9))
-        assertEquals(3, StationAccounting.craftCount(true, 27, 9))
-        assertEquals(1, StationAccounting.craftCount(true, 0, 9))
-        assertEquals(5, StationAccounting.craftCount(true, 5, 0))
-    }
-
-    @Test
     fun `a lectern put counts only when the book really moved`() {
         assertTrue(StationAccounting.lecternBookPlaced(false, true, 1, 0))
         assertFalse(StationAccounting.lecternBookPlaced(true, true, 1, 0))

@@ -18,9 +18,6 @@ internal object StationAccounting {
         return perMaterial
     }
 
-    fun craftCount(shiftClick: Boolean, amount: Int, perCraft: Int): Int =
-        if (shiftClick) (amount / perCraft.coerceAtLeast(1)).coerceAtLeast(1) else 1
-
     /** Whether a right click really put a book on the lectern, judged from before and after. */
     fun lecternBookPlaced(hadBook: Boolean, hasBook: Boolean, heldBefore: Int, heldAfter: Int): Boolean =
         !hadBook && hasBook && heldAfter < heldBefore

@@ -60,6 +60,13 @@ class PluginDeliveries(
     private class Watch {
         @Volatile var until = 0L
         @Volatile var source = ""
+        /**
+         * The inventory and cursor as they were when a menu or command started the watch; only
+         * slots that changed since are claimed. Null for a plugin's own delivery event, which is
+         * a sure sign of a delivery.
+         */
+        @Volatile var baseline: Array<ItemStack?>? = null
+        @Volatile var cursorBaseline: ItemStack? = null
         /** A player's own items coming back out of a grave, per material. */
         val ownReturns = ConcurrentHashMap<Material, OwnReturn>()
     }
@@ -74,13 +81,24 @@ class PluginDeliveries(
 
     private val watches = ConcurrentHashMap<UUID, Watch>()
 
-    /** Watches [player]'s inventory for a few seconds, crediting what arrives to [source]. */
-    private fun watch(player: Player, source: String): Watch? {
+    /**
+     * Watches [player]'s inventory for a few seconds, crediting what arrives to [source]. With
+     * [onlyChanges], what the player already held when the watch began is left alone: any
+     * command, even a mistyped one, starts a watch.
+     */
+    private fun watch(player: Player, source: String, onlyChanges: Boolean = true): Watch? {
         var started: Watch? = null
         val watch = watches.compute(player.uniqueId) { _, current ->
-            (current ?: Watch().also { started = it }).also {
+            (current ?: Watch().also { fresh ->
+                started = fresh
+                if (onlyChanges) {
+                    fresh.baseline = player.inventory.contents.map { it?.clone() }.toTypedArray()
+                    fresh.cursorBaseline = player.itemOnCursor.clone()
+                }
+            }).also {
                 it.until = System.currentTimeMillis() + WATCH_MS
                 it.source = source
+                if (!onlyChanges) it.baseline = null
             }
         }
         started?.let { scheduler.runForEntityLater(player, FIRST_SCAN_TICKS, scan(player, it)) }
@@ -90,7 +108,7 @@ class PluginDeliveries(
     private fun scan(player: Player, watch: Watch): Runnable = Runnable {
         if (!player.isOnline) { watches.remove(player.uniqueId, watch); return@Runnable }
         try {
-            claim(player, watch.source)
+            claim(player, watch)
             if (watch.ownReturns.isNotEmpty()) creditOwnReturns(player, watch)
         } catch (e: Exception) {
             logger.warning("[Ledger] could not mark items another plugin gave ${player.name}: ${e.message}")
@@ -105,8 +123,10 @@ class PluginDeliveries(
         if (keep) scheduler.runForEntityLater(player, SCAN_TICKS, scan(player, watch))
     }
 
-    private fun claim(player: Player, source: String) {
+    private fun claim(player: Player, watch: Watch) {
         if (player.gameMode == org.bukkit.GameMode.SPECTATOR) return
+        val source = watch.source
+        val baseline = watch.baseline
         val id = player.uniqueId
         val claimed = HashMap<Material, Int>()
         val released = HashMap<Pair<UUID, Material>, Int>()
@@ -114,13 +134,18 @@ class PluginDeliveries(
         val claimedSlots = ArrayList<Int>()
         for (slot in 0 until inv.size) {
             val stack = inv.getItem(slot) ?: continue
+            if (baseline != null && slot < baseline.size && stack == baseline[slot]) continue
             if (claimStack(stack, id, claimed, released)) {
                 inv.setItem(slot, stack)
                 claimedSlots.add(slot)
+                // Claimed items are this player's now, so the next scan leaves them alone.
+                if (baseline != null && slot < baseline.size) baseline[slot] = inv.getItem(slot)?.clone()
             }
         }
         val cursor = player.itemOnCursor
-        if (claimStack(cursor, id, claimed, released)) player.setItemOnCursor(cursor)
+        if ((baseline == null || cursor != watch.cursorBaseline) && claimStack(cursor, id, claimed, released)) {
+            player.setItemOnCursor(cursor)
+        }
         if (claimed.isEmpty()) return
         mergeClaimed(player, claimedSlots)
 
@@ -234,7 +259,8 @@ class PluginDeliveries(
             ownershipManager.setOwner(stack, owner)
             changed = true
         }
-        if (holder && ownershipManager.retagNested(stack, owner, ::isTracked).changed) changed = true
+        // Faked marks are left for the forged-mark check, packed inside or not.
+        if (holder && ownershipManager.retagNested(stack, owner, ::isTracked, claimable = { isClaimable(it, owner) }).changed) changed = true
         if (!changed) return false
 
         val after = HashMap<Pair<UUID, Material>, Int>()
@@ -378,7 +404,7 @@ class PluginDeliveries(
                 val player = try { getter.invoke(event) as? Player } catch (e: Exception) { null } ?: return@EventExecutor
                 try {
                     when (known.role) {
-                        Role.WATCH -> watch(player, owner.name)
+                        Role.WATCH -> watch(player, owner.name, onlyChanges = false)
                         Role.SALE_START -> saleStarted(player)
                         Role.SALE_END -> saleEnded(player, owner.name)
                         Role.GRAVE -> graveOpened(player, event, owner.name)
@@ -417,7 +443,7 @@ class PluginDeliveries(
 
     /** When players open their own grave, their own items in it may be credited as they come back. */
     private fun graveOpened(player: Player, event: Event, source: String) {
-        val watch = watch(player, source) ?: return
+        val watch = watch(player, source, onlyChanges = false) ?: return
         val grave = event.javaClass.getMethod("getGrave").invoke(event) ?: return
         val owner = (grave.javaClass.getMethod("getPlayer").invoke(grave) as? org.bukkit.OfflinePlayer)?.uniqueId
         if (owner != player.uniqueId) return

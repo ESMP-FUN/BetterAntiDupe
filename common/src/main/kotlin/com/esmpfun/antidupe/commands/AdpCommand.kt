@@ -180,7 +180,7 @@ class AdpCommand(
         }
         if (target == null) { usage(sender, "/adp fixstacks <player>"); return }
         scheduler.runForEntity(target, Runnable {
-            val fixed = coc.ownershipManager.claimUnmarked(target) { it in coc.trackedMaterials }
+            val fixed = coc.fixStacks(target)
             sender.sendMessage(Messages.msg("commands.fixstacks.done", "player" to target.name, "count" to fixed))
         })
     }
@@ -273,7 +273,7 @@ class AdpCommand(
     private fun ledgerBalance(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
         resolvePlayer(playerName, sender) { uuid ->
             launchReplying(sender) {
-                val balances = coc.getAllBalances(uuid)
+                val balances = coc.getAllBalances(uuid).filterKeys { it != org.bukkit.Material.AIR }
                 scheduler.runMain(Runnable {
                     if (balances.isEmpty()) {
                         sender.sendMessage(Messages.msg("commands.balance.none", "player" to playerName)); return@Runnable
@@ -475,7 +475,7 @@ class AdpCommand(
             sender.sendMessage(Messages.msg("commands.reconcile.must-be-online")); return
         }
         sender.sendMessage(Messages.msg("commands.reconcile.running", "player" to target.name))
-        coc.reconcileAsync(target) { result ->
+        coc.reconcileAsync(target, ignoreCooldown = true) { result ->
             scheduler.runMain(Runnable {
                 if (result.skipped) {
                     sender.sendMessage(Messages.msg("commands.reconcile.skipped", "reason" to (result.reason ?: ""))); return@Runnable
@@ -524,7 +524,9 @@ class AdpCommand(
         val target = Bukkit.getPlayer(playerName) ?: run {
             sender.sendMessage(Messages.msg("commands.reconcile.must-be-online")); return
         }
-        coc.reconcileAsync(target, ignoreCooldown = true) { result ->
+        // Only counts: a preview must not alert, and with automatic removal on, a confirmed run
+        // would otherwise remove the surplus twice.
+        coc.reconcileAsync(target, ignoreCooldown = true, quiet = true) { result ->
             val surplus = result.discrepancies.filter { it.excess > 0 }
             if (surplus.isEmpty()) {
                 scheduler.runMain(Runnable {

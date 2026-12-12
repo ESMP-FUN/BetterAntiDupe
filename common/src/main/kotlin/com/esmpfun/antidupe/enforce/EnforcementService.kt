@@ -14,8 +14,9 @@ import org.bukkit.entity.Player
 import java.util.logging.Logger
 
 /**
- * Takes a confirmed surplus back out of the player's inventory. Items nested in a shulker box
- * or bundle are counted by reconciliation but deliberately left alone; the shortfall is logged.
+ * Takes a confirmed surplus back out of the player's inventory: loose stacks first, then the
+ * held item and an open crafting grid, then inside shulker boxes and bundles, the same places
+ * reconciliation counted.
  */
 class EnforcementService(
     @Volatile var settings: Settings,
@@ -31,7 +32,8 @@ class EnforcementService(
         val autoDelete: Boolean = false,
         val minSeverity: Severity = Severity.HIGH,
         val maxItemsPerAction: Int = 0,
-        val notifyPlayer: Boolean = true
+        val notifyPlayer: Boolean = true,
+        val takeFromBoxes: Boolean = true
     ) {
         val active: Boolean get() = autoDelete && !shadowMode
     }
@@ -111,6 +113,38 @@ class EnforcementService(
                 inventory.setItem(slot, stack)
             }
         }
+        if (remaining > 0) {
+            val cursor = player.itemOnCursor
+            if (cursor.type == material && ownershipManager.isOwnedBy(cursor, player.uniqueId)) {
+                val take = minOf(cursor.amount, remaining)
+                remaining -= take
+                cursor.amount -= take
+                player.setItemOnCursor(if (cursor.amount > 0) cursor else null)
+            }
+        }
+        if (remaining > 0) {
+            val top = player.openInventory.topInventory
+            for (slot in ownershipManager.personalInputSlots(top)) {
+                if (remaining <= 0) break
+                val stack = top.getItem(slot) ?: continue
+                if (stack.type != material || !ownershipManager.isOwnedBy(stack, player.uniqueId)) continue
+                val take = minOf(stack.amount, remaining)
+                remaining -= take
+                stack.amount -= take
+                top.setItem(slot, if (stack.amount > 0) stack else null)
+            }
+        }
+        if (remaining > 0 && settings.takeFromBoxes) {
+            val holders = (0 until inventory.size).map { it to inventory.getItem(it) } + listOf(-1 to player.itemOnCursor)
+            for ((slot, stack) in holders) {
+                if (remaining <= 0) break
+                if (stack == null || stack.type.isAir) continue
+                val n = ownershipManager.takeOwnedNested(stack, player.uniqueId, material, remaining)
+                if (n <= 0) continue
+                remaining -= n
+                if (slot < 0) player.setItemOnCursor(stack) else inventory.setItem(slot, stack)
+            }
+        }
         return wanted - remaining
     }
 
@@ -124,7 +158,8 @@ class EnforcementService(
         if (removed < wanted) {
             logger.warning(
                 "[Enforce] ${wanted - removed} x ${material.name} of ${player.name}'s surplus" +
-                    " could not be reached: it is stored inside a shulker box or bundle." +
+                    " could not be reached: it is no longer in their inventory, or packed in a" +
+                    " shulker box or bundle with enforcement.take_from_boxes off." +
                     " Review it by hand with /adp ledger balance ${player.name}"
             )
         }

@@ -151,6 +151,7 @@ class BetterAntiDupe : JavaPlugin() {
     override fun onDisable() {
         logger.info("=== BetterAntiDupe shutting down ===")
         try {
+            chainOfCustody?.beginShutdown()
             closeOpenInventories()
             server.servicesManager.unregisterAll(this)
             api = null
@@ -213,8 +214,14 @@ class BetterAntiDupe : JavaPlugin() {
             // A player with nothing open still reports their own crafting view; don't count
             // closing that as a duper-relevant close.
             val wasOpen = player.openInventory.type != org.bukkit.event.inventory.InventoryType.CRAFTING
-            player.closeInventory()
-            wasOpen
+            // One player that cannot be closed from here must not leave the rest open.
+            try {
+                player.closeInventory()
+                wasOpen
+            } catch (e: Exception) {
+                logger.warning("[DuperPrevention] Could not close ${player.name}'s open menu for shutdown: ${e.message}")
+                false
+            }
         }
         if (closed > 0) logger.info("[DuperPrevention] Closed $closed open inventory view(s) for shutdown")
     }
@@ -265,7 +272,7 @@ class BetterAntiDupe : JavaPlugin() {
         if (trackedMaterials.isEmpty()) {
             logger.warning("No tracked_materials configured! Using defaults.")
             mats.set("tracked_materials", listOf(
-                "DIAMOND_BLOCK", "NETHERITE_INGOT", "BEACON",
+                "DIAMOND_BLOCK", "NETHERITE_INGOT", "NETHERITE_BLOCK", "BEACON",
                 "ENCHANTED_GOLDEN_APPLE", "SHULKER_BOX", "ELYTRA", "NETHER_STAR"
             ))
         }
@@ -613,7 +620,8 @@ class BetterAntiDupe : JavaPlugin() {
             autoDelete = config.getBoolean("auto_delete_dupes", false),
             minSeverity = minSeverity,
             maxItemsPerAction = config.getInt("enforcement.max_items_per_action", 0),
-            notifyPlayer = config.getBoolean("enforcement.notify_player", true)
+            notifyPlayer = config.getBoolean("enforcement.notify_player", true),
+            takeFromBoxes = config.getBoolean("enforcement.take_from_boxes", true)
         )
     }
 

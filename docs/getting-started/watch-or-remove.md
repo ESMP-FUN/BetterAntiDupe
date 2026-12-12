@@ -28,7 +28,7 @@ Or run `/adp setup` and answer the first two questions: **Off**, then **On**.
 * **Only the extra.** If a player should have 12 diamond blocks and carries 20, the 8 extra are taken. The 12 stay.
 * **Only items the plugin has marked.** Items it never tracked are never touched.
 * **Only when it is sure.** Small differences still alert you but remove nothing. See "How sure it has to be" below.
-* **Nothing inside a shulker box or bundle is unpacked.** Those items are counted, but if part of the extra is stored that way, the console tells you how much it could not reach and leaves it to you.
+* **Extras packed in a shulker box or bundle are taken out too**, and so is one held on the mouse or left in a crafting grid. To only ever take loose items, set `enforcement.take_from_boxes: false`; the console then tells you how much it could not reach and leaves it to you.
 * **Everything is written down.** `/adp ledger history <player>` shows what was taken and when.
 
 The player gets a chat message saying what was removed. You can make removal silent, see below.
@@ -67,6 +67,16 @@ The most items taken in one go. For example `64` means one stack at most, howeve
 **Default:** `true`
 
 With `false`, the player is not told. The removal still shows in your console and in their history.
+
+</details>
+
+<details>
+
+<summary>Reach into shulker boxes and bundles (<code>enforcement.take_from_boxes</code>)</summary>
+
+**Default:** `true`
+
+Extras packed in a shulker box or bundle the player carries are taken out as well, and so is one held on the mouse or left in a crafting grid. With `false`, only loose items in the inventory are taken.
 
 </details>
 

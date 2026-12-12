@@ -51,7 +51,7 @@ If they are online:
 
 <figure><img src="../.gitbook/assets/ledger-reconcile.png" alt="The DUPE DETECTED! lines for the test player"><figcaption></figcaption></figure>
 
-This counts what they are carrying right now, including inside shulker boxes and bundles, and compares it to their record. `No discrepancies found` means they are clean at this moment. `DUPE DETECTED!` lists each item with how many they have and how many they should have. A line like `DIAMOND_BLOCK: 28/10 in 5min` means they gained 28 in the last five minutes, more than the 10 that `materials.yml` allows in that time.
+This counts what they are carrying right now, including inside shulker boxes and bundles, and compares it to their record. `No discrepancies found` means they are clean at this moment. `DUPE DETECTED!` lists each item with how many they have and how many they should have. A line like `DIAMOND_BLOCK: 28/10 in 1min` means they gained 28 in the last minute, more than the 10 that `materials.yml` allows in that time. Items they took back out of their own chests do not count toward it.
 
 ## 3. See when it happened
 
@@ -112,7 +112,7 @@ If they are online:
 
 This lists what they carry beyond their record, and nothing is touched yet. Click **[Remove]** to take back only those extras. It counts again at the moment you click, so it never takes more than is extra right then.
 
-Items stored inside a shulker box or bundle are left alone, and you are told how many. Every removal shows in their history. This works in shadow mode too, because it is you deciding, not the plugin.
+Extras packed inside a shulker box or bundle are taken out too, unless `enforcement.take_from_boxes` is off; then they are left alone and you are told how many. Every removal shows in their history. This works in shadow mode too, because it is you deciding, not the plugin.
 
 <details>
 

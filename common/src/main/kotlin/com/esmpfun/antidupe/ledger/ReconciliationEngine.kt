@@ -149,8 +149,11 @@ class ReconciliationEngine(
         }
     }
 
-    /** [ignoreCooldown] is for admin commands, which must always see a fresh count. */
-    suspend fun reconcile(player: Player, ignoreCooldown: Boolean = false): ReconciliationResult {
+    /**
+     * [ignoreCooldown] is for admin commands, which must always see a fresh count. A [quiet] run
+     * only counts: it writes nothing, alerts nobody and leaves suspicion alone.
+     */
+    suspend fun reconcile(player: Player, ignoreCooldown: Boolean = false, quiet: Boolean = false): ReconciliationResult {
         val playerId = player.uniqueId
         val started = System.currentTimeMillis()
 
@@ -164,8 +167,15 @@ class ReconciliationEngine(
             leavingCreative.remove(playerId, since)
         }
 
-        val lastReconcile = activeReconciliations[playerId]
-        if (!ignoreCooldown && lastReconcile != null && started - lastReconcile < reconciliationCooldown) {
+        // One atomic check-and-claim, so two checks landing together cannot both act on one surplus.
+        var onCooldown = false
+        if (!quiet) activeReconciliations.compute(playerId) { _, last ->
+            if (!ignoreCooldown && last != null && started - last < reconciliationCooldown) {
+                onCooldown = true
+                last
+            } else started
+        }
+        if (onCooldown) {
             return ReconciliationResult(
                 player = playerId,
                 timestamp = started,
@@ -173,7 +183,6 @@ class ReconciliationEngine(
                 reason = "Cooldown active"
             )
         }
-        activeReconciliations[playerId] = started
 
         val (snapshot, balances) = settledSnapshot(player, started)
             ?: return ReconciliationResult(
@@ -182,7 +191,7 @@ class ReconciliationEngine(
                 skipped = true,
                 reason = "Player is still moving items"
             )
-        if (snapshot.forged.isNotEmpty()) {
+        if (snapshot.forged.isNotEmpty() && !quiet) {
             val names = snapshot.forged.map { it.claimedOwner }.distinct()
                 .associateWith { plugin.server.getOfflinePlayer(it).name ?: it.toString() }
             flagForgedMarks(playerId, player.name, snapshot.forged, names)
@@ -195,6 +204,7 @@ class ReconciliationEngine(
             reason = "Player is in creative mode"
         )
         val now = System.currentTimeMillis()
+        val legacy = CountingRules.isLegacy(ledgerStorage, playerId)
 
         val discrepancies = mutableListOf<Discrepancy>()
         val tmarViolations = mutableListOf<TmarViolation>()
@@ -205,28 +215,27 @@ class ReconciliationEngine(
 
             val key = playerId to material
 
-            // A negative ledger normally means an acquisition went unobserved (/give, a shop
-            // plugin's addItem), and the real inventory is adopted as the new baseline. Those
-            // items carry no tag, so they never showed up as a surplus first. A heal that follows
-            // a recent tagged surplus is the surplus being stored away and written off, which is
-            // how a small dupe is washed, so that part is counted instead of forgiven.
-            if (ledgerBalance < 0) {
-                val correction = actualCount - ledgerBalance
-                ledgerStorage.appendBuilt(
-                    player = playerId,
-                    action = LedgerAction.ADMIN_GIVE,
-                    material = material,
-                    quantity = correction,
-                    metadata = LedgerMetadata(notes = "BASELINE_HEAL: ledger $ledgerBalance -> $actualCount")
-                )
-                logger.log(healLogLevel, "[CoC] Re-baselined ${player.name}/$material: ledger was $ledgerBalance, adopted actual $actualCount (incomplete-acquisition gap)")
-                checkWashedSurplus(player, material, -ledgerBalance, now)
-                continue
+            var expected = ledgerBalance
+            val heal = BaselineHeals.plan(ledgerBalance, actualCount, legacy)
+            if (heal != null) {
+                expected = heal.checkAgainst
+                if (!quiet) {
+                    ledgerStorage.appendBuilt(
+                        player = playerId,
+                        action = LedgerAction.ADMIN_GIVE,
+                        material = material,
+                        quantity = heal.correction,
+                        metadata = LedgerMetadata(notes = "BASELINE_HEAL: ledger $ledgerBalance -> ${ledgerBalance + heal.correction}")
+                    )
+                    logger.log(healLogLevel, "[CoC] Re-baselined ${player.name}/$material: ledger was $ledgerBalance, now ${ledgerBalance + heal.correction} (incomplete-acquisition gap)")
+                    checkWashedSurplus(player, material, -ledgerBalance, now)
+                }
             }
 
-            if (actualCount > ledgerBalance) {
-                val excess = actualCount - ledgerBalance
-                discrepancies.add(Discrepancy(material, ledgerBalance, actualCount, excess))
+            if (actualCount > expected) {
+                val excess = actualCount - expected
+                discrepancies.add(Discrepancy(material, expected, actualCount, excess))
+                if (quiet) continue
                 recentSurplus.compute(key) { _, memory ->
                     if (memory == null || now - memory.seenAt > WASH_WINDOW_MS) SurplusMemory(excess, now)
                     else memory.also { it.amount = maxOf(it.amount, excess); it.seenAt = now }
@@ -240,17 +249,18 @@ class ReconciliationEngine(
                         player = playerId,
                         playerName = player.name,
                         material = material,
-                        details = "Has $actualCount but ledger shows $ledgerBalance (excess: $excess)",
+                        details = "Has $actualCount but ledger shows $expected (excess: $excess)",
                         severity = calculateSeverity(material, excess),
                         timestamp = now,
                         excess = excess,
                         messageKey = "alerts.balance-discrepancy",
                         placeholders = mapOf(
-                            "actual" to "$actualCount", "expected" to "$ledgerBalance", "excess" to "$excess"
+                            "actual" to "$actualCount", "expected" to "$expected", "excess" to "$excess"
                         )
                     ))
                 }
             }
+            if (quiet) continue
 
             // Legitimate farms and shop buyouts burst hard, so a rate breach only nudges heat.
             // It deliberately never fires an alert of its own.
@@ -258,11 +268,12 @@ class ReconciliationEngine(
             if (tmarLimit != null) {
                 val recentAcquisitions = ledgerStorage.getRecentAcquisitions(playerId, material)
                 if (recentAcquisitions > tmarLimit) {
-                    tmarViolations.add(TmarViolation(material, recentAcquisitions, tmarLimit, 5))
+                    tmarViolations.add(TmarViolation(material, recentAcquisitions, tmarLimit, LedgerStorage.TMAR_WINDOW_MINUTES))
                     suspicion.addHeat(playerId)
                 }
             }
         }
+        if (legacy && !quiet) CountingRules.markCurrent(ledgerStorage, playerId)
 
         val foreignAlerts = snapshot.foreignItems.map { foreign ->
             ForeignItemAlert(
@@ -278,7 +289,7 @@ class ReconciliationEngine(
         }
         val dupeDetected = alertWorthy.isNotEmpty()
 
-        if (dupeDetected) {
+        if (dupeDetected && !quiet) {
             val profile = suspects.computeIfAbsent(playerId) { SuspectProfile(playerId, player.name) }
             profile.recordViolation(alertWorthy, tmarViolations)
             ledgerStorage.appendBuilt(
@@ -340,10 +351,11 @@ class ReconciliationEngine(
     fun reconcileAsync(
         player: Player,
         ignoreCooldown: Boolean = false,
+        quiet: Boolean = false,
         callback: ((ReconciliationResult) -> Unit)? = null
     ) {
         scope.launch {
-            val result = reconcile(player, ignoreCooldown)
+            val result = reconcile(player, ignoreCooldown, quiet)
             callback?.invoke(result)
         }
     }

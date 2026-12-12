@@ -190,7 +190,7 @@ commands:
     confirm-button: "&c&n[Remove]"
     confirm-hover: "Counts again and removes only what is extra right now"
     removed: "  &aRemoved {removed}x {material}"
-    unreachable: "  &e{amount}x {material} is inside a shulker box or bundle and was left alone"
+    unreachable: "  &e{amount}x {material} could not be reached and was left alone (no longer carried, or packed away with take_from_boxes off)"
 
   reload:
     done: "&aReloaded messages, alerts and removal settings."
