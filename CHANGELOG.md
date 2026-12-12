@@ -8,8 +8,30 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **Supports Minecraft 26.4.** The plugin now uses Paper's 26.4 support when it finds it, and every check was looked over against what 26.4 adds: frostbites and their ice balls, brittle ice and icicles, the new jukebox menu, data-driven dispensers and keyboard control of menus. Nothing new opens a way to duplicate items. A jukebox playing the music discs from the chest on top of it is left alone, since the discs only swap between those two blocks and keep their mark.
 - **Stops the "bundle dupe".** A cheat client could jam its own connection so the server saved the player and took them out of the world while their game kept sending actions, and a bundle being emptied kept dropping its contents after the save. Once a player has left, nothing they still send can use, drop or move an item. Paper fixed part of this in 26.2; this covers every version. New setting `prevent-disconnect-dupers`, on by default.
 
+### Changed
+- **Netherite blocks are tracked by default,** with an alert after one unexplained block. Servers that already have a `materials.yml` can add `NETHERITE_BLOCK` themselves.
+- **Automatic removal reaches into boxes.** When items are taken back and the player no longer holds enough loose, they are also taken from shulker boxes and bundles they carry. New setting `enforcement.take_from_boxes`, on by default.
+- **The hidden menu guard waits less.** Its grace time after a menu opens ends at the first click inside the menu and never runs longer than 3 seconds.
+- **The "too many items too fast" check counts one minute** and leaves out items taken from chests, given by staff or by other players, so it only looks at items that seem to come from nowhere.
+
 ### Fixed
 - **Hanging roots copied when a hoe use is blocked.** Using a hoe on rooted dirt where a land claim or region plugin forbids building dropped hanging roots while the dirt came back, so every click gave another one. `prevent-reverted-placement-dupers` now removes those roots too.
+- **Storing unmarked items could hide a dupe.** Putting away items that carried nobody's mark took them off the player's record anyway, and the next check quietly counted whatever the player held as theirs. Only items carrying a mark now come off a player's record when they leave, and a record that runs short is set back to zero instead of to what the player holds. Records from before this update are checked the old way once, so nobody gets an alert just for updating.
+- **Menu clicks that did nothing were still counted.** Clicks the server refused, number-key swaps, crafts that made nothing and shift-clicks into a full inventory could all add items to a record. Crafting, stonecutters, smithing tables and other stations now count what actually arrived in the player's inventory.
+- **Items that skipped the owner mark.** Items from villager trades, lecterns and stations, items worn as armor or held in the off hand, and items taken from a box inside a box now get the player's mark like everything else. Items another plugin hands over after any command, not only the known ones, are marked too, and items with a faked mark inside a box stay unmarked.
+- **Decorated pots, pistons and crafters.** Sneak-clicking a pot, or placing a block that a piston or another plugin removed at once, took items off the record that never left. A crafter using marked items now counts them as used.
+- **Dropped items came off the record a moment late,** so picking a dropped stack straight back up could count it twice. Items you threw yourself no longer count as loot from a block you just mined next to them.
+- **Beacons, totems, broken tools, allays, jukeboxes, chiseled bookshelves and boats or minecarts** now take items off the record when they use them up or store them.
+- **The disconnect guard let commands and clicks at the air through.** A player who had already left could still run commands, and the hidden menu guard missed clicks at the air. Both are stopped now.
+- **Pistons pulling a block back** checked the wrong side for a piston head.
+- **`/adp fixstacks` could start an alert.** The items it marks are now added to the player's record.
+- **`/adp ledger remove` could take items twice,** once by the command and once by the check it starts. `/adp ledger reconcile` now runs even when the player was checked a moment ago.
+- **Items on the cursor or in a crafting grid were missed** by checks and by automatic removal.
+- **Owner marks showed in shelves and campfires.** The hidden-mark setting now also covers items shown on blocks, and plain items skip the check entirely, so it costs less.
+- **A faked signature could pass as another server's.** A mark with a signature that is not shaped like a real one now counts as faked.
+- **A crash during the first count of stored items** left that count half done. It now runs again on the next start.
+- **Shutting down could start checks** on players whose menus were being closed.
+- **A busy SQLite database** could refuse a write instead of waiting a moment.
 
 ## [4.9.5] - 2026-11-21
 
