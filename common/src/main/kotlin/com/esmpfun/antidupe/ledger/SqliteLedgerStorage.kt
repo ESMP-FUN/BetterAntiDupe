@@ -42,6 +42,8 @@ class SqliteLedgerStorage private constructor(
             val c = DriverManager.getConnection("jdbc:sqlite:${path.absolutePath}")
             c.autoCommit = true
             c.createStatement().use { st ->
+                // A backup tool or a DB browser reading the file must not make a write fail at once.
+                st.execute("PRAGMA busy_timeout=5000")
                 enableWriteAheadLog(st, logger)
                 st.execute("PRAGMA synchronous=NORMAL")
                 st.execute("""
@@ -233,7 +235,7 @@ class SqliteLedgerStorage private constructor(
                 st.setInt(3, entry.quantity)
                 st.executeUpdate()
             }
-            if (entry.quantity > 0 && entry.action != LedgerAction.LEFT_CREATIVE) {
+            if (countsTowardRate(entry)) {
                 conn.prepareStatement(
                     "INSERT OR REPLACE INTO ledger_recent(player, material, entry_id, ts, qty) VALUES (?, ?, ?, ?, ?)"
                 ).use { st ->

@@ -42,7 +42,7 @@ class MemoryLedgerStorage(
         // writes for one player each create a list and one entry is lost.
         byPlayer.computeIfAbsent(entry.player) { Collections.synchronizedList(mutableListOf()) }.add(entry)
         balances.merge(entry.player to entry.material, entry.quantity) { a, b -> a + b }
-        if (entry.quantity > 0 && entry.action != LedgerAction.LEFT_CREATIVE) {
+        if (countsTowardRate(entry)) {
             val list = recent.computeIfAbsent(entry.player to entry.material) { Collections.synchronizedList(mutableListOf()) }
             list.add(entry)
         }

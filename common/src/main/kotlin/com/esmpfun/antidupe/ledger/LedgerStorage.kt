@@ -87,7 +87,7 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
 
     abstract suspend fun getEntry(id: UUID): LedgerEntry?
     abstract suspend fun getAllBalances(player: UUID): Map<Material, Int>
-    abstract suspend fun getRecentAcquisitions(player: UUID, material: Material, windowMs: Long = 5 * 60 * 1000L): Int
+    abstract suspend fun getRecentAcquisitions(player: UUID, material: Material, windowMs: Long = TMAR_WINDOW_MINUTES * 60_000L): Int
     abstract suspend fun getPlayerEntries(player: UUID, limit: Long = 100, offset: Long = 0): List<LedgerEntry>
     abstract suspend fun pruneRecentWindows()
 
@@ -176,6 +176,21 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     protected abstract suspend fun getPlayerChainOrdered(player: UUID): List<LedgerEntry>
 
     companion object {
+        /** materials.yml calls tmar_limits a one-minute allowance. */
+        const val TMAR_WINDOW_MINUTES = 1
+
+        /**
+         * Only items that came into being count toward the rate. Taking your own items back out of
+         * a chest, a frame or a mob, a plugin delivery and the plugin's own corrections do not.
+         */
+        private val NOT_ACQUISITIONS = setOf(
+            LedgerAction.CONTAINER_TAKE, LedgerAction.ENTITY_TAKE, LedgerAction.FRAME_TAKE,
+            LedgerAction.ADMIN_GIVE, LedgerAction.RECEIVE, LedgerAction.LEFT_CREATIVE, LedgerAction.RECONCILE
+        )
+
+        fun countsTowardRate(entry: LedgerEntry): Boolean =
+            entry.quantity > 0 && entry.action !in NOT_ACQUISITIONS
+
         suspend fun create(plugin: JavaPlugin): LedgerStorage {
             val backend = (plugin.config.getString("storage.backend", "SQLITE") ?: "SQLITE").uppercase()
             val logger = plugin.logger
