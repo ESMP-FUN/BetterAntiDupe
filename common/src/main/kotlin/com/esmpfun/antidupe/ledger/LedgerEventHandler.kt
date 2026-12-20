@@ -367,7 +367,7 @@ class LedgerEventHandler(
         // A dye recipe copies the source box's components, including its old material signature.
         // Correct the computed result before either normal or shift-click processing.
         if (actual.type.name.endsWith("SHULKER_BOX")) {
-            ownershipManager.recoloredBox(event.inventory.matrix, actual, player.uniqueId)?.let {
+            ownershipManager.recoloredBox(event.inventory.matrix, actual)?.let {
                 actual = it
                 event.currentItem = it
             }
@@ -589,7 +589,8 @@ class LedgerEventHandler(
             }
         })
 
-        if (flagSuspiciousPatterns) {
+        // Playing alone never adds suspicion: the pattern only counts when someone could have seen it.
+        if (flagSuspiciousPatterns && witnessManager.othersNearby(player)) {
             val pattern = witnessManager.hasSuspiciousPattern(player.uniqueId)
             if (pattern.suspicious) {
                 logger.fine("[PoW] Pattern signal for ${player.name}: ${pattern.reason}")

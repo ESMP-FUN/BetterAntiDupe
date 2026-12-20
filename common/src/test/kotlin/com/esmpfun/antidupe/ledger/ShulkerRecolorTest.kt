@@ -63,7 +63,7 @@ class ShulkerRecolorTest {
         val dyed = Box(Material.BLUE_SHULKER_BOX, input.payload, input.tags.toMutableMap())
         manager.onForgedMark = { _, _, _ -> error("false forgery") }
         for (shift in listOf(false, true)) {
-            val result = assertNotNull(manager.recoloredBox(arrayOf(input, Box(Material.BLUE_DYE)), dyed, owner))
+            val result = assertNotNull(manager.recoloredBox(arrayOf(input, Box(Material.BLUE_DYE)), dyed))
             if (!shift) manager.setOwner(result, owner)
             assertEquals(owner, manager.getOwner(result))
             assertEquals(input.payload, (result as Box).payload)
@@ -76,9 +76,43 @@ class ShulkerRecolorTest {
         val input = Box(Material.RED_SHULKER_BOX)
         manager.setOwner(input, owner)
         val dyed = Box(Material.BLUE_SHULKER_BOX, tags = input.tags.toMutableMap())
-        assertNull(manager.recoloredBox(arrayOf(input, Box(Material.GREEN_DYE)), dyed, owner))
+        assertNull(manager.recoloredBox(arrayOf(input, Box(Material.GREEN_DYE)), dyed))
         dyed.tags[keys.last()] = signer.sign(owner, Material.BEACON)
-        assertNull(manager.recoloredBox(arrayOf(input, Box(Material.BLUE_DYE)), dyed, owner))
+        assertNull(manager.recoloredBox(arrayOf(input, Box(Material.BLUE_DYE)), dyed))
         assertEquals(OwnershipManager.MarkState.FORGED, manager.readMark(dyed).state)
+    }
+
+    @Test
+    fun `washing a dyed box or upgrading gear keeps a real mark`() {
+        manager.onForgedMark = { _, _, _ -> error("false forgery") }
+        for ((from, to) in listOf(
+            Material.BLUE_SHULKER_BOX to Material.SHULKER_BOX,
+            Material.RED_BUNDLE to Material.BUNDLE,
+            Material.DIAMOND_CHESTPLATE to Material.NETHERITE_CHESTPLATE
+        )) {
+            val before = Box(from)
+            manager.setOwner(before, owner)
+            val after = Box(to, tags = before.tags.toMutableMap())
+            val mark = manager.readMark(after)
+            assertEquals(OwnershipManager.MarkState.SIGNED, mark.state)
+            assertEquals(owner, mark.trusted)
+            assertEquals(true, mark.outdated)
+            manager.setOwner(after, owner)
+            assertEquals(false, manager.readMark(after).outdated)
+        }
+    }
+
+    @Test
+    fun `a signature never carries over to a different kind of item`() {
+        for ((from, to) in listOf(
+            Material.DIAMOND_BLOCK to Material.NETHERITE_BLOCK,
+            Material.SHULKER_BOX to Material.BEACON,
+            Material.DIAMOND_SWORD to Material.NETHERITE_PICKAXE
+        )) {
+            val before = Box(from)
+            manager.setOwner(before, owner)
+            val after = Box(to, tags = before.tags.toMutableMap())
+            assertEquals(OwnershipManager.MarkState.FORGED, manager.readMark(after).state)
+        }
     }
 }

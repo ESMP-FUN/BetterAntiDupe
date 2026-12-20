@@ -10,6 +10,7 @@ import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.persistence.PersistentDataType
 import org.bukkit.plugin.Plugin
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Tags items with the current owner's UUID and nothing else. A per-item UUID would stop
@@ -44,6 +45,25 @@ class OwnershipManager(
             org.bukkit.event.inventory.InventoryType.BEACON to 0..0,
         ) }
         private val NO_MARK = Mark(MarkState.NONE, null, null)
+
+        private val transmuteFamilies = ConcurrentHashMap<Material, List<Material>>()
+        // Only gear: a diamond block is not upgraded into a netherite block.
+        private val SMITHED_GEAR = setOf(
+            "SWORD", "PICKAXE", "AXE", "SHOVEL", "HOE", "SPEAR", "HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS"
+        )
+
+        internal fun transmuteSources(material: Material): List<Material> = transmuteFamilies.computeIfAbsent(material) { m ->
+            fun family(suffix: String) = Material.values().filter {
+                it != m && it.name.endsWith(suffix) && !it.name.startsWith("LEGACY_")
+            }
+            when {
+                m.name.endsWith("SHULKER_BOX") -> family("SHULKER_BOX")
+                m.name.endsWith("BUNDLE") -> family("BUNDLE")
+                m.name.startsWith("NETHERITE_") && m.name.substringAfterLast('_') in SMITHED_GEAR ->
+                    listOfNotNull(Material.getMaterial("DIAMOND_" + m.name.removePrefix("NETHERITE_")))
+                else -> emptyList()
+            }
+        }
     }
 
     enum class MarkState { NONE, SIGNED, UNSIGNED, FORGED, OTHER_KEY }
@@ -96,7 +116,7 @@ class OwnershipManager(
             ?: return Mark(MarkState.UNSIGNED, owner, if (acceptUnsigned) owner else null)
         return when (signer.verify(owner, material, signature)) {
             MarkSigner.Verdict.VALID -> Mark(MarkState.SIGNED, owner, owner, signer.isOutdatedMaterialBound(signature))
-            MarkSigner.Verdict.FORGED -> Mark(MarkState.FORGED, owner, null)
+            MarkSigner.Verdict.FORGED -> transmuted(signer, owner, material, signature) ?: Mark(MarkState.FORGED, owner, null)
             MarkSigner.Verdict.OTHER_KEY -> {
                 onOtherKey?.invoke()
                 Mark(MarkState.OTHER_KEY, owner, null)
@@ -104,10 +124,21 @@ class OwnershipManager(
         }
     }
 
+    // Dyeing or washing a shulker box or bundle, and the netherite upgrade, change the item's type
+    // but keep its data, signature included. Such a mark is real and gets signed again.
+    private fun transmuted(signer: MarkSigner, owner: UUID, material: Material, signature: String): Mark? {
+        for (from in transmuteSources(material)) {
+            if (signer.verify(owner, from, signature) == MarkSigner.Verdict.VALID) {
+                return Mark(MarkState.SIGNED, owner, owner, outdated = true)
+            }
+        }
+        return null
+    }
+
     fun getOwner(item: ItemStack): UUID? = readMark(item).trusted
 
     /** Only a signed input and its verified, inherited mark qualify for this transition. */
-    internal fun recoloredBox(matrix: Array<out ItemStack?>, result: ItemStack, owner: UUID): ItemStack? {
+    internal fun recoloredBox(matrix: Array<out ItemStack?>, result: ItemStack): ItemStack? {
         if (signer == null) return null
         val inputs = matrix.filterNotNull().filter { it.type != Material.AIR }
         val source = ShulkerRecolor.source(inputs.map { it.type }, result.type) ?: return null
@@ -116,7 +147,8 @@ class OwnershipManager(
         if (original.state != MarkState.SIGNED) return null
         val meta = result.itemMeta ?: return null
         val inherited = readMark(meta.persistentDataContainer, source)
-        if (inherited.state != MarkState.SIGNED || inherited.trusted != original.trusted) return null
+        val owner = original.trusted ?: return null
+        if (inherited.state != MarkState.SIGNED || inherited.trusted != owner) return null
         writeMark(meta.persistentDataContainer, owner, result.type)
         return result.clone().apply { itemMeta = meta }
     }
@@ -659,9 +691,9 @@ class OwnershipManager(
         if (taken < wanted) {
             SulfurCubeAccess.absorbedItem(holder)?.let { inner ->
                 if (inner.type == material && getOwner(inner) == owner) {
-                    if (SulfurCubeAccess.setAbsorbedItem(holder, ItemStack(Material.AIR))) {
-                        taken += inner.amount
-                    }
+                    val n = minOf(inner.amount, wanted - taken)
+                    val left = if (n < inner.amount) inner.clone().apply { amount -= n } else ItemStack(Material.AIR)
+                    if (SulfurCubeAccess.setAbsorbedItem(holder, left)) taken += n
                 } else {
                     val nestedTaken = takeOwnedNested(inner, owner, material, wanted - taken, depth + 1)
                     if (nestedTaken > 0 && SulfurCubeAccess.setAbsorbedItem(holder, inner)) {
