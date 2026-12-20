@@ -30,7 +30,7 @@ class OwnershipManager(
         private const val MAX_RECURSION_DEPTH = 10
 
         /** Input slots of menus that hand their items back on close; result slots are only a preview. */
-        private val PERSONAL_INPUT_SLOTS = mapOf(
+        private val PERSONAL_INPUT_SLOTS by lazy { mapOf(
             org.bukkit.event.inventory.InventoryType.CRAFTING to 1..4,
             org.bukkit.event.inventory.InventoryType.WORKBENCH to 1..9,
             org.bukkit.event.inventory.InventoryType.ANVIL to 0..1,
@@ -42,7 +42,7 @@ class OwnershipManager(
             org.bukkit.event.inventory.InventoryType.ENCHANTING to 0..1,
             org.bukkit.event.inventory.InventoryType.MERCHANT to 0..1,
             org.bukkit.event.inventory.InventoryType.BEACON to 0..0,
-        )
+        ) }
         private val NO_MARK = Mark(MarkState.NONE, null, null)
     }
 
@@ -105,6 +105,21 @@ class OwnershipManager(
     }
 
     fun getOwner(item: ItemStack): UUID? = readMark(item).trusted
+
+    /** Only a signed input and its verified, inherited mark qualify for this transition. */
+    internal fun recoloredBox(matrix: Array<out ItemStack?>, result: ItemStack, owner: UUID): ItemStack? {
+        if (signer == null) return null
+        val inputs = matrix.filterNotNull().filter { it.type != Material.AIR }
+        val source = ShulkerRecolor.source(inputs.map { it.type }, result.type) ?: return null
+        val input = inputs.single { it.type == source }
+        val original = readMark(input)
+        if (original.state != MarkState.SIGNED) return null
+        val meta = result.itemMeta ?: return null
+        val inherited = readMark(meta.persistentDataContainer, source)
+        if (inherited.state != MarkState.SIGNED || inherited.trusted != original.trusted) return null
+        writeMark(meta.persistentDataContainer, owner, result.type)
+        return result.clone().apply { itemMeta = meta }
+    }
 
     fun setOwner(item: ItemStack, owner: UUID) {
         val meta = item.itemMeta ?: return
@@ -752,3 +767,13 @@ data class ForeignItem(
 fun ItemStack.getOwner(manager: OwnershipManager): UUID? = manager.getOwner(this)
 fun ItemStack.setOwner(manager: OwnershipManager, owner: UUID) = manager.setOwner(this, owner)
 fun ItemStack.isTracked(manager: OwnershipManager): Boolean = manager.isTracked(this)
+
+internal object ShulkerRecolor {
+    fun source(inputs: List<Material>, result: Material): Material? {
+        if (inputs.size != 2) return null
+        val box = inputs.singleOrNull { it.name.endsWith("SHULKER_BOX") } ?: return null
+        val dye = inputs.singleOrNull { it.name.endsWith("_DYE") } ?: return null
+        val color = dye.name.removeSuffix("_DYE")
+        return box.takeIf { it != result && result.name == "${color}_SHULKER_BOX" }
+    }
+}

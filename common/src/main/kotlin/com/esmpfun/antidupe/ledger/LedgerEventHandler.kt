@@ -339,8 +339,16 @@ class LedgerEventHandler(
         // Tag the computed result, never a clone of event.recipe.result: recipes that build the
         // result dynamically copy data onto it that the static one lacks, and the shulker recolor
         // recipe carries the input's contents that way. Overwriting with recipe.result loses them.
-        val actual = event.currentItem ?: event.recipe.result
+        var actual = event.currentItem ?: event.recipe.result
         if (actual.type.isAir) return
+        // A dye recipe copies the source box's components, including its old material signature.
+        // Correct the computed result before either normal or shift-click processing.
+        if (actual.type.name.endsWith("SHULKER_BOX")) {
+            ownershipManager.recoloredBox(event.inventory.matrix, actual, player.uniqueId)?.let {
+                actual = it
+                event.currentItem = it
+            }
+        }
         val output = actual.type
         val outputTracked = isTracked(output)
         val perCraft = actual.amount.coerceAtLeast(1)
