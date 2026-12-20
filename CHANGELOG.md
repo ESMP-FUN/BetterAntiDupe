@@ -7,12 +7,16 @@ All notable changes to BetterAntiDupe will be documented in this file.
 ### Added
 - **`language: auto` shows every player messages in their own Minecraft language.** Other new things in the message files: `&#RRGGBB` hex colours, and regional language codes such as `de_AT` that fall back to the main language.
 - **Removed-item notices name the item the way the game does,** in each player's own language.
+- **A copy of every removed item is kept.** Whenever items are taken back, automatically or with `/adp ledger remove`, a file in the new `removed-items` folder keeps exactly what was taken, contents of shulker boxes included, so a mistake can be put right. Removals by hand now also record which admin made them.
+- **Redis logins and encrypted connections.** New settings `redis.username` for Redis servers that give each user their own login, and `redis.tls` for Redis on another machine or a hosted Redis. Passwords with characters such as `@`, `#` or `/` now work as typed.
 
 ### Changed
 - **Switching language works straight away on a fresh install.** `messages.yml` now starts with every line commented out, so it no longer overrides the language set in `config.yml`. On existing servers, an untouched copy of the old English file is ignored in favour of the chosen language, and lines you edited are kept.
 - **All five bundled translations are complete again.** Every message, help line and setup tour text is translated, and the last English labels in commands, check results, witness stats and ledger checks moved into the message files. Discord, Telegram and Slack alerts use the same wording as in-game alerts.
 - **Owner marks are now tied to the kind of item,** so a mark copied from one item cannot be passed off on another. Older marks keep working and are updated as players carry them. On servers that share a Redis database, update every server at the same time: a server still on 4.10.0 sees the new marks as faked.
-- **Pistons keep working around rails and carpets.** Instead of refusing to move a block with a rail or carpet on it, the piston now runs and the extra copy is removed as it pops out, the way it already worked with TNT dupers allowed. Carpet machines and slime flying machines that touch a carpet work again. Pistons still refuse to move TNT while TNT dupers are blocked.
+- **Pistons keep working around rails and carpets.** Instead of refusing to move a block with a rail or carpet on it, the piston now runs and the extra copy is removed as it pops out, the way it already worked with TNT dupers allowed. Carpet machines and slime flying machines that touch a carpet work again. Pistons still refuse to move TNT while TNT dupers are blocked. On Paper with `allow-piston-duplication` off, these machines cannot copy anything, so every rail or carpet a piston knocks loose now simply drops, and an item a player throws is never removed.
+- **A confirmed duper stays confirmed after a restart.** `/adp ledger confirm` is saved to `confirmed-dupers.txt` until you clear it. On a network, confirm them on each server.
+- **Renaming the owner mark more than once is safe.** Every old name is remembered in the `ownership-key` file, not only the last one, so items marked under an earlier name stay recognised.
 - **The hidden menu guard closes the menu** when a command, a drop, a hand swap or a book or sign edit arrives just after a menu opened, so a cheat client cannot act in the world and in a hidden menu at the same time. It now also notices sneaking, sprinting and book or sign edits while a menu is hidden.
 
 ### Fixed
@@ -34,6 +38,18 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **Servers sharing a Redis database** could fork a player's ledger when two servers wrote for the same player at once, which made `/adp ledger verify` fail. Reading long ledgers from Redis is faster.
 - **Shutting down a Folia server** could fail to close open menus.
 - **Unexplained-activity hints** now look at players nearby on Paper and Folia without scanning the whole world.
+- **Redis did not start on 1.21.0 to 1.21.7.** The plugin now brings its own copy of the network library Redis needs, so the Redis backend works on every supported server.
+- **Several ways to make a record look bigger than it should be.** Clicking a full armor stand slot while holding a stack, clicking two shelves or allays in the same moment, pressing Q on unmarked items inside a chest, taking from a furnace two moments in a row, and taking items into a full inventory could all add items to a record that never arrived, which could hide a later dupe. Each now counts only what really moved.
+- **Placing a block against a shelf, chiseled bookshelf or jukebox** took it off the record twice, which could set off alerts for builders.
+- **Players who logged out straight after taking items** could be saved with those items unmarked.
+- **Selling on an auction house or player shop** took the seller's items out of the count of what they had stored in chests, which could raise a false storage alert later when they emptied that chest.
+- **Items that burn, blow up or fall into the void** now come off the count of items stored in the world, the same as items that despawn.
+- **Two checks of the same player at the same moment** could both correct their record, or both act on the same surplus.
+- **Clicking the confirm button of `/adp ledger remove` twice** could take items twice. A second click now waits for the first to finish. The command also says why when the check was skipped, instead of reporting nothing extra, and both `remove` and `reconcile` only match a player's full name, so a short name can no longer pick someone else.
+- **Reverted portal placements over pots, chiseled bookshelves, lecterns, jukeboxes and shelves** are now put back like chests, and hoppers and open menus cannot touch the block until it has been checked.
+- **Owner marks showed on older Spigot and in full inventory updates on 1.21.0 and 1.21.1,** and with `strip_all_custom_data` on, creative players could erase other plugins' item data for good.
+- **Shutting down waited five seconds** whenever a player had left in the last few minutes, and printed a warning about unsaved writes that was not true.
+- **Servers sharing a Redis database** no longer search every key to read a player's record, and no longer do it every five minutes in the background.
 
 ## [4.10.0] - 2026-12-13
 
