@@ -2,7 +2,7 @@
 
 All notable changes to BetterAntiDupe will be documented in this file.
 
-## [Unreleased]
+## [4.11.0] - 2026-12-21
 
 ### Added
 - **`language: auto` shows every player messages in their own Minecraft language.** Other new things in the message files: `&#RRGGBB` hex colours, and regional language codes such as `de_AT` that fall back to the main language.

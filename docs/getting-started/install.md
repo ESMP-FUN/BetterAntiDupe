@@ -6,7 +6,7 @@ Running several servers that players move between? Do this on each one, then rea
 
 ## 1. Download it
 
-Download `BetterAntiDupe-4.9.5.jar`. The same jar works on Minecraft 1.21.x and 26.x. When the server starts, the console says which Minecraft version it is set up for, for example `Using the support for Minecraft 26.4.`
+Download `BetterAntiDupe-4.11.0.jar`. The same jar works on Minecraft 1.21.x and 26.x. When the server starts, the console says which Minecraft version it is set up for, for example `Using the support for Minecraft 26.4.`
 
 ## 2. Put it in your plugins folder
 
