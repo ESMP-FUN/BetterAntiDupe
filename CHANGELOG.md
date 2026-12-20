@@ -27,29 +27,24 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **Items put away without explanation** now raise the "stored away and written off" alert even when the surplus was not seen first, and that alert is held back after a crash like the others.
 - **Items on the cursor, in a crafting grid or inside a sulfur cube bucket** were missed by the faked-mark check, the check for other players' items, and automatic removal.
 - **Breaking or blowing up a chest, or breaking a minecart or boat with a chest,** could make picking up its contents look like a dupe.
-- **Items that despawn, and shulker boxes a dispenser places,** were left in the count of items stored in the world.
+- **Items that despawn, burn, blow up or fall into the void, and shulker boxes a dispenser places,** were left in the count of items stored in the world.
 - **Item frames broken by arrows** or other projectiles were missed. A death with `keepInventory` on, or a cancelled death, no longer counts as dropping everything.
 - **Hoppers picking up items from the ground** are now blocked or logged like other hopper moves.
 - **Washing a dyed shulker box, dyeing a bundle and upgrading gear to netherite** no longer raise a faked-mark alert. A dyed shulker box keeps its owner.
-- **Owner marks could still show inside blocks sent with the world** on some versions.
+- **Owner marks could still show** inside blocks sent with the world on some versions, on older Spigot, and in full inventory updates on 1.21.0 and 1.21.1. With `strip_all_custom_data` on, creative players could erase other plugins' item data for good.
 - **Players who were already gone** could still place or break blocks, use buckets, armor stands and lecterns, or edit books.
 - **Menus stayed open** when a chest was pushed by a piston, changed by a mob, unloaded with its chunk, or a donkey, minecart or boat holding items died, broke or went through a portal, or the player was teleported away.
-- **Reverted portal placements** could take items that were only nearby, missed the ender dragon respawn case, and left a spare chest item behind. Hoppers can no longer grab the copies before they are removed.
-- **Servers sharing a Redis database** could fork a player's ledger when two servers wrote for the same player at once, which made `/adp ledger verify` fail. Reading long ledgers from Redis is faster.
-- **Shutting down a Folia server** could fail to close open menus.
+- **Reverted portal placements** could take items that were only nearby, missed the ender dragon respawn case, and left a spare chest item behind. Pots, chiseled bookshelves, lecterns, jukeboxes and shelves are now put back like chests, and hoppers and open menus cannot touch the block until it has been checked.
+- **Servers sharing a Redis database** could fork a player's ledger when two servers wrote for the same player at once, which made `/adp ledger verify` fail. Reading a player's record no longer searches every key, nothing searches them every five minutes in the background any more, and long ledgers load faster.
+- **Shutting down** a Folia server could fail to close open menus, and any server waited five seconds whenever a player had left in the last few minutes, with a warning about unsaved writes that was not true.
 - **Unexplained-activity hints** now look at players nearby on Paper and Folia without scanning the whole world.
 - **Redis did not start on 1.21.0 to 1.21.7.** The plugin now brings its own copy of the network library Redis needs, so the Redis backend works on every supported server.
 - **Several ways to make a record look bigger than it should be.** Clicking a full armor stand slot while holding a stack, clicking two shelves or allays in the same moment, pressing Q on unmarked items inside a chest, taking from a furnace two moments in a row, and taking items into a full inventory could all add items to a record that never arrived, which could hide a later dupe. Each now counts only what really moved.
 - **Placing a block against a shelf, chiseled bookshelf or jukebox** took it off the record twice, which could set off alerts for builders.
 - **Players who logged out straight after taking items** could be saved with those items unmarked.
 - **Selling on an auction house or player shop** took the seller's items out of the count of what they had stored in chests, which could raise a false storage alert later when they emptied that chest.
-- **Items that burn, blow up or fall into the void** now come off the count of items stored in the world, the same as items that despawn.
 - **Two checks of the same player at the same moment** could both correct their record, or both act on the same surplus.
 - **Clicking the confirm button of `/adp ledger remove` twice** could take items twice. A second click now waits for the first to finish. The command also says why when the check was skipped, instead of reporting nothing extra, and both `remove` and `reconcile` only match a player's full name, so a short name can no longer pick someone else.
-- **Reverted portal placements over pots, chiseled bookshelves, lecterns, jukeboxes and shelves** are now put back like chests, and hoppers and open menus cannot touch the block until it has been checked.
-- **Owner marks showed on older Spigot and in full inventory updates on 1.21.0 and 1.21.1,** and with `strip_all_custom_data` on, creative players could erase other plugins' item data for good.
-- **Shutting down waited five seconds** whenever a player had left in the last few minutes, and printed a warning about unsaved writes that was not true.
-- **Servers sharing a Redis database** no longer search every key to read a player's record, and no longer do it every five minutes in the background.
 
 ## [4.10.0] - 2026-12-13
 
