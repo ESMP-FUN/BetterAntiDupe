@@ -75,10 +75,49 @@ internal object BaselineHeals {
     }
 }
 
+/** Server event stacks have already been reduced to the amount that fits. */
+internal class PickupReceipt(val offered: Int, val remaining: Int) {
+    fun confirmed(after: Int, cancelled: Boolean): Int =
+        if (cancelled) 0 else (offered + remaining - after).coerceIn(0, offered)
+
+    // A later collector can finish the same entity before this pickup settles.
+    fun finalPickup(survived: Boolean): Boolean = remaining == 0 && !survived
+}
+
+/** The identity key includes the original owner and metadata. Keep the material cap too,
+ * so changing a name or moving an item between slots does not create a delivery. */
+internal class DeliveryBudget<K>(
+    baseline: Map<K, Int>, current: Map<K, Int>, material: (K) -> Material
+) {
+    private fun totals(items: Map<K, Int>, material: (K) -> Material): Map<Material, Int> {
+        val counts = HashMap<Material, Int>()
+        for ((key, n) in items) counts.merge(material(key), n, Int::plus)
+        return counts
+    }
+
+    private val materials = DeliveryBaseline.claimBudget(totals(baseline, material), totals(current, material)).toMutableMap()
+    private val identities = DeliveryBaseline.claimBudget(baseline, current).toMutableMap()
+
+    fun exhausted(): Boolean = materials.values.none { it > 0 }
+
+    fun available(key: K, type: Material): Int = minOf(identities[key] ?: 0, materials[type] ?: 0)
+
+    fun reserve(key: K, type: Material, amount: Int): Boolean {
+        if (amount <= 0 || amount > available(key, type)) return false
+        materials.merge(type, -amount, Int::plus)
+        identities.merge(key, -amount, Int::plus)
+        return true
+    }
+}
+
 internal object DeliveryBaseline {
+    // Allow one final eligible pass after a blocked scan, with a hard limit on deferred work.
+    fun keepWatching(now: Long, until: Long, inMenu: Boolean, blocked: Boolean): Boolean =
+        inMenu || now < until || (blocked && now - until < 5_000L)
+
     /** Positive increases of claimable tracked items above what was held when a watch started. */
-    fun claimBudget(baseline: Map<Material, Int>, current: Map<Material, Int>): Map<Material, Int> {
-        val out = HashMap<Material, Int>()
+    fun <K> claimBudget(baseline: Map<K, Int>, current: Map<K, Int>): Map<K, Int> {
+        val out = HashMap<K, Int>()
         for ((mat, now) in current) {
             val delta = now - (baseline[mat] ?: 0)
             if (delta > 0) out[mat] = delta

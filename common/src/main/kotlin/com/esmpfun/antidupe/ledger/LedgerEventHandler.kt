@@ -430,7 +430,8 @@ class LedgerEventHandler(
             logger.warning("[PoW] ${player.name} picked up untracked ${item.type} with no witnesses")
         }
 
-        val arriving = item.amount - event.remaining
+        val receipt = PickupReceipt(item.amount, event.remaining)
+        val pickupAt = System.currentTimeMillis()
         // Only part fits: the rest stays on the ground with its own owner's mark, so the part that
         // arrives is given the picker's mark once it is in the inventory instead.
         val partial = event.remaining > 0
@@ -442,29 +443,45 @@ class LedgerEventHandler(
             event.item.itemStack = item
         }
 
-        for (window in windowsOf(player.uniqueId)) {
-            if (arriving > 0 && outerTracked) {
-                val arrivingAs = when {
-                    !partial || previousOwner == player.uniqueId -> MarkCounts(own = arriving)
-                    previousOwner != null -> MarkCounts(foreign = arriving)
-                    else -> MarkCounts(unmarked = arriving)
+        val itemEntity = event.item
+        val capturedMaterial = item.type
+        val capturedPlayerId = player.uniqueId
+        // Settlement may run before the item's scheduled task. Use the final cancellation
+        // state and the same capped measurement for retagging, click diffs and the credit.
+        fun confirmed(): Int {
+            if (event.isCancelled) return 0
+            // Never inspect a different region's item from a player callback.
+            if (scheduler.isFolia && !org.bukkit.Bukkit.isOwnedByCurrentRegion(itemEntity)) return receipt.offered
+            return receipt.confirmed(if (itemEntity.isValid) itemEntity.itemStack.amount else 0, false)
+        }
+        for (window in windowsOf(capturedPlayerId)) {
+            window.pickups.add {
+                val arriving = confirmed()
+                if (arriving > 0 && outerTracked) {
+                    val arrivingAs = when {
+                        !partial || previousOwner == capturedPlayerId -> MarkCounts(own = arriving)
+                        previousOwner != null -> MarkCounts(foreign = arriving)
+                        else -> MarkCounts(unmarked = arriving)
+                    }
+                    window.adjust.merge(capturedMaterial, arrivingAs, MarkCounts::plus)
+                    val ownerKey = if (!partial) capturedPlayerId else previousOwner
+                    if (ownerKey != null) window.ownerAdjust.merge(ownerKey to capturedMaterial, arriving, Int::plus)
                 }
-                window.adjust.merge(item.type, arrivingAs, MarkCounts::plus)
-                val ownerKey = if (!partial) player.uniqueId else previousOwner
-                if (ownerKey != null) window.ownerAdjust.merge(ownerKey to item.type, arriving, Int::plus)
-            }
-            if (!partial) {
-                for ((m, c) in pickedContents) {
-                    window.adjust.merge(m, MarkCounts(own = c), MarkCounts::plus)
-                    window.ownerAdjust.merge(player.uniqueId to m, c, Int::plus)
+                if (!partial && arriving > 0) {
+                    for ((m, c) in pickedContents) {
+                        window.adjust.merge(m, MarkCounts(own = c), MarkCounts::plus)
+                        window.ownerAdjust.merge(capturedPlayerId to m, c, Int::plus)
+                    }
                 }
             }
         }
-        if (partial && outerTracked && arriving > 0 && previousOwner != player.uniqueId) {
-            val type = item.type
-            settle.begin(player.uniqueId)
+        if (partial && outerTracked && previousOwner != capturedPlayerId) {
+            settle.begin(capturedPlayerId)
             scheduler.runForEntityLater(player, 1, Runnable {
-                try { retagTaken(player, type, arriving) } finally { settle.end(player.uniqueId) }
+                try {
+                    val arriving = confirmed()
+                    if (arriving > 0) retagTaken(player, capturedMaterial, arriving)
+                } finally { settle.end(capturedPlayerId) }
             })
         }
 
@@ -472,11 +489,7 @@ class LedgerEventHandler(
         // the item survives in the player's hitbox and the event re-fires every tick. Acting at
         // event time would credit items that never arrived and flag every re-fire as a dupe.
         val baseMeta = meta
-        val capturedPlayerId = player.uniqueId
-        val capturedMaterial = item.type
-        val capturedAmount = item.amount
         val capturedContents = pickedContents
-        val itemEntity = event.item
         val entityUuid = itemEntity.uniqueId
         val pickupLoc = itemEntity.location.clone()
         val checkAfterCredit = reconcileOnPickup
@@ -488,7 +501,8 @@ class LedgerEventHandler(
         scheduler.runForEntityLater(itemEntity, 1, Runnable {
             val survived = itemEntity.isValid
             val amountAfter = if (survived) itemEntity.itemStack.amount else 0
-            val consumed = capturedAmount - amountAfter
+            val consumed = receipt.confirmed(amountAfter, event.isCancelled)
+            val finalPickup = receipt.finalPickup(survived)
             if (consumed <= 0) {
                 settle.end(capturedPlayerId)
                 return@Runnable
@@ -519,10 +533,11 @@ class LedgerEventHandler(
                     // so only record consumption once the entity is gone, while still checking if
                     // this UUID was already consumed earlier.
                     val prev = try {
-                        if (!survived) {
+                        if (finalPickup) {
                             ledgerStorage.markEntityPickup(entityUuid, capturedPlayerId, capturedMaterial, consumed)
                         } else {
-                            ledgerStorage.getEntityPickup(entityUuid)
+                            // The last collector may already have recorded the same entity.
+                            ledgerStorage.getEntityPickup(entityUuid)?.takeIf { it.pickedUpAt < pickupAt }
                         }
                     } catch (e: Exception) {
                         logger.warning("[Ledger] entity pickup check failed: ${e.message}")
@@ -566,7 +581,7 @@ class LedgerEventHandler(
                 // Only once the credit is written: checking at event time sees the tagged item
                 // but not yet the credit, and alerts on every pickup above the threshold.
                 if (credited) {
-                    val cameBack = if (survived) {
+                    val cameBack = if (!finalPickup) {
                         val outer = previousOwner?.let { it to capturedMaterial }
                         if (outer != null && pickedTally.containsKey(outer)) mapOf(outer to consumed) else emptyMap()
                     } else pickedTally
@@ -834,6 +849,7 @@ class LedgerEventHandler(
 
     /** Pickups and drops that move a player's side by themselves while a measured move settles. */
     private open class SideWindow {
+        val pickups = java.util.concurrent.ConcurrentLinkedQueue<() -> Unit>()
         val adjust = ConcurrentHashMap<Material, MarkCounts>()
         /** The same by owner, for the stored-item count. */
         val ownerAdjust = ConcurrentHashMap<Pair<UUID, Material>, Int>()
@@ -847,6 +863,7 @@ class LedgerEventHandler(
 
     private fun closeWindow(player: UUID, window: SideWindow) {
         sideWindows.computeIfPresent(player) { _, set -> set.remove(window); if (set.isEmpty()) null else set }
+        while (true) (window.pickups.poll() ?: break).invoke()
     }
 
     private fun windowsOf(player: UUID): Collection<SideWindow> = sideWindows[player] ?: emptySet()
