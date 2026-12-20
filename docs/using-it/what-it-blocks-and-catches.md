@@ -17,9 +17,9 @@ When the server starts, the console lists every duping setting you have switched
 
 <summary><strong>Rail and carpet dupers</strong> (<code>prevent-rail-dupers</code>, <code>prevent-carpet-dupers</code>)</summary>
 
-A piston that knocks a rail loose keeps working, but the extra rail it would make is removed the moment it pops out. A piston cannot move a block that has a carpet on it, and a moving slime or honey block cannot drag one off its side.
+A piston that knocks a rail or carpet loose keeps working, but the extra copy it would make is removed the moment it pops out. That includes a moving slime or honey block dragging a carpet off its side.
 
-**You might notice:** contraptions that pop carpets off with pistons stop working, and a slime flying machine will not move while touching a carpet. Both are rare outside dupers. With `prevent-tnt-dupers: false`, carpets are handled the same gentle way as rails.
+**You might notice:** nothing. Piston machines around rails and carpets keep working, they just never hand out a spare.
 
 </details>
 

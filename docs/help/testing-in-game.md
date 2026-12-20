@@ -59,9 +59,7 @@ These change the world, so use a test world or a spot nobody will miss. Each blo
 2. Put a carpet on top of that block.
 3. Power the piston with a lever.
 
-The piston does not move. Take the carpet away and it pushes normally.
-
-Do the same with a rail instead of the carpet: the piston moves and the rail pops off as one rail, never two.
+The piston moves and the carpet pops off as one carpet, never two. A rail in place of the carpet works the same way.
 
 </details>
 

@@ -41,13 +41,12 @@ import com.esmpfun.antidupe.platform.PlatformScheduler
  * block and a dropped item. No inventory event fires, so the ledger only ever sees the later
  * pickup surplus; cancelling the piston movement removes the exploit at its root.
  *
- * Rails are never stopped that way: the piston keeps running and the duplicate rail is deleted
- * as it drops instead. With TNT dupers allowed carpets get the same treatment. The rail in a TNT
- * duper is only there to deliver a block update, and duped TNT arrives as an entity rather than
- * a dropped item, so the TNT duper is unaffected while no rail of any kind can be duplicated.
+ * Rails and carpets are never stopped that way: the piston keeps running and the duplicate is
+ * deleted as it drops instead. The rail or carpet in a TNT duper is only there to deliver a block
+ * update, and duped TNT arrives as an entity rather than a dropped item, so TNT dupers are still
+ * stopped at the piston that moves the TNT.
  *
- * The cost, documented in config.yml: while TNT dupers are blocked, a piston can no longer move
- * a block with a carpet on top (vanilla pops it off, which is the interaction being abused) or a
+ * The cost, documented in config.yml: while TNT dupers are blocked, a piston can no longer move a
  * TNT block, and falling blocks can no longer travel through portals.
  */
 class DuperPreventionListener(
@@ -90,12 +89,6 @@ class DuperPreventionListener(
 
     private fun isSlimeLike(m: Material) = m == Material.SLIME_BLOCK || m == Material.HONEY_BLOCK
 
-    private fun railVector(type: Material): String? =
-        if (preventRail && Tag.RAILS.isTagged(type)) "rail duper" else null
-
-    private fun carpetVector(type: Material): String? =
-        if (preventCarpet && isCarpet(type)) "carpet duper" else null
-
     private fun railCarpetVector(type: Material): String? = when {
         preventRail && Tag.RAILS.isTagged(type) -> "rail duper"
         preventCarpet && isCarpet(type) -> "carpet duper"
@@ -128,7 +121,8 @@ class DuperPreventionListener(
         }
     }
 
-    private fun markDrops(moved: List<Block>, headBlock: Block?, vector: (Material) -> String?) {
+    private fun markDrops(moved: List<Block>, headBlock: Block?) {
+        val vector = ::railCarpetVector
         if (!preventRail && !preventCarpet) return
         val now = System.currentTimeMillis()
         if (dropSuppressUntil.size > 512) dropSuppressUntil.values.removeIf { it < now }
@@ -138,21 +132,10 @@ class DuperPreventionListener(
         if (headBlock != null && vector(headBlock.type) != null) mark(headBlock)
     }
 
-    /** A short reason string when this piston movement matches a duper signature, else null. */
     private fun dupeVector(moved: List<Block>): Pair<String, Block>? {
-        for (block in moved) {
-            val type = block.type
-            if (preventTnt && type == Material.TNT) return "TNT duper" to block
-            val above = block.getRelative(BlockFace.UP)
-            carpetVector(above.type)?.let { return it to above }
-            if (preventCarpet && isSlimeLike(type)) {
-                for (face in slimeDragFaces) {
-                    val neighbor = block.getRelative(face)
-                    carpetVector(neighbor.type)?.let { return it to neighbor }
-                }
-            }
-        }
-        return null
+        if (!preventTnt) return null
+        val tnt = moved.firstOrNull { it.type == Material.TNT } ?: return null
+        return "TNT duper" to tnt
     }
 
     /**
@@ -180,11 +163,7 @@ class DuperPreventionListener(
     // LOWEST so the cancellation is visible to every other plugin's handler.
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onPistonExtend(event: BlockPistonExtendEvent) {
-        if (!preventTnt) {
-            markDrops(event.blocks, null, ::railCarpetVector)
-            return
-        }
-        markDrops(event.blocks, null, ::railVector)
+        markDrops(event.blocks, null)
         val vector = dupeVector(event.blocks) ?: return
         if (ApiEvents.stepAside(protectionFor(vector.first), null, vector.second.location)) return
         event.isCancelled = true
@@ -193,24 +172,14 @@ class DuperPreventionListener(
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onPistonRetract(event: BlockPistonRetractEvent) {
-        // Carpet-on-piston-arm variant, also used by TNT dupers: the rail or carpet sits on the
-        // head block, which never appears in event.blocks, and a plain retract moves nothing at
-        // all, yet pulling the arm back is exactly what dislodges and dupes it.
+        // Rail or carpet on the piston arm: it sits on the head block, which never appears in
+        // event.blocks, and a plain retract moves nothing at all, yet pulling the arm back is
+        // exactly what dislodges and dupes it.
         // getDirection() is the pull direction while a sticky piston drags a block, which points
         // away from the head, so the head is found from the way the piston faces.
         val facing = (event.block.blockData as? org.bukkit.block.data.Directional)?.facing ?: event.direction
         val aboveHead = event.block.getRelative(facing).getRelative(BlockFace.UP)
-        if (!preventTnt) {
-            markDrops(event.blocks, aboveHead, ::railCarpetVector)
-            return
-        }
-        markDrops(event.blocks, aboveHead, ::railVector)
-        carpetVector(aboveHead.type)?.let { reason ->
-            if (ApiEvents.stepAside(protectionFor(reason), null, aboveHead.location)) return
-            event.isCancelled = true
-            logBlocked(reason, aboveHead)
-            return
-        }
+        markDrops(event.blocks, aboveHead)
         val vector = dupeVector(event.blocks) ?: return
         if (ApiEvents.stepAside(protectionFor(vector.first), null, vector.second.location)) return
         event.isCancelled = true
