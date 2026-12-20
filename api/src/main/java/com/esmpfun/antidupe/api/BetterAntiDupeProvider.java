@@ -28,7 +28,10 @@ public final class BetterAntiDupeProvider {
         return Optional.ofNullable(Bukkit.getServicesManager().load(BetterAntiDupeApi.class));
     }
 
-    /** True when BetterAntiDupe is installed and enabled. */
+    /**
+     * True when BetterAntiDupe is enabled. Without the plugin installed this class is missing too,
+     * so an optional hook checks {@code isPluginEnabled("BetterAntiDupe")} before touching it.
+     */
     public static boolean isAvailable() {
         return find().isPresent();
     }

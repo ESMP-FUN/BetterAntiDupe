@@ -25,8 +25,13 @@ class SqliteLedgerStorage private constructor(
     private val db: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     companion object {
-        suspend fun create(plugin: JavaPlugin, logger: Logger): SqliteLedgerStorage = withContext(Dispatchers.IO) {
-            val dir = plugin.dataFolder.also { if (!it.exists()) it.mkdirs() }
+        suspend fun create(plugin: JavaPlugin, logger: Logger): SqliteLedgerStorage {
+            val name = plugin.config.getString("storage.sqlite_ledger_file", "ledger.db") ?: "ledger.db"
+            return open(java.io.File(plugin.dataFolder, name), logger)
+        }
+
+        suspend fun open(path: java.io.File, logger: Logger): SqliteLedgerStorage = withContext(Dispatchers.IO) {
+            val dir = path.absoluteFile.parentFile.also { if (!it.exists()) it.mkdirs() }
             // The driver unpacks its native library to a temp directory and loads it from
             // there. Shared hosts often mount /tmp noexec or full, which surfaces as a
             // "no native library found" error naming a path that is actually inside the jar.
@@ -37,8 +42,6 @@ class SqliteLedgerStorage private constructor(
                 System.setProperty("org.sqlite.tmpdir", nativeDir.absolutePath)
             }
             Class.forName("org.sqlite.JDBC")
-            val name = plugin.config.getString("storage.sqlite_ledger_file", "ledger.db") ?: "ledger.db"
-            val path = java.io.File(dir, name)
             val c = DriverManager.getConnection("jdbc:sqlite:${path.absolutePath}")
             c.autoCommit = true
             c.createStatement().use { st ->

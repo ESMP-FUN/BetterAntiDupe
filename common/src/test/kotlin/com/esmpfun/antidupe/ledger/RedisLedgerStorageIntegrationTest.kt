@@ -193,3 +193,26 @@ class RedisLedgerStorageIntegrationTest {
         assertEquals(expected, reader.getBalance(player, Material.DIAMOND))
     }
 }
+
+/** The shared storage rules, on Redis. Skipped like the tests above when no Redis is running. */
+class RedisLedgerStorageContractTest : LedgerStorageContract() {
+    private val host = "localhost"
+    private val port = 6379
+    private val db = 15
+
+    override fun create(): LedgerStorage = runBlocking { RedisLedgerStorage.create(host, port, null, db, 5, logger) }
+
+    @BeforeTest
+    fun requireRedis() {
+        val reachable = runCatching { Socket().use { it.connect(InetSocketAddress(host, port), 200) } }.isSuccess
+        org.junit.jupiter.api.Assumptions.assumeTrue(reachable, "no Redis on $host:$port")
+    }
+
+    @AfterTest
+    fun flush() {
+        runCatching {
+            val client = RedisClient.create("redis://$host:$port/$db")
+            try { client.connect().use { it.sync().flushdb() } } finally { client.shutdown() }
+        }
+    }
+}

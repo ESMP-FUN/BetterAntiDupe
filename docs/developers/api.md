@@ -53,7 +53,15 @@ It works on Spigot, Paper and Folia, from Minecraft 1.21 up.
    ```
 
 {% hint style="info" %}
-With `softdepend`, keep every BetterAntiDupe call in its own class and only touch that class after `isAvailable()` is true. Otherwise your plugin fails to load on servers without BetterAntiDupe.
+With `softdepend`, BetterAntiDupe may not be installed at all, and then even `BetterAntiDupeProvider` does not exist. Ask the server first, and keep every BetterAntiDupe call in its own class that you only touch after that check:
+
+```java
+if (getServer().getPluginManager().isPluginEnabled("BetterAntiDupe")) {
+    AntiDupeHook.setUp(this); // your own class, the only one that imports BetterAntiDupe
+}
+```
+
+Inside `AntiDupeHook`, call `BetterAntiDupeProvider.isAvailable()` and `get()` as above. Otherwise your plugin fails to load on servers without BetterAntiDupe.
 {% endhint %}
 
 ## Common tasks

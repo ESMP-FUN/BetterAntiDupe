@@ -122,6 +122,7 @@ listOf(rootProject, project(":common")).forEach { p ->
     p.dependencies {
         "testImplementation"(kotlin("test"))
         "testImplementation"("io.papermc.paper:paper-api:$paper121")
+        "testRuntimeOnly"("org.xerial:sqlite-jdbc:3.49.1.0")
     }
     p.tasks.withType<Test>().configureEach { useJUnitPlatform() }
 }

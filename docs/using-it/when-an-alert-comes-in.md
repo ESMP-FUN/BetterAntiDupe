@@ -89,7 +89,7 @@ Recent stashes by R4gnar95 (newest first, click coords to TP)
   /adp ledger confirm R4gnar95
   ```
 
-  From now on the plugin reacts to far smaller amounts from this player, and that stays until you clear them. If you set a punishment command, it runs now. See [Watch only, or take dupes back](../getting-started/watch-or-remove.md).
+  From now on the plugin reacts to far smaller amounts from this player, and that stays until you clear them, restarts included. On a network, confirm them on each server. If you set a punishment command, it runs now. See [Watch only, or take dupes back](../getting-started/watch-or-remove.md).
 * **It is a false alarm:**
 
   ```
