@@ -5,14 +5,22 @@ import org.bukkit.event.Cancellable
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
+import org.bukkit.event.block.BlockBreakEvent
+import org.bukkit.event.block.BlockPlaceEvent
 import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryDragEvent
+import org.bukkit.event.player.PlayerArmorStandManipulateEvent
+import org.bukkit.event.player.PlayerBucketEmptyEvent
+import org.bukkit.event.player.PlayerBucketEntityEvent
+import org.bukkit.event.player.PlayerBucketFillEvent
 import org.bukkit.event.player.PlayerDropItemEvent
+import org.bukkit.event.player.PlayerEditBookEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
+import org.bukkit.event.player.PlayerTakeLecternBookEvent
 import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -70,6 +78,30 @@ class DisconnectGuard(private val logger: Logger) : Listener {
     /** A queued /sell or /ah sell would hand a plugin items the save already wrote down. */
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onCommand(event: org.bukkit.event.player.PlayerCommandPreprocessEvent) { gone(event.player, event) }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onBlockPlace(event: BlockPlaceEvent) { gone(event.player, event) }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onBlockBreak(event: BlockBreakEvent) { gone(event.player, event) }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onBucketEmpty(event: PlayerBucketEmptyEvent) { gone(event.player, event) }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onBucketFill(event: PlayerBucketFillEvent) { gone(event.player, event) }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onBucketEntity(event: PlayerBucketEntityEvent) { gone(event.player, event) }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onArmorStand(event: PlayerArmorStandManipulateEvent) { gone(event.player, event) }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onLecternTake(event: PlayerTakeLecternBookEvent) { gone(event.player, event) }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onEditBook(event: PlayerEditBookEvent) { gone(event.player, event) }
 
     /** True, and the action cancelled, when the player was already saved and removed. */
     private fun gone(player: Player, event: Cancellable): Boolean {

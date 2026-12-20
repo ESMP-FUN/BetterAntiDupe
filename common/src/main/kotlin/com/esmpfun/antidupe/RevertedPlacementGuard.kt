@@ -12,12 +12,20 @@ import org.bukkit.block.Container
 import org.bukkit.entity.Player
 import org.bukkit.inventory.meta.BlockStateMeta
 import org.bukkit.entity.Item
+import org.bukkit.event.Cancellable
+import org.bukkit.event.Event
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.block.BlockMultiPlaceEvent
 import org.bukkit.event.block.BlockPlaceEvent
+import org.bukkit.event.entity.EntityPickupItemEvent
+import org.bukkit.event.inventory.InventoryPickupItemEvent
+import org.bukkit.plugin.EventExecutor
+import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Logger
 
 /**
@@ -36,6 +44,82 @@ class RevertedPlacementGuard(
     private val alert: (DupeAlert) -> Unit
 ) : Listener {
 
+    data class SpotKey(val world: String, val x: Int, val y: Int, val z: Int)
+
+    private val guardedSpots = ConcurrentHashMap<SpotKey, Long>()
+
+    private fun spotKey(loc: Location): SpotKey? {
+        val world = loc.world ?: return null
+        return SpotKey(world.name, loc.blockX, loc.blockY, loc.blockZ)
+    }
+
+    private fun markSpot(loc: Location): SpotKey? {
+        val key = spotKey(loc) ?: return null
+        val now = System.currentTimeMillis()
+        if (guardedSpots.size > 256) guardedSpots.values.removeIf { it < now }
+        guardedSpots[key] = now + GUARD_TTL_MS
+        return key
+    }
+
+    private fun isNearGuardedSpot(loc: Location): Boolean {
+        if (guardedSpots.isEmpty()) return false
+        val world = loc.world?.name ?: return false
+        val now = System.currentTimeMillis()
+        val iter = guardedSpots.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.value < now) { iter.remove(); continue }
+            if (isNearSpot(entry.key, world, loc.x, loc.y, loc.z)) return true
+        }
+        return false
+    }
+
+    /**
+     * Registers Paper's BlockDestroyEvent reflectively so Spigot keeps loading this class.
+     * Covers Ender Dragon respawn overwriting containers placed on the End podium when cancelled.
+     */
+    fun registerPaperListeners(plugin: Plugin) {
+        val eventClass = try {
+            Class.forName("com.destroystokyo.paper.event.block.BlockDestroyEvent").asSubclass(Event::class.java)
+        } catch (_: ClassNotFoundException) {
+            return
+        }
+        val getBlock = try { eventClass.getMethod("getBlock") } catch (_: NoSuchMethodException) { return }
+        val executor = EventExecutor { _, event ->
+            if (!eventClass.isInstance(event)) return@EventExecutor
+            if ((event as? Cancellable)?.isCancelled != true) return@EventExecutor
+            val block = try { getBlock.invoke(event) as? org.bukkit.block.Block } catch (_: Exception) { null } ?: return@EventExecutor
+            val spot = block.location
+            val key = markSpot(spot)
+            scheduler.runAtLocationLater(spot, 1L, Runnable {
+                try {
+                    restore(null, spot)
+                } finally {
+                    if (key != null) guardedSpots.remove(key)
+                }
+            })
+        }
+        try {
+            plugin.server.pluginManager.registerEvent(eventClass, this, EventPriority.MONITOR, executor, plugin, false)
+        } catch (e: Throwable) {
+            logger.fine("[DuperPrevention] Could not listen to BlockDestroyEvent: ${e.message}")
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onHopperVacuum(event: InventoryPickupItemEvent) {
+        if (guardedSpots.isEmpty()) return
+        val item = event.item
+        if (item.ticksLived <= 2 && isNearGuardedSpot(item.location)) event.isCancelled = true
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onEntityPickup(event: EntityPickupItemEvent) {
+        if (guardedSpots.isEmpty()) return
+        val item = event.item
+        if (item.ticksLived <= 2 && isNearGuardedSpot(item.location)) event.isCancelled = true
+    }
+
     // MONITOR and not ignoreCancelled: only a cancelled or refused placement is reverted.
     @EventHandler(priority = EventPriority.MONITOR)
     fun onPlace(event: BlockPlaceEvent) {
@@ -47,16 +131,23 @@ class RevertedPlacementGuard(
         // The container is restored after this event returns. Run on each spot's own region thread.
         for (state in replaced) {
             val spot = state.location
-            val fix = if (state.type == Material.ROOTED_DIRT) Runnable { removeRoots(player, spot) }
-                else Runnable { restore(player, spot) }
+            val key = markSpot(spot)
+            val isRoots = state.type == Material.ROOTED_DIRT
+            val fix = Runnable {
+                try {
+                    if (isRoots) removeRoots(player, spot) else restore(player, spot)
+                } finally {
+                    if (key != null) guardedSpots.remove(key)
+                }
+            }
             scheduler.runAtLocationLater(spot, 1L, fix)
         }
     }
 
-    private fun restore(player: Player, spot: Location) {
+    private fun restore(player: Player?, spot: Location) {
         val block = spot.block
         val restored = block.state as? Container ?: return
-        val box = BoundingBox.of(block).expand(0.5)
+        val box = BoundingBox.of(block).expand(1.5)
         val fresh = block.world.getNearbyEntities(box) { it is Item && it.isValid && it.ticksLived <= 2 }
             .map { it as Item }.toMutableList()
         if (fresh.isEmpty()) return
@@ -133,16 +224,18 @@ class RevertedPlacementGuard(
     // Each click repeats it, so one console line per 10 seconds is plenty.
     private val lastRootsLogAt = java.util.concurrent.atomic.AtomicLong(0)
 
-    private fun report(player: Player, type: Material, spot: Location, removed: Int, returned: Int) {
+    private fun report(player: Player?, type: Material, spot: Location, removed: Int, returned: Int) {
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement")
         val where = "${spot.world?.name},${spot.blockX},${spot.blockY},${spot.blockZ}"
-        logger.warning("[DuperPrevention] A blocked placement by ${player.name} would have copied a ${type.name}" +
+        val actorName = player?.name ?: "world"
+        val actorId = player?.uniqueId ?: UUID(0L, 0L)
+        logger.warning("[DuperPrevention] A blocked placement by $actorName would have copied a ${type.name}" +
             " at $where. $removed copied item(s) were removed, $returned item(s) went back inside, and the" +
             " ${type.name} keeps its contents.")
         alert(DupeAlert(
             type = AlertType.REVERTED_PLACEMENT,
-            player = player.uniqueId,
-            playerName = player.name,
+            player = actorId,
+            playerName = actorName,
             material = type,
             details = "Blocked placement at $where would have copied a ${type.name}; $removed copied item(s) removed",
             severity = Severity.MEDIUM,
@@ -153,6 +246,16 @@ class RevertedPlacementGuard(
     }
 
     companion object {
+        private const val GUARD_TTL_MS = 250L
+
+        /** True when [x],[y],[z] in [world] is within 1.5 blocks of the guarded block center. */
+        fun isNearSpot(spot: SpotKey, world: String, x: Double, y: Double, z: Double): Boolean {
+            if (spot.world != world) return false
+            val dx = kotlin.math.abs(x - (spot.x + 0.5))
+            val dy = kotlin.math.abs(y - (spot.y + 0.5))
+            val dz = kotlin.math.abs(z - (spot.z + 0.5))
+            return dx <= 2.0 && dy <= 2.0 && dz <= 2.0 && (dx + dy + dz) <= 3.5
+        }
         /**
          * How much of each dropped stack is a copy of [expected]. Drops are split into random
          * piles, so amounts are matched across piles rather than stack for stack.

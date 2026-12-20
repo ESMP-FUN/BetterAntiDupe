@@ -13,6 +13,7 @@ import org.bukkit.event.Listener
 import org.bukkit.event.block.Action
 import org.bukkit.event.block.BlockBreakEvent
 import org.bukkit.event.block.BlockPlaceEvent
+import org.bukkit.event.block.SignChangeEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.inventory.InventoryClickEvent
 import org.bukkit.event.inventory.InventoryCloseEvent
@@ -21,11 +22,14 @@ import org.bukkit.event.inventory.InventoryOpenEvent
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerCommandPreprocessEvent
 import org.bukkit.event.player.PlayerDropItemEvent
+import org.bukkit.event.player.PlayerEditBookEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerItemHeldEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
+import org.bukkit.event.player.PlayerToggleSneakEvent
+import org.bukkit.event.player.PlayerToggleSprintEvent
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Logger
@@ -115,6 +119,22 @@ class HiddenMenuGuard(
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onCommand(event: PlayerCommandPreprocessEvent) = check(event.player, event, "command")
 
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onSneak(event: PlayerToggleSneakEvent) {
+        if (event.isSneaking) check(event.player, event, "sneak")
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onSprint(event: PlayerToggleSprintEvent) {
+        if (event.isSprinting) check(event.player, event, "sprint")
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onEditBook(event: PlayerEditBookEvent) = check(event.player, event, "edit")
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onSignChange(event: SignChangeEvent) = check(event.player, event, "edit")
+
     private fun check(player: Player, event: Cancellable, action: String) {
         val since = openedAt[player.uniqueId] ?: return
         val menu = player.openInventory.topInventory.type
@@ -123,7 +143,13 @@ class HiddenMenuGuard(
             return
         }
         val now = System.currentTimeMillis()
-        if (inGrace(since, now, player.ping, player.uniqueId in clickedIn)) return
+        if (inGrace(since, now, player.ping, player.uniqueId in clickedIn)) {
+            if (shouldCloseInGrace(action) && fromClientPacket()) {
+                player.closeInventory()
+                openedAt.remove(player.uniqueId)
+            }
+            return
+        }
         if (!fromClientPacket()) return
         if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)) return
 
@@ -163,25 +189,32 @@ class HiddenMenuGuard(
         private val WORLD_ACTION_HANDLERS = setOf(
             "handleUseItemOn", "handleUseItem", "handleInteract", "handleAttack", "handlePunch",
             "handleAnimate", "handlePlayerAction", "handleSetCarriedItem", "handlePickItemFromBlock",
-            "handlePickItemFromEntity", "performUnsignedChatCommand", "performSignedChatCommand"
+            "handlePickItemFromEntity", "performUnsignedChatCommand", "performSignedChatCommand",
+            "handleChatCommand", "handleSignedChatCommand", "handlePlayerInput", "handlePlayerCommand",
+            "handleEditBook", "handleSignUpdate", "updateSignText"
         )
 
         /** The same handlers' packets, for Spigot before 26.1, where every handler is named a(). */
         private val WORLD_ACTION_PACKETS = setOf(
             "PacketPlayInUseItem", "PacketPlayInBlockPlace", "PacketPlayInUseEntity", "PacketPlayInBlockDig",
             "PacketPlayInHeldItemSlot", "PacketPlayInArmAnimation", "ServerboundPickItemFromBlockPacket",
-            "ServerboundPickItemFromEntityPacket", "ServerboundChatCommandSignedPacket", "ServerboundChatCommandPacket"
+            "ServerboundPickItemFromEntityPacket", "ServerboundChatCommandSignedPacket", "ServerboundChatCommandPacket",
+            "ServerboundPlayerInputPacket", "ServerboundPlayerCommandPacket", "PacketPlayInEntityAction",
+            "ServerboundEditBookPacket", "PacketPlayInBEdit", "ServerboundSignUpdatePacket", "PacketPlayInUpdateSign"
         )
 
         /** Console lines stay English whatever the server language. */
         private val CONSOLE_ACTIONS = mapOf(
             "use" to "use an item or block", "hit" to "hit something", "break" to "break a block",
             "place" to "place a block", "drop" to "drop an item", "hotbar" to "switch hotbar slot",
-            "swap" to "swap hands", "command" to "run a command"
+            "swap" to "swap hands", "command" to "run a command",
+            "sneak" to "sneak", "sprint" to "sprint", "edit" to "edit a book or sign"
         )
 
-        private const val BASE_GRACE_MS = 1_000L
-        private const val MAX_GRACE_MS = 3_000L
+        private val GRACE_CLOSE_ACTIONS = setOf("command", "drop", "swap", "edit")
+
+        private const val BASE_GRACE_MS = 400L
+        private const val MAX_GRACE_MS = 2_500L
         private const val ALERT_EVERY_MS = 30_000L
 
         /**
@@ -189,6 +222,12 @@ class HiddenMenuGuard(
          * covers a round trip on top of a fixed margin.
          */
         fun graceMs(pingMs: Int): Long = (BASE_GRACE_MS + 2L * pingMs.coerceAtLeast(0)).coerceAtMost(MAX_GRACE_MS)
+
+        /**
+         * High-impact actions arriving inside the grace window still silently close the menu so
+         * fast macros cannot interact with both the world and a hidden menu.
+         */
+        fun shouldCloseInGrace(action: String): Boolean = action in GRACE_CLOSE_ACTIONS
 
         /**
          * A click inside the menu proves the game already shows it, and packets arrive in the

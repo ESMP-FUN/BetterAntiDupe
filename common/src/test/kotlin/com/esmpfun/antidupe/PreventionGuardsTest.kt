@@ -39,10 +39,10 @@ class PreventionGuardsTest {
 
     @Test
     fun `grace covers a round trip and is capped`() {
-        assertEquals(1000L, HiddenMenuGuard.graceMs(0))
-        assertEquals(1400L, HiddenMenuGuard.graceMs(200))
-        assertEquals(3000L, HiddenMenuGuard.graceMs(10_000))
-        assertEquals(1000L, HiddenMenuGuard.graceMs(-1))
+        assertEquals(400L, HiddenMenuGuard.graceMs(0))
+        assertEquals(800L, HiddenMenuGuard.graceMs(200))
+        assertEquals(2500L, HiddenMenuGuard.graceMs(10_000))
+        assertEquals(400L, HiddenMenuGuard.graceMs(-1))
     }
 
     @Test
@@ -50,5 +50,24 @@ class PreventionGuardsTest {
         assertTrue(HiddenMenuGuard.inGrace(openedAt = 0, now = 100, pingMs = 50, clickedInMenu = false))
         assertFalse(HiddenMenuGuard.inGrace(openedAt = 0, now = 100, pingMs = 50, clickedInMenu = true))
         assertFalse(HiddenMenuGuard.inGrace(openedAt = 0, now = 5_000, pingMs = 9_999, clickedInMenu = false))
+    }
+
+    @Test
+    fun `high-impact actions close hidden menus even during grace`() {
+        assertTrue(HiddenMenuGuard.shouldCloseInGrace("command"))
+        assertTrue(HiddenMenuGuard.shouldCloseInGrace("drop"))
+        assertTrue(HiddenMenuGuard.shouldCloseInGrace("swap"))
+        assertTrue(HiddenMenuGuard.shouldCloseInGrace("edit"))
+        assertFalse(HiddenMenuGuard.shouldCloseInGrace("hotbar"))
+        assertFalse(HiddenMenuGuard.shouldCloseInGrace("sneak"))
+    }
+
+    @Test
+    fun `guarded spot blocks nearby item pickups only in the same world`() {
+        val spot = RevertedPlacementGuard.SpotKey("world", 10, 64, -5)
+        assertTrue(RevertedPlacementGuard.isNearSpot(spot, "world", 10.5, 64.5, -4.5))
+        assertTrue(RevertedPlacementGuard.isNearSpot(spot, "world", 11.5, 63.5, -4.0))
+        assertFalse(RevertedPlacementGuard.isNearSpot(spot, "world_nether", 10.5, 64.5, -4.5))
+        assertFalse(RevertedPlacementGuard.isNearSpot(spot, "world", 14.0, 64.5, -4.5))
     }
 }

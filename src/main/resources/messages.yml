@@ -66,6 +66,9 @@ alerts:
     hotbar: "switch hotbar slot"
     swap: "swap hands"
     command: "run a command"
+    sneak: "sneak"
+    sprint: "sprint"
+    edit: "edit a book or sign"
   # A plugin blocked a placement that had already spilled a chest's contents (the last eye of
   # ender over a chest in an end portal is the known case). Can happen to an innocent player.
   reverted-placement: "A blocked placement at {where} would have copied a {material} and its contents ({count} item(s) in all). The copies were removed and the {material} keeps its contents."

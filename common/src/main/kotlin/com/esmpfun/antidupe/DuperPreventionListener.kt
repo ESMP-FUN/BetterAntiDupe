@@ -5,7 +5,10 @@ import org.bukkit.Tag
 import org.bukkit.block.Block
 import org.bukkit.block.BlockFace
 import org.bukkit.block.Container
+import org.bukkit.block.DoubleChest
+import org.bukkit.entity.Entity
 import org.bukkit.entity.FallingBlock
+import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -13,9 +16,13 @@ import org.bukkit.event.block.BlockBreakEvent
 import org.bukkit.event.block.BlockExplodeEvent
 import org.bukkit.event.block.BlockPistonExtendEvent
 import org.bukkit.event.block.BlockPistonRetractEvent
+import org.bukkit.event.entity.EntityChangeBlockEvent
+import org.bukkit.event.entity.EntityDeathEvent
 import org.bukkit.event.entity.EntityExplodeEvent
 import org.bukkit.event.entity.EntityPortalEvent
 import org.bukkit.event.entity.ItemSpawnEvent
+import org.bukkit.event.player.PlayerTeleportEvent
+import org.bukkit.event.vehicle.VehicleDestroyEvent
 import org.bukkit.event.world.ChunkUnloadEvent
 import org.bukkit.inventory.InventoryHolder
 import java.util.concurrent.ConcurrentHashMap
@@ -105,6 +112,7 @@ class DuperPreventionListener(
     private inline fun forEachRailCarpet(moved: List<Block>, action: (Block) -> Unit) {
         if (!preventRail && !preventCarpet) return
         for (block in moved) {
+            if (railCarpetVector(block.type) != null) action(block)
             val above = block.getRelative(BlockFace.UP)
             if (railCarpetVector(above.type) != null) action(above)
             if (isSlimeLike(block.type)) {
@@ -131,6 +139,7 @@ class DuperPreventionListener(
         for (block in moved) {
             val type = block.type
             if (preventTnt && type == Material.TNT) return "TNT duper" to block
+            railCarpetVector(type)?.let { return it to block }
             val above = block.getRelative(BlockFace.UP)
             railCarpetVector(above.type)?.let { return it to above }
             if ((preventRail || preventCarpet) && isSlimeLike(type)) {
@@ -228,11 +237,70 @@ class DuperPreventionListener(
         for (block in event.blockList()) closeViewersOf(block, "exploded")
     }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onPistonExtendDesync(event: BlockPistonExtendEvent) {
+        if (!preventContainerDesync) return
+        for (block in event.blocks) closeViewersOf(block, "pushed")
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onPistonRetractDesync(event: BlockPistonRetractEvent) {
+        if (!preventContainerDesync) return
+        for (block in event.blocks) closeViewersOf(block, "pulled")
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onEntityChangeBlock(event: EntityChangeBlockEvent) {
+        if (!preventContainerDesync) return
+        closeViewersOf(event.block, "changed")
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onEntityDeath(event: EntityDeathEvent) {
+        if (!preventContainerDesync) return
+        val holder = event.entity as? InventoryHolder ?: return
+        closeEntityViewers(event.entity, holder, "death")
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onVehicleDestroy(event: VehicleDestroyEvent) {
+        if (!preventContainerDesync) return
+        val holder = event.vehicle as? InventoryHolder ?: return
+        closeEntityViewers(event.vehicle, holder, "destroy")
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onEntityPortalDesync(event: EntityPortalEvent) {
+        if (!preventContainerDesync) return
+        val holder = event.entity as? InventoryHolder ?: return
+        closeEntityViewers(event.entity, holder, "portal travel")
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onPlayerTeleport(event: PlayerTeleportEvent) {
+        if (!preventContainerDesync) return
+        val to = event.to ?: return
+        val holder = event.player.openInventory.topInventory.holder ?: return
+        val containerLoc = when {
+            holder is Container -> try { holder.location } catch (_: Exception) { null }
+            holder is DoubleChest -> try { holder.location } catch (_: Exception) { null }
+            holder is Entity && holder !is Player -> holder.location
+            else -> null
+        } ?: return
+        val sameWorld = containerLoc.world != null && containerLoc.world == to.world
+        if (sameWorld && containerLoc.distanceSquared(to) <= 256.0) return
+        if (ApiEvents.stepAside(Protection.CONTAINER_DESYNC, event.player, containerLoc)) return
+        closeViewer(event.player)
+        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("container_desync")
+        logger.info("[DuperPrevention] Closed ${event.player.name}'s container view on teleport away from " +
+            "${containerLoc.world?.name},${containerLoc.blockX},${containerLoc.blockY},${containerLoc.blockZ}")
+    }
+
     private fun closeViewersOf(block: Block, how: String) {
         val container = block.state as? Container ?: return
         // Copy: closeInventory mutates the live viewer list while we iterate.
         val viewers = container.inventory.viewers.toList()
-            .filterNot { ApiEvents.stepAside(Protection.CONTAINER_DESYNC, it as? org.bukkit.entity.Player, block.location) }
+            .filterNot { ApiEvents.stepAside(Protection.CONTAINER_DESYNC, it as? Player, block.location) }
         if (viewers.isEmpty()) return
         for (viewer in viewers) closeViewer(viewer)
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("container_desync")
@@ -240,21 +308,29 @@ class DuperPreventionListener(
             "${block.world.name},${block.x},${block.y},${block.z}")
     }
 
+    private fun closeEntityViewers(entity: Entity, holder: InventoryHolder, reason: String) {
+        val viewers = holder.inventory.viewers.toList()
+            .filterNot { ApiEvents.stepAside(Protection.CONTAINER_DESYNC, it as? Player, entity.location) }
+        if (viewers.isEmpty()) return
+        for (viewer in viewers) closeViewer(viewer)
+        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("container_desync")
+        logger.info("[DuperPrevention] Closed viewer(s) of ${entity.type} inventory on $reason")
+    }
+
     /**
-     * A donkey, llama, chest boat or minecart inventory kept open while the entity's chunk
-     * unloads leaves the same kind of phantom GUI.
+     * A donkey, llama, chest boat, minecart or block container kept open while its chunk unloads
+     * leaves the same kind of phantom GUI.
      */
     @EventHandler
     fun onChunkUnload(event: ChunkUnloadEvent) {
         if (!preventContainerDesync) return
         for (entity in event.chunk.entities) {
             val holder = entity as? InventoryHolder ?: continue
-            val viewers = holder.inventory.viewers.toList()
-                .filterNot { ApiEvents.stepAside(Protection.CONTAINER_DESYNC, it as? org.bukkit.entity.Player, entity.location) }
-            if (viewers.isEmpty()) continue
-            for (viewer in viewers) closeViewer(viewer)
-            com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("container_desync")
-            logger.info("[DuperPrevention] Closed viewer(s) of ${entity.type} inventory on chunk unload")
+            closeEntityViewers(entity, holder, "chunk unload")
+        }
+        for (state in event.chunk.tileEntities) {
+            if (state !is Container) continue
+            closeViewersOf(state.block, "chunk unload")
         }
     }
 

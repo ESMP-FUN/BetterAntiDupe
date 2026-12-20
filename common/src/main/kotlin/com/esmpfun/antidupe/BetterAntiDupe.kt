@@ -661,7 +661,11 @@ class BetterAntiDupe : JavaPlugin() {
             )
         }
         if (hiddenMenu) server.pluginManager.registerEvents(HiddenMenuGuard(logger, ::dispatchAlert), this)
-        if (reverted) server.pluginManager.registerEvents(RevertedPlacementGuard(scheduler, logger, ::dispatchAlert), this)
+        if (reverted) {
+            val guard = RevertedPlacementGuard(scheduler, logger, ::dispatchAlert)
+            server.pluginManager.registerEvents(guard, this)
+            guard.registerPaperListeners(this)
+        }
         if (disconnect) server.pluginManager.registerEvents(DisconnectGuard(logger), this)
         val active = listOfNotNull(
             "rail".takeIf { rail }, "carpet".takeIf { carpet },
