@@ -63,11 +63,49 @@ class PreventionGuardsTest {
     }
 
     @Test
-    fun `guarded spot blocks nearby item pickups only in the same world`() {
+    fun `a cancelled destruction with no attributable spill leaves nearby items alone`() {
         val spot = RevertedPlacementGuard.SpotKey("world", 10, 64, -5)
-        assertTrue(RevertedPlacementGuard.isNearSpot(spot, "world", 10.5, 64.5, -4.5))
-        assertTrue(RevertedPlacementGuard.isNearSpot(spot, "world", 11.5, 63.5, -4.0))
-        assertFalse(RevertedPlacementGuard.isNearSpot(spot, "world_nether", 10.5, 64.5, -4.5))
-        assertFalse(RevertedPlacementGuard.isNearSpot(spot, "world", 14.0, 64.5, -4.5))
+        val pile = Pile("diamond", 4)
+        val spawns = mapOf(
+            1 to RevertedPlacementGuard.Spawn(spot.copy(x = 11), 42, pile, false),
+            2 to RevertedPlacementGuard.Spawn(spot, 41, pile, false),
+            3 to RevertedPlacementGuard.Spawn(spot.copy(world = "end"), 42, pile, false)
+        )
+        val candidates = (1..4).filter { id -> spawns[id]?.matches(spot, 42, pile, false) == true }
+        assertTrue(candidates.isEmpty())
+    }
+
+    @Test
+    fun `only the same unchanged spill is eligible for restoration`() {
+        val spot = RevertedPlacementGuard.SpotKey("world", 10, 64, -5)
+        val pile = Pile("diamond", 4)
+        val spawn = RevertedPlacementGuard.Spawn(spot, 42, pile, false)
+        assertTrue(spawn.matches(spot, 42, pile, false))
+        assertFalse(spawn.matches(spot, 42, pile.copy(amount = 5), false))
+        assertFalse(spawn.matches(spot, 42, pile.copy(kind = "iron"), false))
+        assertFalse(spawn.matches(spot.copy(z = -4), 42, pile, false))
+        assertTrue(spawn.copy(roots = true).matches(spot.copy(z = -4), 42, pile, true))
+    }
+
+    @Test
+    fun `hidden menu exemptions apply inside and outside grace`() {
+        for (grace in listOf(true, false)) {
+            var calls = 0
+            assertFalse(HiddenMenuGuard.mayClose("command", grace, { true }) { calls++; true })
+            assertEquals(1, calls)
+            assertTrue(HiddenMenuGuard.mayClose("command", grace, { true }) { false })
+            assertFalse(HiddenMenuGuard.mayClose("command", grace, { false }) { error("plugin action") })
+        }
+        assertFalse(HiddenMenuGuard.mayClose("hotbar", true, { true }) { error("no close") })
+    }
+
+    @Test
+    fun `a different payload never gets removed as a copy of a restored box`() {
+        val restored = listOf(Pile("diamond", 4), null)
+        assertTrue(RevertedPlacementGuard.compatibleContents(restored, restored))
+        assertTrue(RevertedPlacementGuard.compatibleContents(listOf(null, null), restored))
+        assertFalse(RevertedPlacementGuard.compatibleContents(restored, listOf(Pile("diamond", 5), null)))
+        assertFalse(RevertedPlacementGuard.compatibleContents(restored, listOf(null, Pile("diamond", 4))))
+        assertFalse(RevertedPlacementGuard.compatibleContents(listOf(null), restored))
     }
 }

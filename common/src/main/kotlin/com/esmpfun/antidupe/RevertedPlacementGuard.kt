@@ -20,7 +20,10 @@ import org.bukkit.event.Listener
 import org.bukkit.event.block.BlockMultiPlaceEvent
 import org.bukkit.event.block.BlockPlaceEvent
 import org.bukkit.event.entity.EntityPickupItemEvent
+import org.bukkit.event.entity.ItemMergeEvent
+import org.bukkit.event.entity.ItemSpawnEvent
 import org.bukkit.event.inventory.InventoryPickupItemEvent
+import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.EventExecutor
 import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
@@ -46,32 +49,73 @@ class RevertedPlacementGuard(
 
     data class SpotKey(val world: String, val x: Int, val y: Int, val z: Int)
 
-    private val guardedSpots = ConcurrentHashMap<SpotKey, Long>()
-
-    private fun spotKey(loc: Location): SpotKey? {
-        val world = loc.world ?: return null
-        return SpotKey(world.name, loc.blockX, loc.blockY, loc.blockZ)
+    // Vanilla can emit the drops before the cancellation event. Record their spawn block,
+    // identity and exact stack for one tick. Proximity or age alone never proves a spill.
+    internal data class Spawn<T>(val spot: SpotKey, val tick: Long, val stack: T, val roots: Boolean, val loose: Boolean = false) {
+        fun matches(origin: SpotKey, at: Long, current: T, isRoots: Boolean): Boolean =
+            roots == isRoots && tick == at && stack == current && if (roots) {
+                spot.world == origin.world && kotlin.math.abs(spot.x - origin.x) +
+                    kotlin.math.abs(spot.y - origin.y) + kotlin.math.abs(spot.z - origin.z) <= 1
+            } else spot == origin
     }
 
-    private fun markSpot(loc: Location): SpotKey? {
-        val key = spotKey(loc) ?: return null
-        val now = System.currentTimeMillis()
-        if (guardedSpots.size > 256) guardedSpots.values.removeIf { it < now }
-        guardedSpots[key] = now + GUARD_TTL_MS
-        return key
+    private val drops = ConcurrentHashMap<UUID, Spawn<ItemStack>>()
+    private val denied = ConcurrentHashMap<SpotKey, Long>()
+    private val guarded = ConcurrentHashMap.newKeySet<UUID>()
+
+    private fun spotKey(loc: Location) = SpotKey(loc.world!!.name, loc.blockX, loc.blockY, loc.blockZ)
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onSpawn(event: ItemSpawnEvent) {
+        val item = event.entity
+        if (item.thrower != null) return
+        val source = dropSource() ?: return
+        val roots = source == Source.HOE
+        if (roots && item.itemStack.type != Material.HANGING_ROOTS) return
+        val loc = event.location
+        val id = item.uniqueId
+        val spawn = Spawn(spotKey(loc), item.world.gameTime, item.itemStack.clone(), roots, source == Source.CONTENTS)
+        drops[id] = spawn
+        if (!roots && denied[spawn.spot] == spawn.tick) guarded.add(id)
+        scheduler.runAtLocationLater(loc, 2L, Runnable {
+            drops.remove(id, spawn)
+            guarded.remove(id)
+        })
     }
 
-    private fun isNearGuardedSpot(loc: Location): Boolean {
-        if (guardedSpots.isEmpty()) return false
-        val world = loc.world?.name ?: return false
-        val now = System.currentTimeMillis()
-        val iter = guardedSpots.entries.iterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            if (entry.value < now) { iter.remove(); continue }
-            if (isNearSpot(entry.key, world, loc.x, loc.y, loc.z)) return true
-        }
-        return false
+    private fun scheduleRestore(player: Player?, spot: Location, expected: Material) {
+        val origin = spotKey(spot)
+        val tick = spot.world!!.gameTime
+        val roots = expected == Material.ROOTED_DIRT
+        val candidates = drops.filterValues { it.matches(origin, tick, it.stack, roots) }
+        // Paper can fire BlockDestroyEvent before the actual spill. Observe only this
+        // block during the rest of the tick, and still require a vanilla portal drop.
+        if (candidates.isEmpty() && player != null) return
+        if (ApiEvents.stepAside(Protection.REVERTED_PLACEMENT, player, spot)) return
+        if (player == null) denied[origin] = tick
+        guarded.addAll(candidates.keys)
+        scheduler.runAtLocationLater(spot, 1L, Runnable {
+            try {
+                val block = spot.block
+                if (block.type != expected) return@Runnable
+                val box = BoundingBox.of(block).expand(1.5)
+                val blocks = mutableSetOf<UUID>()
+                val fresh = block.world.getNearbyEntities(box).filterIsInstance<Item>().filter { item ->
+                    val spawn = (if (player == null) drops else candidates)[item.uniqueId] ?: return@filter false
+                    if (!item.isValid || !spawn.matches(origin, tick, item.itemStack, roots)) return@filter false
+                    if (!drops.remove(item.uniqueId, spawn)) return@filter false
+                    guarded.remove(item.uniqueId)
+                    if (!spawn.loose) blocks.add(item.uniqueId)
+                    true
+                }
+                if (fresh.isEmpty()) return@Runnable
+                if (roots && player != null) removeRoots(player, spot, fresh)
+                else if (!roots) restore(player, spot, fresh.toMutableList(), blocks)
+            } finally {
+                if (player == null) denied.remove(origin, tick)
+                guarded.removeAll(candidates.keys)
+            }
+        })
     }
 
     /**
@@ -89,15 +133,7 @@ class RevertedPlacementGuard(
             if (!eventClass.isInstance(event)) return@EventExecutor
             if ((event as? Cancellable)?.isCancelled != true) return@EventExecutor
             val block = try { getBlock.invoke(event) as? org.bukkit.block.Block } catch (_: Exception) { null } ?: return@EventExecutor
-            val spot = block.location
-            val key = markSpot(spot)
-            scheduler.runAtLocationLater(spot, 1L, Runnable {
-                try {
-                    restore(null, spot)
-                } finally {
-                    if (key != null) guardedSpots.remove(key)
-                }
-            })
+            if (dropSource() == Source.BLOCK && block.state is Container) scheduleRestore(null, block.location, block.type)
         }
         try {
             plugin.server.pluginManager.registerEvent(eventClass, this, EventPriority.MONITOR, executor, plugin, false)
@@ -108,60 +144,45 @@ class RevertedPlacementGuard(
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onHopperVacuum(event: InventoryPickupItemEvent) {
-        if (guardedSpots.isEmpty()) return
-        val item = event.item
-        if (item.ticksLived <= 2 && isNearGuardedSpot(item.location)) event.isCancelled = true
+        if (event.item.uniqueId in guarded) event.isCancelled = true
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onEntityPickup(event: EntityPickupItemEvent) {
-        if (guardedSpots.isEmpty()) return
-        val item = event.item
-        if (item.ticksLived <= 2 && isNearGuardedSpot(item.location)) event.isCancelled = true
+        if (event.item.uniqueId in guarded) event.isCancelled = true
     }
 
-    // MONITOR and not ignoreCancelled: only a cancelled or refused placement is reverted.
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onMerge(event: ItemMergeEvent) {
+        if (event.entity.uniqueId in guarded || event.target.uniqueId in guarded) event.isCancelled = true
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     fun onPlace(event: BlockPlaceEvent) {
-        if (!event.isCancelled && event.canBuild()) return
+        if ((!event.isCancelled && event.canBuild()) || drops.isEmpty()) return
         val replaced = if (event is BlockMultiPlaceEvent) event.replacedBlockStates else listOf(event.blockReplacedState)
-        // Spigot's saved copy of a replaced chest is a plain block state, not a container, so
-        // every replaced spot is checked once the real block is back.
-        val player = event.player
-        // The container is restored after this event returns. Run on each spot's own region thread.
-        for (state in replaced) {
-            val spot = state.location
-            val key = markSpot(spot)
-            val isRoots = state.type == Material.ROOTED_DIRT
-            val fix = Runnable {
-                try {
-                    if (isRoots) removeRoots(player, spot) else restore(player, spot)
-                } finally {
-                    if (key != null) guardedSpots.remove(key)
-                }
-            }
-            scheduler.runAtLocationLater(spot, 1L, fix)
-        }
+        for (state in replaced) scheduleRestore(event.player, state.location, state.type)
     }
 
-    private fun restore(player: Player?, spot: Location) {
+    private fun restore(player: Player?, spot: Location, fresh: MutableList<Item>, blocks: Set<UUID>) {
         val block = spot.block
         val restored = block.state as? Container ?: return
-        val box = BoundingBox.of(block).expand(1.5)
-        val fresh = block.world.getNearbyEntities(box) { it is Item && it.isValid && it.ticksLived <= 2 }
-            .map { it as Item }.toMutableList()
-        if (fresh.isEmpty()) return
-        if (ApiEvents.stepAside(Protection.REVERTED_PLACEMENT, player, spot)) return
         val inventory = restored.inventory
         var removed = 0
         var returned = 0
 
         // The dropped container item is a copy of the block that came back. On Spigot a shulker
         // box carries the contents inside it while the restored one is empty, so they move over.
-        fresh.firstOrNull { it.itemStack.type == block.type }?.let { copy ->
+        // A chest can itself contain chest items. Only the block drop can be the outer copy.
+        val boxes = fresh.filter { it.uniqueId in blocks && it.itemStack.type == block.type }
+        fresh.removeAll { it.uniqueId in blocks }
+        boxes.singleOrNull()?.let { copy ->
             val stack = copy.itemStack
+            val inner = ((stack.itemMeta as? BlockStateMeta)?.blockState as? Container)?.inventory?.contents
+            if (inner != null && !compatibleContents(inventory.contents.toList(), inner.toList())) {
+                return@let
+            }
             if (inventory.isEmpty) {
-                val inner = ((stack.itemMeta as? BlockStateMeta)?.blockState as? Container)?.inventory?.contents
                 inner?.forEachIndexed { slot, item ->
                     if (item != null && slot < inventory.size) {
                         inventory.setItem(slot, item)
@@ -170,7 +191,6 @@ class RevertedPlacementGuard(
                 }
             }
             if (stack.amount <= 1) copy.remove() else copy.itemStack = stack.clone().apply { amount -= 1 }
-            fresh.remove(copy)
             removed++
         }
 
@@ -197,19 +217,10 @@ class RevertedPlacementGuard(
         if (removed > 0 || returned > 0) report(player, block.type, spot, removed, returned)
     }
 
-    private fun removeRoots(player: Player, spot: Location) {
-        val block = spot.block
-        if (block.type != Material.ROOTED_DIRT) return
-        // The roots pop out of whichever face was clicked, half a block or so beyond it.
-        val box = BoundingBox.of(block).expand(1.0)
-        val roots = block.world.getNearbyEntities(box) {
-            it is Item && it.isValid && it.ticksLived <= 2 && it.itemStack.type == Material.HANGING_ROOTS
-        }
-        if (roots.isEmpty()) return
-        if (ApiEvents.stepAside(Protection.REVERTED_PLACEMENT, player, spot)) return
+    private fun removeRoots(player: Player, spot: Location, roots: List<Item>) {
         var removed = 0
         for (item in roots) {
-            removed += (item as Item).itemStack.amount
+            removed += item.itemStack.amount
             item.remove()
         }
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement")
@@ -246,16 +257,38 @@ class RevertedPlacementGuard(
     }
 
     companion object {
-        private const val GUARD_TTL_MS = 250L
+        // A nonempty restored box must still contain exactly the dropped contents.
+        // On Spigot the empty restored box can instead accept the original payload.
+        internal fun <T> compatibleContents(restored: List<T?>, dropped: List<T?>): Boolean =
+            restored == dropped || (restored.all { it == null } && dropped.size <= restored.size)
 
-        /** True when [x],[y],[z] in [world] is within 1.5 blocks of the guarded block center. */
-        fun isNearSpot(spot: SpotKey, world: String, x: Double, y: Double, z: Double): Boolean {
-            if (spot.world != world) return false
-            val dx = kotlin.math.abs(x - (spot.x + 0.5))
-            val dy = kotlin.math.abs(y - (spot.y + 0.5))
-            val dz = kotlin.math.abs(z - (spot.z + 0.5))
-            return dx <= 2.0 && dy <= 2.0 && dz <= 2.0 && (dx + dy + dz) <= 3.5
+        private val walker = StackWalker.getInstance()
+        private val HOES = setOf("HoeItem", "ItemHoe")
+        private val PORTAL_SOURCES = setOf("EnderEyeItem", "ItemEnderEye", "EndDragonFight",
+            "EnderDragonBattle", "DragonRespawnAnimation", "EnumDragonRespawn", "EndPodiumFeature")
+
+        private enum class Source { HOE, BLOCK, CONTENTS }
+
+        // The vanilla drop path distinguishes contents from the block itself. Exclude
+        // plugin-created items even when a plugin runs inside a portal event.
+        private fun dropSource(): Source? = walker.walk { frames ->
+            var loose = false
+            for (frame in frames) {
+                val name = frame.className
+                if (name.startsWith("net.minecraft.")) {
+                    val type = name.substringAfterLast('.').substringBefore('$')
+                    when {
+                        type == "Containers" || type == "InventoryUtils" -> loose = true
+                        type in HOES -> return@walk Source.HOE
+                        type in PORTAL_SOURCES -> return@walk if (loose) Source.CONTENTS else Source.BLOCK
+                        type == "MinecraftServer" -> return@walk null
+                    }
+                } else if (name.startsWith("org.bukkit.craftbukkit.") &&
+                    (frame.methodName.startsWith("dropItem") || frame.methodName.startsWith("spawn"))) return@walk null
+            }
+            null
         }
+
         /**
          * How much of each dropped stack is a copy of [expected]. Drops are split into random
          * piles, so amounts are matched across piles rather than stack for stack.

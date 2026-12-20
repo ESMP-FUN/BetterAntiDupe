@@ -143,15 +143,15 @@ class HiddenMenuGuard(
             return
         }
         val now = System.currentTimeMillis()
-        if (inGrace(since, now, player.ping, player.uniqueId in clickedIn)) {
-            if (shouldCloseInGrace(action) && fromClientPacket()) {
-                player.closeInventory()
-                openedAt.remove(player.uniqueId)
-            }
+        val grace = inGrace(since, now, player.ping, player.uniqueId in clickedIn)
+        if (!mayClose(action, grace, ::fromClientPacket) {
+                ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)
+            }) return
+        if (grace) {
+            player.closeInventory()
+            openedAt.remove(player.uniqueId, since)
             return
         }
-        if (!fromClientPacket()) return
-        if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)) return
 
         event.isCancelled = true
         player.closeInventory()
@@ -228,6 +228,9 @@ class HiddenMenuGuard(
          * fast macros cannot interact with both the world and a hidden menu.
          */
         fun shouldCloseInGrace(action: String): Boolean = action in GRACE_CLOSE_ACTIONS
+
+        internal fun mayClose(action: String, grace: Boolean, fromClient: () -> Boolean, exempt: () -> Boolean): Boolean =
+            (!grace || shouldCloseInGrace(action)) && fromClient() && !exempt()
 
         /**
          * A click inside the menu proves the game already shows it, and packets arrive in the
