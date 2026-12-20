@@ -1,11 +1,13 @@
 package com.esmpfun.antidupe.setup
 
+import org.bukkit.command.CommandSender
+
 /** A rough CPU cost for a setting, measured against a server with a few dozen players. */
-enum class CpuImpact(val text: String, val color: String) {
-    TINY("tiny", "&f"),
-    LITTLE("little", "&a"),
-    MEDIUM("medium", "&e"),
-    HIGH("high", "&c"),
+enum class CpuImpact(val labelKey: String, val color: String) {
+    TINY("setup.ui.cpu.tiny", "&f"),
+    LITTLE("setup.ui.cpu.little", "&a"),
+    MEDIUM("setup.ui.cpu.medium", "&e"),
+    HIGH("setup.ui.cpu.high", "&c"),
 }
 
 /**
@@ -37,7 +39,7 @@ sealed class SetupStep {
         val options: List<ChoiceOption>,
         override val cpuImpact: CpuImpact? = null,
         /** Turns the stored value into the "Currently: ..." text. */
-        val formatCurrent: ((Any?) -> String)? = null,
+        val formatCurrent: ((CommandSender?, Any?) -> String)? = null,
     ) : SetupStep()
 }
 

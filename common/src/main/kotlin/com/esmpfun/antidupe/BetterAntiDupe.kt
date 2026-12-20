@@ -22,21 +22,53 @@ import java.util.logging.Level
 
 class BetterAntiDupe : JavaPlugin() {
 
-    private companion object {
-        const val SHUTDOWN_DRAIN_MS = 5_000L
-        const val CRASH_NOTE_MINUTES = 30L
-        const val JOIN_CHECK_DELAY_MS = 5_000L
-        const val FORGET_AFTER_QUIT_MS = 5 * 60_000L
+    internal companion object {
+        private const val SHUTDOWN_DRAIN_MS = 5_000L
+        private const val CRASH_NOTE_MINUTES = 30L
+        private const val JOIN_CHECK_DELAY_MS = 5_000L
+        private const val FORGET_AFTER_QUIT_MS = 5 * 60_000L
 
         /** A crash rolls player data back past what the ledger saw, which can raise these by itself. */
-        val CRASH_SENSITIVE_ALERTS = setOf("alerts.entity-dupe", "alerts.world-stock", "alerts.balance-discrepancy")
+        private val CRASH_SENSITIVE_ALERTS = setOf("alerts.entity-dupe", "alerts.world-stock", "alerts.balance-discrepancy")
 
         /** Settings `/adp reload` applies on the spot; any other changed key needs a restart. */
-        val LIVE_KEYS = listOf(
+        private val LIVE_KEYS = listOf(
             "language", "notifications", "shadow_mode", "auto_delete_dupes", "enforcement",
             "on_confirm_command", "detection.on_confirm_command", "console_log_level", "leaving_creative_mode",
             "prevent-shutdown-dupers", "setup"
         )
+
+        /** Shared alert formatter for in-game staff chat and external channels (Discord, Telegram, Slack). */
+        internal fun formatAlertLine(
+            alert: com.esmpfun.antidupe.ledger.DupeAlert,
+            recipient: org.bukkit.command.CommandSender? = null,
+            includeCriticalSuffix: Boolean = true
+        ): String {
+            val resolved = when {
+                alert.messageKey == "alerts.hidden-menu" -> {
+                    val actionId = alert.placeholders["action"]
+                    if (actionId != null) {
+                        alert.placeholders + ("action" to Messages.msgFor(recipient, "alerts.hidden-menu-actions.$actionId"))
+                    } else alert.placeholders
+                }
+                alert.messageKey == "alerts.drop-excess" && alert.placeholders["source"] == "UNKNOWN_SOURCE" ->
+                    alert.placeholders + ("source" to Messages.msgFor(recipient, "alerts.unknown-source"))
+                else -> alert.placeholders
+            }
+            val details = if (alert.messageKey.isNotEmpty())
+                Messages.msgFor(recipient, alert.messageKey, resolved) else alert.details
+            val typeKey = "alerts.types.${alert.type.name.lowercase().replace('_', '-')}"
+            val typeLabel = Messages.msgOrNull(recipient, typeKey) ?: alert.type.name
+            val format = if (alert.material.isAir) "alerts.broadcast-no-item" else "alerts.broadcast"
+            return Messages.msgFor(recipient, format,
+                "player" to alert.playerName,
+                "type" to typeLabel,
+                "material" to alert.material.name,
+                "details" to details
+            ) + (if (alert.afterUncleanShutdown) Messages.msgFor(recipient, "alerts.after-crash-suffix") else "") +
+                if (includeCriticalSuffix && alert.severity == com.esmpfun.antidupe.ledger.Severity.CRITICAL)
+                    Messages.msgFor(recipient, "alerts.critical-suffix") else ""
+        }
     }
 
     lateinit var pluginScope: CoroutineScope
@@ -443,47 +475,32 @@ class BetterAntiDupe : JavaPlugin() {
         notifier?.handle(alert)
         enforcement?.handle(alert)
 
-        val message = formatAlert(alert)
         // Hop to the main (global region) thread before touching the online-player roster.
-        scheduler.runMain(Runnable { broadcastAlert(alert, message) })
+        scheduler.runMain(Runnable { broadcastAlert(alert) })
 
         logger.warning("[DUPE] ${alert.playerName}: ${alert.details}" +
             if (alert.afterUncleanShutdown) " (the server did not shut down cleanly shortly before this)" else "")
-    }
-
-    /** In-game text comes from messages.yml; console logs stay English. */
-    private fun formatAlert(alert: com.esmpfun.antidupe.ledger.DupeAlert): String {
-        val details = if (alert.messageKey.isNotEmpty())
-            Messages.msg(alert.messageKey, alert.placeholders) else alert.details
-        val format = if (alert.material.isAir) "alerts.broadcast-no-item" else "alerts.broadcast"
-        return Messages.msg(format,
-            "player" to alert.playerName,
-            "type" to alert.type.name,
-            "material" to alert.material.name,
-            "details" to details
-        ) + (if (alert.afterUncleanShutdown) Messages.msg("alerts.after-crash-suffix") else "") +
-            if (alert.severity == com.esmpfun.antidupe.ledger.Severity.CRITICAL)
-                Messages.msg("alerts.critical-suffix") else ""
     }
 
     /**
      * antidupe.admin inherits antidupe.alerts, while the ledger commands are gated separately,
      * so an alerts-only mod gets the plain line without buttons they could not use.
      */
-    private fun broadcastAlert(alert: com.esmpfun.antidupe.ledger.DupeAlert, message: String) {
+    private fun broadcastAlert(alert: com.esmpfun.antidupe.ledger.DupeAlert) {
         val name = alert.playerName
-        val withButtons = com.esmpfun.antidupe.util.Chat.line()
-            .text(message).text(" ")
-            .clickRunCommand(Messages.msg("alerts.buttons.history"), "/adp ledger history $name",
-                hover = Messages.msg("alerts.buttons.history-hover", "player" to name))
-            .text(" ")
-            .clickRunCommand(Messages.msg("alerts.buttons.stash"), "/adp ledger stash $name",
-                hover = Messages.msg("alerts.buttons.stash-hover", "player" to name))
-            .build()
         Bukkit.getOnlinePlayers()
             .filter { it.hasPermission("antidupe.alerts") }
             .forEach { player ->
+                val message = formatAlertLine(alert, player)
                 if (player.hasPermission("antidupe.ledger")) {
+                    val withButtons = com.esmpfun.antidupe.util.Chat.line()
+                        .text(message).text(" ")
+                        .clickRunCommand(Messages.msgFor(player, "alerts.buttons.history"), "/adp ledger history $name",
+                            hover = Messages.msgFor(player, "alerts.buttons.history-hover", "player" to name))
+                        .text(" ")
+                        .clickRunCommand(Messages.msgFor(player, "alerts.buttons.stash"), "/adp ledger stash $name",
+                            hover = Messages.msgFor(player, "alerts.buttons.stash-hover", "player" to name))
+                        .build()
                     with(com.esmpfun.antidupe.util.Chat) { player.sendChat(withButtons) }
                 } else {
                     player.sendMessage(message)
@@ -503,17 +520,20 @@ class BetterAntiDupe : JavaPlugin() {
             timestamp = System.currentTimeMillis(),
             messageKey = "alerts.test"
         )
-        sender.sendMessage(formatAlert(alert))
+        sender.sendMessage(formatAlertLine(alert, sender))
         val n = notifier
         val targets = n?.targets.orEmpty()
+        fun displayTarget(target: String) =
+            if (target == "generic webhook") Messages.msgFor(sender, "commands.test.generic-webhook") else target
         if (n == null || targets.isEmpty()) {
-            sender.sendMessage(Messages.msg("commands.test.no-channels"))
+            sender.sendMessage(Messages.msgFor(sender, "commands.test.no-channels"))
             return
         }
-        sender.sendMessage(Messages.msg("commands.test.sending", "targets" to targets.joinToString(", ")))
+        sender.sendMessage(Messages.msgFor(sender, "commands.test.sending", "targets" to targets.joinToString(", ") { displayTarget(it) }))
         n.sendTest(alert) { target, failure ->
-            val line = if (failure == null) Messages.msg("commands.test.delivered", "target" to target)
-                else Messages.msg("commands.test.failed", "target" to target, "reason" to failure)
+            val label = displayTarget(target)
+            val line = if (failure == null) Messages.msgFor(sender, "commands.test.delivered", "target" to label)
+                else Messages.msgFor(sender, "commands.test.failed", "target" to label, "reason" to failure)
             scheduler.runMain(Runnable { sender.sendMessage(line) })
         }
     }

@@ -150,7 +150,7 @@ class HiddenMenuGuard(
             timestamp = now,
             messageKey = "alerts.hidden-menu",
             placeholders = mapOf(
-                "action" to com.esmpfun.antidupe.util.Messages.msg("alerts.hidden-menu-actions.$action"),
+                "action" to action,
                 "menu" to menu.name
             )
         ))

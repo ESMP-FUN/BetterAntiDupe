@@ -33,7 +33,7 @@ class SetupReminderService(
         if (state.touched) {
             if (state.followUpEpoch != 0L && !state.followUpShown && now >= state.followUpEpoch) {
                 send(player) {
-                    player.sendChat(hint("setup.reminder-resume", "setup.reminder-resume-button", "/adp setup continue"))
+                    player.sendChat(hint(player, "setup.reminder-resume", "setup.reminder-resume-button", "/adp setup continue"))
                     state.followUpShown = true
                 }
             }
@@ -43,14 +43,17 @@ class SetupReminderService(
         if (state.reminderCount >= MAX_REMINDERS) return
         if (now - state.lastReminderEpoch < WEEK_MS) return
         send(player) {
-            player.sendChat(hint("setup.reminder", "setup.reminder-button", "/adp setup"))
+            player.sendChat(hint(player, "setup.reminder", "setup.reminder-button", "/adp setup"))
             state.reminderCount = state.reminderCount + 1
             state.lastReminderEpoch = now
         }
     }
 
-    private fun hint(textKey: String, buttonKey: String, command: String) =
-        Chat.line().text(Messages.msg(textKey) + " ").clickRunCommand(Messages.msg(buttonKey), command, Messages.msg("setup.ui.reminder-hover")).build()
+    private fun hint(player: Player, textKey: String, buttonKey: String, command: String) =
+        Chat.line()
+            .text(Messages.msgFor(player, textKey) + " ")
+            .clickRunCommand(Messages.msgFor(player, buttonKey), command, Messages.msgFor(player, "setup.ui.reminder-hover"))
+            .build()
 
     /** A second later, once the join has settled, on the player's own region thread. */
     private fun send(player: Player, action: () -> Unit) {

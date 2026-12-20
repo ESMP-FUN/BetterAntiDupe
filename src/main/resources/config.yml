@@ -23,9 +23,10 @@
 
 # Language for all in-game messages. Bundled options:
 #   en (English), pt_BR (Português do Brasil), es (Español),
-#   de (Deutsch), ru (Русский), pl (Polski)
-# Your own edits in messages.yml always win over the bundled translation,
-# and anything a translation is missing falls back to English.
+#   de (Deutsch), ru (Русский), pl (Polski),
+#   auto (uses each player's own Minecraft language, falling back to English)
+# Uncomment lines in messages.yml to override individual messages. Anything
+# left commented or missing falls back to the language above, then English.
 language: en
 
 

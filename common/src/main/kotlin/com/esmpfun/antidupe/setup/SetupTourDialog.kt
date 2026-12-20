@@ -34,17 +34,18 @@ class SetupTourDialog(
         controller.jumpTo(player.uniqueId, index)
 
         val body = mutableListOf<Component>()
-        body += text(step.titleKey).color(NamedTextColor.YELLOW).decorate(TextDecoration.BOLD)
-        body += lines(step.descKey)
+        body += text(player, step.titleKey).color(NamedTextColor.YELLOW).decorate(TextDecoration.BOLD)
+        body += lines(player, step.descKey)
         step.cpuImpact?.let {
-            body += text("setup.ui.cpu-use").colorIfAbsent(NamedTextColor.GRAY)
-                .append(legacy.deserialize(Messages.colorize(it.color) + it.text))
+            body += legacy.deserialize(Messages.msgFor(player, "setup.ui.cpu-use").trimEnd() + " ")
+                .colorIfAbsent(NamedTextColor.GRAY)
+                .append(legacy.deserialize(Messages.colorize(it.color) + Messages.msgFor(player, it.labelKey)))
         }
-        body += currentLine(step)
+        body += currentLine(player, step)
 
         show(
             player,
-            legacy.deserialize(Messages.msg("setup.ui.dialog-title", "step" to "${index + 1}", "total" to "${controller.stepCount}"))
+            legacy.deserialize(Messages.msgFor(player, "setup.ui.dialog-title", "step" to "${index + 1}", "total" to "${controller.stepCount}"))
                 .colorIfAbsent(NamedTextColor.AQUA),
             body,
             actions(player, step, index),
@@ -53,27 +54,29 @@ class SetupTourDialog(
 
     override fun complete(player: Player) {
         controller.markComplete()
-        val base = base(text("setup.ui.complete-title").colorIfAbsent(NamedTextColor.GREEN), lines("setup.complete"))
-        val done = button(player, text("setup.ui.done").colorIfAbsent(NamedTextColor.GREEN)) {}
+        val base = base(text(player, "setup.ui.complete-title").colorIfAbsent(NamedTextColor.GREEN), lines(player, "setup.complete"))
+        val done = button(player, text(player, "setup.ui.done").colorIfAbsent(NamedTextColor.GREEN)) {}
         player.showDialog(Dialog.create { it.empty().base(base).type(DialogType.notice(done)) })
     }
 
-    private fun text(key: String): Component = legacy.deserialize(Messages.msg(key))
+    private fun text(player: Player, key: String): Component = legacy.deserialize(Messages.msgFor(player, key))
 
-    private fun lines(key: String): List<Component> =
-        Messages.list(key).filter { it.isNotBlank() }.map { legacy.deserialize("§7$it") }
+    private fun lines(player: Player, key: String): List<Component> =
+        Messages.listFor(player, key).filter { it.isNotBlank() }.map { legacy.deserialize("§7$it") }
 
-    private fun currentLine(step: SetupStep): Component = when (step) {
+    private fun currentLine(player: Player, step: SetupStep): Component = when (step) {
         is SetupStep.Toggle -> {
             val on = controller.isEnabled(step.configPath, step.default)
-            val state = if (on) text("setup.ui.on").colorIfAbsent(NamedTextColor.GREEN)
-            else text("setup.ui.off").colorIfAbsent(NamedTextColor.RED)
-            text("setup.ui.currently").colorIfAbsent(NamedTextColor.GRAY).append(state)
+            val state = if (on) text(player, "setup.ui.on").colorIfAbsent(NamedTextColor.GREEN)
+            else text(player, "setup.ui.off").colorIfAbsent(NamedTextColor.RED)
+            legacy.deserialize(Messages.msgFor(player, "setup.ui.currently").trimEnd() + " ")
+                .colorIfAbsent(NamedTextColor.GRAY).append(state)
         }
         is SetupStep.Choice -> {
             val value = controller.currentValue(step.configPath)
-            val label = step.formatCurrent?.invoke(value) ?: value?.toString() ?: Messages.msg("setup.ui.not-set")
-            text("setup.ui.currently").colorIfAbsent(NamedTextColor.GRAY)
+            val label = step.formatCurrent?.invoke(player, value) ?: value?.toString() ?: Messages.msgFor(player, "setup.ui.not-set")
+            legacy.deserialize(Messages.msgFor(player, "setup.ui.currently").trimEnd() + " ")
+                .colorIfAbsent(NamedTextColor.GRAY)
                 .append(legacy.deserialize(label).colorIfAbsent(NamedTextColor.WHITE))
         }
     }
@@ -85,42 +88,42 @@ class SetupTourDialog(
                 val missingPlugin = step.requiresPlugin?.let { !Bukkit.getPluginManager().isPluginEnabled(it) } ?: false
                 if (missingPlugin) {
                     val missingLabel = legacy.deserialize(
-                        Messages.msg("setup.ui.requires-plugin-button", "plugin" to step.requiresPlugin)
+                        Messages.msgFor(player, "setup.ui.requires-plugin-button", "plugin" to step.requiresPlugin)
                     ).colorIfAbsent(NamedTextColor.DARK_GRAY)
                     list += Action(missingLabel) {
-                        player.sendMessage(Messages.msg("setup.requires-plugin", "plugin" to step.requiresPlugin))
+                        player.sendMessage(Messages.msgFor(player, "setup.requires-plugin", "plugin" to step.requiresPlugin))
                         render(player, index)
                     }
                 } else {
-                    list += Action(text("setup.ui.turn-on").colorIfAbsent(NamedTextColor.GREEN)) {
+                    list += Action(text(player, "setup.ui.turn-on").colorIfAbsent(NamedTextColor.GREEN)) {
                         controller.applyToggle(step.configPath, true) {
                             runForPlayer(player) { next(player) }
                         }
                     }
                 }
-                list += Action(text("setup.ui.turn-off").colorIfAbsent(NamedTextColor.RED)) {
+                list += Action(text(player, "setup.ui.turn-off").colorIfAbsent(NamedTextColor.RED)) {
                     controller.applyToggle(step.configPath, false) {
                         runForPlayer(player) { next(player) }
                     }
                 }
             }
             is SetupStep.Choice -> step.options.forEach { opt ->
-                list += Action(text(opt.labelKey).colorIfAbsent(NamedTextColor.AQUA)) {
+                list += Action(text(player, opt.labelKey).colorIfAbsent(NamedTextColor.AQUA)) {
                     controller.applyChoice(step.configPath, opt.value) {
                         runForPlayer(player) { next(player) }
                     }
                 }
             }
         }
-        if (index > 0) list += Action(text("setup.ui.back").colorIfAbsent(NamedTextColor.GRAY)) { render(player, controller.back(player.uniqueId)) }
-        list += Action(text("setup.ui.skip").colorIfAbsent(NamedTextColor.GRAY)) { next(player) }
-        list += Action(text("setup.ui.pause").colorIfAbsent(NamedTextColor.YELLOW)) {
+        if (index > 0) list += Action(text(player, "setup.ui.back").colorIfAbsent(NamedTextColor.GRAY)) { render(player, controller.back(player.uniqueId)) }
+        list += Action(text(player, "setup.ui.skip").colorIfAbsent(NamedTextColor.GRAY)) { next(player) }
+        list += Action(text(player, "setup.ui.pause").colorIfAbsent(NamedTextColor.YELLOW)) {
             controller.pause(player.uniqueId)
-            player.sendMessage(Messages.msg("setup.paused"))
+            player.sendMessage(Messages.msgFor(player, "setup.paused"))
         }
-        list += Action(text("setup.ui.stop").colorIfAbsent(NamedTextColor.RED)) {
+        list += Action(text(player, "setup.ui.stop").colorIfAbsent(NamedTextColor.RED)) {
             controller.stop(player.uniqueId)
-            player.sendMessage(Messages.msg("setup.stopped"))
+            player.sendMessage(Messages.msgFor(player, "setup.stopped"))
         }
         return list
     }

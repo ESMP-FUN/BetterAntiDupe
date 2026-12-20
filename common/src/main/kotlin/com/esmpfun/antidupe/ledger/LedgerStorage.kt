@@ -145,11 +145,28 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         var lastValid: UUID? = null
         for (entry in entries) {
             if (!entry.verifyIntegrity()) {
-                return IntegrityResult(false, "Entry ${entry.id} hash mismatch", entry.id, lastValid)
+                return IntegrityResult(
+                    valid = false,
+                    error = "Entry ${entry.id} hash mismatch",
+                    brokenAt = entry.id,
+                    lastValidEntry = lastValid,
+                    errorKey = "commands.verify.error-hash-mismatch",
+                    errorArgs = mapOf("entry" to entry.id.toString())
+                )
             }
             if (prevHash != null && entry.prevHash != prevHash) {
-                return IntegrityResult(false, "Chain break at ${entry.id}: expected $prevHash, got ${entry.prevHash}",
-                    entry.id, lastValid)
+                return IntegrityResult(
+                    valid = false,
+                    error = "Chain break at ${entry.id}: expected $prevHash, got ${entry.prevHash}",
+                    brokenAt = entry.id,
+                    lastValidEntry = lastValid,
+                    errorKey = "commands.verify.error-chain-break",
+                    errorArgs = mapOf(
+                        "entry" to entry.id.toString(),
+                        "expected" to prevHash,
+                        "actual" to (entry.prevHash ?: "")
+                    )
+                )
             }
             prevHash = entry.hash
             lastValid = entry.id
@@ -248,5 +265,7 @@ data class IntegrityResult(
     val error: String? = null,
     val brokenAt: UUID? = null,
     val lastValidEntry: UUID? = null,
-    val entriesVerified: Int = 0
+    val entriesVerified: Int = 0,
+    val errorKey: String? = null,
+    val errorArgs: Map<String, String> = emptyMap()
 )

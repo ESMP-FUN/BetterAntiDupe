@@ -1,24 +1,73 @@
 # BetterAntiDupe - Português do Brasil (pt_BR)
 # Ativado com `language: pt_BR` no config.yml. Qualquer linha que você editar
 # em messages.yml tem prioridade; chaves ausentes voltam para o inglês.
-# Tradução gerada — correções da comunidade são bem-vindas no GitHub!
+# Correções e melhorias são bem-vindas no GitHub!
+
+enforcement:
+  items-removed: "&c[AntiDupe] &f{amount}x {material} &7foi removido do seu inventário: não foi possível comprovar a origem."
 
 alerts:
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
+  broadcast-no-item: "&c&l[DUPE] &e{player} &7({type})&f: &c{details}"
+  discord-title: "Alerta do BetterAntiDupe"
   critical-suffix: " &4&l[CRÍTICO]"
+  unknown-source: "origem desconhecida"
+  severities:
+    low: "BAIXA"
+    medium: "MÉDIA"
+    high: "ALTA"
+    critical: "CRÍTICA"
+  types:
+    balance-discrepancy: "DIFERENÇA_DE_SALDO"
+    tmar-exceeded: "LIMITE_EXCEDIDO"
+    foreign-item: "ITEM_DE_TERCEIRO"
+    orphan-item: "SEM_ORIGEM"
+    chain-integrity: "ERRO_NA_CADEIA"
+    hidden-menu: "MENU_OCULTO"
+    reverted-placement: "COLOCAÇÃO_BLOQUEADA"
+    forged-mark: "MARCA_FALSIFICADA"
   balance-discrepancy: "Tem {actual}, mas o registro mostra {expected} (excesso: {excess})"
-  entity-dupe: "Dupe de chunk-load / corrida de drop: UUID da entidade reutilizado {seconds}s após a coleta original"
+  entity-dupe: "Dupe de carregamento de chunk / coleta simultânea: UUID da entidade reutilizado {seconds}s após a coleta original"
   drop-excess: "{excess} {material} coletado(s) além do que as fontes próximas produziram ({source})"
+  washed-surplus: "{excess} {material} carregado(s) sem explicação, guardado(s) depois e baixado(s)"
+  world-stock: "{excess} {material} de {owner} saiu dos armazenamentos além do que foi guardado (última vez em {where})"
+  left-creative: "Saiu do modo criativo carregando {excess} {material} a mais do que o registro mostrava"
+  after-crash-suffix: " &6(o servidor não desligou corretamente pouco antes disso, o que pode gerar este alerta sozinho)"
+  hidden-menu: "Tentou {action} enquanto um menu de {menu} estava oculto, mas ainda aberto. O jogo ocultou o menu sem fechá-lo, que é como a maioria dos dupes de menu de plugin começa. A ação foi bloqueada e o menu foi fechado."
+  hidden-menu-actions:
+    use: "usar um item ou bloco"
+    hit: "bater em algo"
+    break: "quebrar um bloco"
+    place: "colocar um bloco"
+    drop: "largar um item"
+    hotbar: "trocar o slot da hotbar"
+    swap: "trocar de mão"
+    command: "executar um comando"
+  reverted-placement: "Uma colocação bloqueada em {where} teria copiado um {material} e seu conteúdo ({count} item(ns) no total). As cópias foram removidas e o {material} manteve seu conteúdo."
+  forged-mark: "{amount} {material} com marca de dono falsa dizendo pertencer a {owner}. Marcas assim são criadas fora do jogo normal, como no modo criativo ou com editor de itens. O item conta como sem marca."
+  test: "Este é um alerta de teste. Nada aconteceu e ninguém está sob suspeita."
+  buttons:
+    history: "&7[&bHistórico&7]"
+    history-hover: "Mostrar o histórico recente de {player}"
+    stash: "&7[&bEsconderijos&7]"
+    stash-hover: "Mostrar onde {player} guardou os itens vigiados"
 
 commands:
   storage-unavailable: "&cNão é possível ler o registro agora. Veja o motivo no console do servidor."
   no-permission: "&cVocê não tem permissão para usar os comandos do registro."
+  no-permission-update: "&cVocê não tem permissão para gerenciar atualizações do plugin."
+  no-permission-admin: "&cVocê não tem permissão para fazer isso."
   not-initialized: "&cO Chain of Custody não foi inicializado."
   unknown-subcommand: "&cSubcomando desconhecido. Use &e/adp help&c para ver os comandos."
-  unknown-ledger-subcommand: "&cSubcomando desconhecido. Use &e/adp ledger help"
+  unknown-ledger-subcommand: "&cSubcomando desconhecido. Use &e/adp ledger help."
   player-lookup: "&7Procurando &e{player}&7..."
   unknown-player: "&cJogador desconhecido: {player}"
   usage: "&cUso: {usage}"
+  usage-args:
+    player: "jogador"
+    item: "item"
+    amount: "quantidade"
+    world: "mundo"
 
   help:
     header: "&8&m-----------------------------------------"
@@ -31,9 +80,16 @@ commands:
       - "&e/adp ledger suspects &7- Lista de suspeitos"
       - "&e/adp ledger stash <jogador> &7- Onde escondeu os itens (clicável)"
       - "&e/adp ledger reconcile <jogador> &7- Forçar verificação de saldo"
+      - "&e/adp ledger remove <jogador> &7- Recolher o que carrega a mais"
       - "&e/adp ledger trust <jogador> &7- Pontuação de confiança"
       - "&e/adp ledger verify &7- Verificar a integridade da cadeia"
+    admin-only-lines:
+      - "&e/adp marks &7- Status da assinatura de marcas de dono"
+      - "&e/adp fixstacks [jogador] &7- Fazer itens iguais que não empilham voltarem a empilhar"
+      - "&e/adp reload &7- Recarregar mensagens, alertas e opções de remoção"
+      - "&e/adp test alert &7- Enviar um alerta de teste para o chat e seus canais"
     user-line: "&e/adp help &7- Mostrar esta ajuda"
+    setup-line: "&e/adp setup &7- Tour guiado pelas configurações principais"
 
   ledger-help:
     - "&6&lComandos do Chain of Custody"
@@ -44,20 +100,24 @@ commands:
     - "&e/adp ledger suspects &7- Lista de suspeitos atuais"
     - "&e/adp ledger stash <jogador> &7- Onde o jogador escondeu itens (clicável)"
     - "&e/adp ledger reconcile <jogador> &7- Forçar verificação de saldo"
+    - "&e/adp ledger remove <jogador> &7- Recolher o que carrega a mais"
     - "&e/adp ledger trust <jogador> &7- Detalhes da pontuação de confiança"
     - "&e/adp ledger confirm <jogador> &7- Confirmar um duper real (fixa a suspeita)"
     - "&e/adp ledger clear <jogador> &7- Marcar falso positivo (zera a suspeita)"
+    - "&e/adp ledger accept <jogador> <item> [quantidade] &7- Obteve o item de forma legítima (recompensa ou loja): registrar para parar de alertar"
     - "&e/adp ledger verify &7- Verificar a integridade da cadeia"
 
   status:
     header: "&6&lStatus do Chain of Custody"
     tip: "&7Ponta da cadeia: &f{tip}..."
     hash: "&7Hash: &f{hash}..."
+    empty: "VAZIA"
+    na: "N/D"
     suspects: "&7Suspeitos ativos: &c{count}"
-    suspect-names: "&7Nomes: &e{names}"
+    suspect-names: "&7Nicks: &e{names}"
 
   balance:
-    none: "&7Nenhum item rastreado para &e{player}"
+    none: "&7Nenhum item vigiado para &e{player}"
     header: "&6&lSaldos de {player}"
     line-positive: "  &7{material}: &a{count}"
     line-negative: "  &7{material}: &c{count}"
@@ -69,6 +129,36 @@ commands:
     qty-gain: "&a+{n}"
     qty-loss: "&c{n}"
     witness-suffix: " &8[{count}T]"
+    actions:
+      mine: "Minerou"
+      craft: "Fabricou"
+      pickup: "Coletou"
+      receive: "Recebeu"
+      container-take: "Tirou de contêiner"
+      entity-take: "Tirou de entidade"
+      frame-take: "Tirou de moldura"
+      admin-give: "Concedido"
+      station-output: "Saída de estação"
+      smelt: "Fundiu"
+      loot: "Saqueou"
+      villager-trade: "Trocou"
+      place: "Colocou"
+      drop: "Largou"
+      give: "Deu"
+      container-put: "Guardou em contêiner"
+      entity-put: "Pôs em entidade"
+      frame-put: "Pôs em moldura"
+      consume: "Consumiu"
+      destroy: "Destruiu"
+      despawn: "Desapareceu"
+      villager-buy: "Comprou de aldeão"
+      transfer: "Transferido"
+      split: "Dividiu"
+      merge: "Juntou"
+      ownership-change: "Mudança de dono"
+      reconcile: "Verificado"
+      chain-reset: "Reset da cadeia"
+      left-creative: "Saiu do criativo"
 
   witness:
     header: "&6&lEstatísticas de testemunhas de {player}"
@@ -78,13 +168,15 @@ commands:
     solo: "&7Sozinho (sem testemunhas): &e{count}"
     trust: "&7Pontuação de confiança: &f{score}/100"
     suspicious: "&c&lSUSPEITO: {reason}"
+    reason-high-solo: "Alta taxa sozinho ({percent}%) com {online} jogadores online"
+    reason-unwitnessed-burst: "{count} ações sem testemunhas em 5 minutos"
     ok: "&aNenhum padrão suspeito detectado"
 
   suspects:
     none: "&aNenhum suspeito no momento"
     header: "&6&lSuspeitos atuais ({count})"
-    legend: "&8&o(material: +N = excesso acumulado desse material em todas as violações)"
-    entry: "  &e{player} &7- &c{violations} violações"
+    legend: "&8&o(o item que teve mais excesso, somado em todos os alertas)"
+    entry: "  &e{player} &7- alertas: &c{violations}"
     entry-top-material: " &7({material}: +{excess})"
     hint: "&8&oUse &e/adp ledger stash <jogador> &8&opara ver onde os itens foram escondidos."
 
@@ -101,8 +193,11 @@ commands:
     world-not-found: "&cMundo não encontrado: {world}"
     success: "&aTeleportado para {world} {x}, {y}, {z}."
 
+  accept:
+    done: "&aRegistrado &e{amount} {item}&a como propriedade legítima de &e{player}&a e o alerta foi limpo."
+    unknown-item: "&c'{item}' não é um item. Use o nome do Minecraft, como elytra ou diamond_block."
   verdict:
-    confirmed: "&c{player} &cconfirmado como duper. Suspeita fixada no máximo."
+    confirmed: "&e{player} &cconfirmado como duper. Suspeita fixada no máximo."
     cleared: "&e{player}&a liberado (falso positivo). Suspeita zerada."
     ran-command: "&7Comando de punição executado: &f/{command}"
 
@@ -110,10 +205,50 @@ commands:
     must-be-online: "&cO jogador precisa estar online para a verificação"
     running: "&7Verificando os saldos de &e{player}&7..."
     skipped: "&7Verificação ignorada: {reason}"
+    skip-leaving-creative: "O jogador está saindo do modo criativo"
+    skip-cooldown: "Em tempo de espera"
+    skip-moving-items: "O jogador ainda está movendo itens"
+    skip-creative: "O jogador está no modo criativo"
     dupe-detected: "&c&lDUPE DETECTADO!"
     discrepancy: "  &c{material}: tem {actual}, deveria ter {expected} (excesso: {excess})"
-    tmar: "  &e{material}: {acquired}/{limit} em {window}min"
-    clean: "&aNenhuma discrepância — saldos do jogador verificados"
+    tmar: "  &e{material}: {acquired}/{limit} em {window} min"
+    clean: "&aNenhuma discrepância - saldos do jogador verificados"
+
+  remove:
+    must-be-online: "&cO jogador precisa estar online para remover itens"
+    nothing: "&a{player} não carrega nada extra. Nada para remover."
+    preview-header: "&6&l{player} carrega mais do que o registro explica:"
+    preview-line: "  &f{excess}x {material} &7(tem {actual}, deveria ter {expected})"
+    preview-confirm: "&7Recolher apenas esses itens extras? "
+    confirm-button: "&c&n[Remover]"
+    confirm-hover: "Conta novamente e remove só o que estiver sobrando agora"
+    removed: "  &aRemovido: {removed}x {material}"
+    unreachable: "  &e{amount}x {material} não pôde ser alcançado e ficou intacto (não está mais no inventário ou está guardado com take_from_boxes desligado)"
+
+  reload:
+    done: "&aMensagens, alertas e opções de remoção recarregados."
+    restart-needed: "&eEstas alterações só valem após reiniciar: &f{settings}"
+    failed: "&cFalha ao recarregar: {error}. Veja o console."
+
+  fixstacks:
+    done: "&aInventário de {player} verificado. &f{count} &aitem(ns) corrigido(s) para voltar a empilhar."
+  marks:
+    "off": "&7Marcas de dono não estão assinadas. Ative &fownership.signed_marks&7 no config.yml para assiná-las."
+    header: "&6&lAssinatura de marcas de dono"
+    key-single: "&7Chave de assinatura: &f{key}"
+    key: "&7Chave de assinatura: &f{key}&7, mais {previous} chave(s) antiga(s) ainda aceita(s)"
+    unsigned-trusted: "&7Marcas anteriores à assinatura: &aconfiáveis&7, e assinadas ao serem carregadas"
+    unsigned-ignored: "&7Marcas anteriores à assinatura: &cnão confiáveis"
+    resigned: "&7Marcas antigas assinadas desde o último início: &f{count}"
+    forged: "&7Itens com marca falsa reportados à equipe desde o último início: &f{count}"
+
+  test:
+    no-channels: "&7Nenhum Discord, Telegram, Slack ou webhook está ativado, então o teste foi só para o chat."
+    sending: "&7Enviando alerta de teste para: &f{targets}"
+    delivered: "&a  {target}: entregue"
+    failed: "&c  {target}: falhou ({reason})"
+    generic-webhook: "webhook genérico"
+    redacted-url: "<o endereço configurado>"
 
   trust:
     header: "&6&lPontuação de confiança de {player}"
@@ -128,6 +263,8 @@ commands:
     ok: "&a[OK] Integridade verificada: {count} entradas OK"
     fail-header: "&c&l[X] FALHA NA INTEGRIDADE DA CADEIA!"
     fail-error: "&c  Erro: {error}"
+    error-hash-mismatch: "Hash inválido na entrada {entry}"
+    error-chain-break: "Quebra na cadeia em {entry}: esperado {expected}, obtido {actual}"
     fail-broken: "&c  Quebrada em: {entry}"
     fail-last-valid: "&c  Última válida: {entry}"
 
@@ -172,6 +309,11 @@ setup:
     stop-hover: "Encerrar o tour"
     done: "Concluir"
     cpu-use: "Uso de CPU: "
+    cpu:
+      tiny: "mínimo"
+      little: "baixo"
+      medium: "médio"
+      high: "alto"
     requires-plugin-button: "{plugin} não está instalado"
     reminder-hover: "Abre o tour de configuração"
     not-set: "não definido"
@@ -182,12 +324,6 @@ setup:
     value-1-minute: "1 minuto"
     value-minutes: "{count} minutos"
     value-seconds: "{count} segundos"
-    severity-critical: "Só quando houver certeza"
-    severity-high: "Provas fortes"
-    severity-medium: "Excesso claro"
-    severity-low: "Qualquer excesso"
-    creative-record: "Apenas registrar"
-    creative-alert: "Também avisar a equipe"
   steps:
     watch-only:
       title: "Apenas observar, nunca remover itens?"
@@ -197,9 +333,9 @@ setup:
     take-back:
       title: "Recolher itens dupados automaticamente?"
       desc:
-        - "Quando tiver certeza suficiente, o plugin remove apenas a quantidade extra que o jogador não consegue justificar, e só itens marcados por ele. Nada mais no inventário é tocado."
-        - "Isso só funciona quando a pergunta anterior de apenas observar estiver &cDesligada&7."
-        - "&aLigado&7 = itens extras são removidos. &cDesligado&7 = você recebe o alerta e decide por conta."
+        - "Quando tiver certeza suficiente, o plugin remove apenas a quantidade extra que o jogador não consegue justificar, e só itens marcados pelo plugin. Nada mais no inventário é tocado."
+        - "Isso só funciona quando a opção anterior de apenas observar estiver &cDesligada&7."
+        - "&aLigado&7 = itens extras são removidos. &cDesligado&7 = você recebe o alerta e decide por conta própria."
     take-back-sure:
       title: "Quanta certeza é necessária antes de remover itens?"
       desc:
@@ -208,7 +344,7 @@ setup:
         critical: "Só com certeza"
         high: "Provas fortes"
         medium: "Excesso claro"
-        low: "Qualquer extra"
+        low: "Qualquer excesso"
     take-back-limit:
       title: "Máximo de itens removidos por vez?"
       desc:
@@ -231,7 +367,7 @@ setup:
         low: "Todos os alertas"
         medium: "Médio ou acima"
         high: "Os graves"
-        critical: "Só os certos"
+        critical: "Só com certeza"
     alert-gap:
       title: "Intervalo entre alertas repetidos?"
       desc:
@@ -245,19 +381,19 @@ setup:
       title: "O que acontece quando alguém sai do modo criativo?"
       desc:
         - "No criativo é possível gerar itens do nada, então o que o jogador carrega ao voltar para o sobrevivência vira o novo registro dele."
-        - "&fApenas registrar&7 combina com servidores onde a equipe constrói no criativo. &fTambém avisar a equipe&7 alerta quando alguém sai com mais itens vigiados do que antes."
+        - "&fApenas registrar&7 combina com servidores onde a equipe constrói no criativo. &fTambém avisar a equipe&7 alerta quando alguém sai com mais itens vigiados do que antes, ideal quando poucas pessoas de confiança usam criativo."
       options:
         record: "Apenas registrar"
-        alert: "Também avisar"
+        alert: "Também avisar a equipe"
     shutdown:
       title: "Fechar menus abertos quando o servidor parar?"
       desc:
-        - "Durante um reinício, um item movido no momento exato pode ser salvo nos dois lados e duplicar ao ligar de novo. Fechar todos os baús e menus abertos antes evita isso."
+        - "Durante um reinício, um item movido no momento exato pode ser salvo nos dois lados e duplicar ao reiniciar. Fechar todos os baús e menus abertos antes evita isso."
         - "&aLigado&7 = menus fecham ao parar o servidor (não custa nada). &cDesligado&7 = ficam abertos até o fim."
     language:
       title: "Qual idioma as mensagens devem usar?"
       desc:
-        - "O idioma de todas as mensagens deste plugin dentro do jogo. Suas edições no messages.yml sempre prevalecem, e qualquer chave ausente aparece em inglês."
+        - "O idioma de todas as mensagens deste plugin dentro do jogo. Escolher Idioma do jogador usa o idioma do Minecraft de cada jogador (ou inglês se faltar tradução). Suas edições no messages.yml sempre prevalecem."
       options:
         en: "English"
         pt_br: "Português"
@@ -265,3 +401,4 @@ setup:
         de: "Deutsch"
         ru: "Русский"
         pl: "Polski"
+        auto: "Idioma do jogador"

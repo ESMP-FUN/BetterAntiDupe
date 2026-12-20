@@ -5,6 +5,7 @@ import com.esmpfun.antidupe.ledger.DupeAlert
 import com.esmpfun.antidupe.ledger.OwnershipManager
 import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.platform.PlatformScheduler
+import com.esmpfun.antidupe.util.Chat
 import com.esmpfun.antidupe.util.Messages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -153,6 +154,12 @@ class EnforcementService(
             word.lowercase().replaceFirstChar { it.uppercase() }
         }
 
+    // Spigot provides Material.getTranslationKey(), whereas translationKey() is Paper-only.
+    @Suppress("DEPRECATION")
+    private fun translationKey(material: Material): String =
+        runCatching { material.getTranslationKey() }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: ((if (material.isBlock) "block" else "item") + ".minecraft." + material.name.lowercase())
+
     private fun report(player: Player, material: Material, removed: Int, wanted: Int, reason: String) {
         com.esmpfun.antidupe.metrics.DetectionCounters.recordItemsRemoved(material.name, removed)
         if (removed < wanted) {
@@ -165,11 +172,11 @@ class EnforcementService(
         }
 
         if (settings.notifyPlayer) {
-            player.sendMessage(Messages.msg(
-                "enforcement.items-removed",
-                "amount" to "$removed",
-                "material" to friendlyName(material)
-            ))
+            val template = Messages.msgFor(player, "enforcement.items-removed", "amount" to "$removed")
+            val components = Chat.withTranslatable(
+                template, "{material}", translationKey(material), friendlyName(material)
+            )
+            with(Chat) { player.sendChat(components) }
         }
 
         val coc = chainOfCustody ?: return

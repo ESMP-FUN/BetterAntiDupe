@@ -175,12 +175,15 @@ class WitnessManager(
 
         val onlinePlayers = Bukkit.getOnlinePlayers().size
         if (soloRatio > suspiciousSoloRatio && onlinePlayers >= 5) {
+            val percent = (soloRatio * 100).toInt()
             return SuspicionAnalysis(
                 suspicious = true,
-                reason = "High solo ratio (${(soloRatio * 100).toInt()}%) with $onlinePlayers players online",
+                reason = "High solo ratio ($percent%) with $onlinePlayers players online",
                 soloRatio = soloRatio,
                 soloCount = soloCount,
-                totalActions = recent.size
+                totalActions = recent.size,
+                reasonKey = "commands.witness.reason-high-solo",
+                reasonArgs = mapOf("percent" to "$percent", "online" to "$onlinePlayers")
             )
         }
 
@@ -194,7 +197,9 @@ class WitnessManager(
                 reason = "${recentSolo.size} unwitnessed actions in 5 minutes",
                 soloRatio = soloRatio,
                 soloCount = soloCount,
-                totalActions = recent.size
+                totalActions = recent.size,
+                reasonKey = "commands.witness.reason-unwitnessed-burst",
+                reasonArgs = mapOf("count" to "${recentSolo.size}")
             )
         }
 
@@ -241,7 +246,9 @@ class WitnessManager(
             trustScore = trustScore.score,
             witnessRatio = ratio.ratio,
             isSuspicious = suspicion.suspicious,
-            suspicionReason = suspicion.reason
+            suspicionReason = suspicion.reason,
+            suspicionReasonKey = suspicion.reasonKey,
+            suspicionReasonArgs = suspicion.reasonArgs
         )
     }
 }
@@ -301,7 +308,9 @@ data class SuspicionAnalysis(
     val reason: String,
     val soloRatio: Double = 0.0,
     val soloCount: Int = 0,
-    val totalActions: Int = 0
+    val totalActions: Int = 0,
+    val reasonKey: String? = null,
+    val reasonArgs: Map<String, String> = emptyMap()
 )
 
 class TrustScore(val playerId: UUID) {
@@ -351,5 +360,7 @@ data class WitnessStats(
     val trustScore: Double,
     val witnessRatio: Double,
     val isSuspicious: Boolean,
-    val suspicionReason: String
+    val suspicionReason: String,
+    val suspicionReasonKey: String? = null,
+    val suspicionReasonArgs: Map<String, String> = emptyMap()
 )

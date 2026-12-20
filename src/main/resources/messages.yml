@@ -1,12 +1,13 @@
 # ------------------------------------------------------------------------
 # BetterAntiDupe - messages.yml
 #
-# Every player-facing message lives here. Translate or restyle freely.
-#   - Colour codes use & (e.g. &c = red, &l = bold, &r = reset).
-#   - {placeholders} are filled in by the plugin - keep them, but you may
-#     move them around in the sentence.
-#   - Any key you DELETE falls back to the built-in English default, so
-#     you only need to keep the lines you actually changed.
+# Override any player-facing message here. Uncomment the section header
+# and the lines you want to change; anything left commented or deleted
+# falls back to the language set in config.yml, and then English.
+#   - Colour codes use & (e.g. &c = red, &l = bold, &r = reset) and
+#     &#RRGGBB hex colours (e.g. &#ff5500).
+#   - {placeholders} are filled in by the plugin - keep them, though you
+#     may move them around in the sentence.
 #
 # Console log lines are intentionally not translatable (they stay English
 # so errors remain searchable and support stays easy).
@@ -19,17 +20,33 @@ enforcement:
 
 alerts:
   # Broadcast to admins when a dupe is detected. {details} is one of the
-  # three detail messages below.
+  # detail messages below.
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
   # Used instead of the line above when the alert is not about one kind of item.
   broadcast-no-item: "&c&l[DUPE] &e{player} &7({type})&f: &c{details}"
+  discord-title: "BetterAntiDupe alert"
   critical-suffix: " &4&l[CRITICAL]"
+  unknown-source: "unknown source"
+  severities:
+    low: "LOW"
+    medium: "MEDIUM"
+    high: "HIGH"
+    critical: "CRITICAL"
+  types:
+    balance-discrepancy: "BALANCE_DISCREPANCY"
+    tmar-exceeded: "TMAR_EXCEEDED"
+    foreign-item: "FOREIGN_ITEM"
+    orphan-item: "ORPHAN_ITEM"
+    chain-integrity: "CHAIN_INTEGRITY"
+    hidden-menu: "HIDDEN_MENU"
+    reverted-placement: "REVERTED_PLACEMENT"
+    forged-mark: "FORGED_MARK"
   balance-discrepancy: "Has {actual} but ledger shows {expected} (excess: {excess})"
   entity-dupe: "Chunk-load / drop-race dupe: entity-UUID re-used {seconds}s after original pickup"
   drop-excess: "{excess} {material} picked up beyond nearby source output ({source})"
   washed-surplus: "{excess} {material} carried without explanation, then stored away and written off"
   # More of one player's items came back out of chests, frames or the ground than they ever put
-  # there. {player} is who took the last of them, {owner} whose items they were.
+  # there. {owner} is whose items they were.
   world-stock: "{excess} {material} belonging to {owner} came out of storage beyond what was ever put in (last taken at {where})"
   # Sent with leaving_creative_mode: ALERT. Items can be made in creative, so this is not proof of a dupe.
   left-creative: "Left creative mode carrying {excess} more {material} than their record showed"
@@ -38,6 +55,7 @@ alerts:
   after-crash-suffix: " &6(the server did not shut down cleanly shortly before this, which can cause this alert by itself)"
   # The player's game hid a menu without closing it, then did something a normal game cannot do
   # with a menu open. {action} is one of the hidden-menu-actions below, {menu} the kind of menu.
+  # Languages such as German may place the infinitive marker inside each hidden-menu-actions entry.
   hidden-menu: "Tried to {action} while a {menu} menu was hidden but still open. Their game hid the menu without closing it, the way most plugin menu dupes start. The action was stopped and the menu closed."
   hidden-menu-actions:
     use: "use an item or block"
@@ -70,10 +88,15 @@ commands:
   no-permission-admin: "&cYou don't have permission to do that."
   not-initialized: "&cChain of Custody is not initialized."
   unknown-subcommand: "&cUnknown subcommand. Use &e/adp help&c for available commands."
-  unknown-ledger-subcommand: "&cUnknown ledger subcommand. Use &e/adp ledger help"
+  unknown-ledger-subcommand: "&cUnknown ledger subcommand. Use &e/adp ledger help."
   player-lookup: "&7Looking up &e{player}&7..."
   unknown-player: "&cUnknown player: {player}"
   usage: "&cUsage: {usage}"
+  usage-args:
+    player: "player"
+    item: "item"
+    amount: "amount"
+    world: "world"
 
   help:
     header: "&8&m-----------------------------------------"
@@ -117,6 +140,8 @@ commands:
     header: "&6&lChain of Custody Status"
     tip: "&7Chain Tip: &f{tip}..."
     hash: "&7Hash: &f{hash}..."
+    empty: "EMPTY"
+    na: "N/A"
     suspects: "&7Active Suspects: &c{count}"
     suspect-names: "&7Suspect Names: &e{names}"
 
@@ -133,6 +158,36 @@ commands:
     qty-gain: "&a+{n}"
     qty-loss: "&c{n}"
     witness-suffix: " &8[{count}W]"
+    actions:
+      mine: "Mined"
+      craft: "Crafted"
+      pickup: "Picked up"
+      receive: "Received"
+      container-take: "Took from container"
+      entity-take: "Took from entity"
+      frame-take: "Took from frame"
+      admin-give: "Granted"
+      station-output: "Station output"
+      smelt: "Smelted"
+      loot: "Looted"
+      villager-trade: "Traded"
+      place: "Placed"
+      drop: "Dropped"
+      give: "Gave"
+      container-put: "Stored in container"
+      entity-put: "Put in entity"
+      frame-put: "Put in frame"
+      consume: "Consumed"
+      destroy: "Destroyed"
+      despawn: "Despawned"
+      villager-buy: "Bought from villager"
+      transfer: "Transferred"
+      split: "Split"
+      merge: "Merged"
+      ownership-change: "Owner changed"
+      reconcile: "Checked"
+      chain-reset: "Chain reset"
+      left-creative: "Left creative"
 
   witness:
     header: "&6&lWitness Stats for {player}"
@@ -142,6 +197,8 @@ commands:
     solo: "&7Solo (no witnesses): &e{count}"
     trust: "&7Trust Score: &f{score}/100"
     suspicious: "&c&lSUSPICIOUS: {reason}"
+    reason-high-solo: "High solo ratio ({percent}%) with {online} players online"
+    reason-unwitnessed-burst: "{count} unwitnessed actions in 5 minutes"
     ok: "&aNo suspicious patterns detected"
 
   suspects:
@@ -177,12 +234,17 @@ commands:
     must-be-online: "&cPlayer must be online for reconciliation"
     running: "&7Running reconciliation for &e{player}&7..."
     skipped: "&7Reconciliation skipped: {reason}"
+    skip-leaving-creative: "Player is leaving creative mode"
+    skip-cooldown: "Cooldown active"
+    skip-moving-items: "Player is still moving items"
+    skip-creative: "Player is in creative mode"
     dupe-detected: "&c&lDUPE DETECTED!"
     discrepancy: "  &c{material}: has {actual}, should have {expected} (excess: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} in {window}min"
     clean: "&aNo discrepancies found - player balances verified"
 
   remove:
+    must-be-online: "&cPlayer must be online to remove items"
     nothing: "&a{player} is not carrying anything extra. Nothing to remove."
     preview-header: "&6&l{player} is carrying more than their record explains:"
     preview-line: "  &f{excess}x {material} &7(has {actual}, should have {expected})"
@@ -201,8 +263,9 @@ commands:
     # {count} is how many items needed fixing. Items that belong to someone else are left as they are.
     done: "&aChecked {player}'s inventory. &f{count} &aitem(s) fixed so they stack again."
   marks:
-    off: "&7Owner marks are not signed. Turn on &fownership.signed_marks&7 in config.yml to sign them."
+    "off": "&7Owner marks are not signed. Turn on &fownership.signed_marks&7 in config.yml to sign them."
     header: "&6&lOwner mark signing"
+    key-single: "&7Signing key: &f{key}"
     key: "&7Signing key: &f{key}&7, plus {previous} older key(s) still accepted"
     unsigned-trusted: "&7Marks from before signing: &atrusted&7, and signed as players carry them"
     unsigned-ignored: "&7Marks from before signing: &cnot trusted"
@@ -214,6 +277,8 @@ commands:
     sending: "&7Sending a test alert to: &f{targets}"
     delivered: "&a  {target}: delivered"
     failed: "&c  {target}: failed ({reason})"
+    generic-webhook: "generic webhook"
+    redacted-url: "<the address you set>"
 
   trust:
     header: "&6&lTrust Score for {player}"
@@ -228,6 +293,8 @@ commands:
     ok: "&a[OK] Chain integrity verified: {count} entries OK"
     fail-header: "&c&l[X] CHAIN INTEGRITY FAILURE!"
     fail-error: "&c  Error: {error}"
+    error-hash-mismatch: "Entry {entry} hash mismatch"
+    error-chain-break: "Chain break at {entry}: expected {expected}, got {actual}"
     fail-broken: "&c  Broken at: {entry}"
     fail-last-valid: "&c  Last valid: {entry}"
 
@@ -274,6 +341,11 @@ setup:
     stop-hover: "End the tour"
     done: "Done"
     cpu-use: "CPU use: "
+    cpu:
+      tiny: "tiny"
+      little: "little"
+      medium: "medium"
+      high: "high"
     requires-plugin-button: "{plugin} is not installed"
     reminder-hover: "Opens the setup tour"
     not-set: "not set"
@@ -284,12 +356,6 @@ setup:
     value-1-minute: "1 minute"
     value-minutes: "{count} minutes"
     value-seconds: "{count} seconds"
-    severity-critical: "Only when it is certain"
-    severity-high: "Strong evidence"
-    severity-medium: "A clear surplus"
-    severity-low: "Anything at all"
-    creative-record: "Only note it down"
-    creative-alert: "Also alert staff"
   steps:
     watch-only:
       title: "Only watch, never take items back?"
@@ -359,7 +425,7 @@ setup:
     language:
       title: "Which language should messages use?"
       desc:
-        - "The language for every in-game message from this plugin. Your own edits in messages.yml always win, and anything a translation is missing shows in English."
+        - "The language for every in-game message from this plugin. Picking Player's language uses each player's own Minecraft language (falling back to English). Your own edits in messages.yml always win."
       options:
         en: "English"
         pt_br: "Português"
@@ -367,3 +433,4 @@ setup:
         de: "Deutsch"
         ru: "Русский"
         pl: "Polski"
+        auto: "Player's language"

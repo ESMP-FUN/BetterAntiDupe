@@ -162,7 +162,8 @@ class ReconciliationEngine(
                 player = playerId,
                 timestamp = started,
                 skipped = true,
-                reason = "Player is leaving creative mode"
+                reason = "Player is leaving creative mode",
+                reasonKey = "commands.reconcile.skip-leaving-creative"
             )
             leavingCreative.remove(playerId, since)
         }
@@ -180,7 +181,8 @@ class ReconciliationEngine(
                 player = playerId,
                 timestamp = started,
                 skipped = true,
-                reason = "Cooldown active"
+                reason = "Cooldown active",
+                reasonKey = "commands.reconcile.skip-cooldown"
             )
         }
 
@@ -189,7 +191,8 @@ class ReconciliationEngine(
                 player = playerId,
                 timestamp = System.currentTimeMillis(),
                 skipped = true,
-                reason = "Player is still moving items"
+                reason = "Player is still moving items",
+                reasonKey = "commands.reconcile.skip-moving-items"
             )
         if (snapshot.forged.isNotEmpty() && !quiet) {
             val names = snapshot.forged.map { it.claimedOwner }.distinct()
@@ -201,7 +204,8 @@ class ReconciliationEngine(
             player = playerId,
             timestamp = System.currentTimeMillis(),
             skipped = true,
-            reason = "Player is in creative mode"
+            reason = "Player is in creative mode",
+            reasonKey = "commands.reconcile.skip-creative"
         )
         val now = System.currentTimeMillis()
         val legacy = CountingRules.isLegacy(ledgerStorage, playerId)
@@ -614,7 +618,8 @@ data class ReconciliationResult(
     val foreignItems: List<ForeignItemAlert> = emptyList(),
     val dupeDetected: Boolean = false,
     val skipped: Boolean = false,
-    val reason: String? = null
+    val reason: String? = null,
+    val reasonKey: String? = null
 )
 
 data class Discrepancy(

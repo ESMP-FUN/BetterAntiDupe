@@ -1,5 +1,6 @@
 package com.esmpfun.antidupe.notify
 
+import com.esmpfun.antidupe.BetterAntiDupe
 import com.esmpfun.antidupe.ledger.DupeAlert
 import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.util.Messages
@@ -112,11 +113,9 @@ class AlertNotifier(
     }
 
     private fun plainText(alert: DupeAlert): String {
-        val details = if (alert.messageKey.isNotEmpty())
-            Messages.msg(alert.messageKey, alert.placeholders) else alert.details
-        val crashNote = if (alert.afterUncleanShutdown) Messages.msg("alerts.after-crash-suffix") else ""
-        val item = if (alert.material.isAir) "" else " ${alert.material.name}"
-        return stripColors("[DUPE] ${alert.playerName} (${alert.type.name})$item: $details$crashNote [${alert.severity.name}]")
+        val severity = Messages.msg("alerts.severities.${alert.severity.name.lowercase()}")
+        val line = BetterAntiDupe.formatAlertLine(alert, recipient = null, includeCriticalSuffix = false)
+        return stripColors("$line [$severity]")
     }
 
     private fun stripColors(s: String): String = s.replace(COLOR_CODES, "")
@@ -129,7 +128,7 @@ class AlertNotifier(
             Severity.LOW -> 0x95A5A6
         }
         val embed = JSONObject()
-            .put("title", "BetterAntiDupe alert")
+            .put("title", stripColors(Messages.msg("alerts.discord-title")))
             .put("description", text)
             .put("color", color)
         // No @everyone, @here, role or user pings, whatever ends up in the text.
@@ -163,7 +162,9 @@ class AlertNotifier(
                 "HTTP ${response.statusCode()}".also { warnThrottled(target, it) }
             } else null
         } catch (e: Exception) {
-            redact(e.message ?: e.javaClass.simpleName).also { warnThrottled(target, it) }
+            val raw = e.message ?: e.javaClass.simpleName
+            warnThrottled(target, redact(raw, "<the address you set>"))
+            redact(raw, Messages.msg("commands.test.redacted-url"))
         }
     }
 
@@ -171,7 +172,7 @@ class AlertNotifier(
      * A webhook address is itself a password, and a bad one is reported by quoting it back in
      * full. Console logs get pasted into support channels, so keep addresses out of them.
      */
-    private fun redact(reason: String): String = WEB_ADDRESS.replace(reason, "<the address you set>")
+    private fun redact(reason: String, placeholder: String): String = WEB_ADDRESS.replace(reason, placeholder)
 
     private fun warnThrottled(target: String, reason: String) {
         val now = System.currentTimeMillis()
@@ -183,7 +184,7 @@ class AlertNotifier(
     }
 
     private companion object {
-        private val COLOR_CODES = Regex("[§&][0-9a-fk-orx]", RegexOption.IGNORE_CASE)
+        private val COLOR_CODES = Regex("(?:§x(?:§[0-9a-f]){6}|&#[0-9a-f]{6}|[§&][0-9a-fk-orx])", RegexOption.IGNORE_CASE)
         private val WEB_ADDRESS = Regex("""https?://\S*""", RegexOption.IGNORE_CASE)
     }
 }

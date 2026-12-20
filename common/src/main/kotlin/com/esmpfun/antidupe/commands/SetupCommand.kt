@@ -31,10 +31,10 @@ class SetupCommand(
 
     fun execute(sender: CommandSender, args: List<String>) {
         if (!sender.hasPermission(SetupReminderService.PERMISSION)) {
-            sender.sendMessage(Messages.msg("commands.no-permission-admin")); return
+            sender.sendMessage(Messages.msgFor(sender, "commands.no-permission-admin")); return
         }
         val player = sender as? Player ?: run {
-            sender.sendMessage(Messages.msg("setup.player-only")); return
+            sender.sendMessage(Messages.msgFor(sender, "setup.player-only")); return
         }
 
         when (args.getOrNull(0)?.lowercase()) {
@@ -48,13 +48,13 @@ class SetupCommand(
             "pause" -> indexArg(player, args)?.let {
                 controller.jumpTo(player.uniqueId, it)
                 controller.pause(player.uniqueId)
-                player.sendMessage(Messages.msg("setup.paused"))
+                player.sendMessage(Messages.msgFor(player, "setup.paused"))
             }
             "stop" -> {
                 controller.stop(player.uniqueId)
-                player.sendMessage(Messages.msg("setup.stopped"))
+                player.sendMessage(Messages.msgFor(player, "setup.stopped"))
             }
-            else -> player.sendMessage(Messages.msg("setup.usage"))
+            else -> player.sendMessage(Messages.msgFor(player, "setup.usage"))
         }
     }
 
@@ -82,7 +82,7 @@ class SetupCommand(
 
     private fun applyChoice(player: Player, args: List<String>) {
         val index = indexArg(player, args) ?: return
-        val optionId = args.getOrNull(2) ?: run { player.sendMessage(Messages.msg("setup.missing-option")); return }
+        val optionId = args.getOrNull(2) ?: run { player.sendMessage(Messages.msgFor(player, "setup.missing-option")); return }
         val choice = controller.stepAt(index) as? SetupStep.Choice
         val opt = choice?.options?.firstOrNull { it.optionId == optionId }
         if (choice != null && opt != null) {
@@ -105,7 +105,7 @@ class SetupCommand(
     private fun indexArg(player: Player, args: List<String>): Int? {
         val i = args.getOrNull(1)?.toIntOrNull()
         if (i == null || i < 0 || i >= controller.stepCount) {
-            player.sendMessage(Messages.msg("setup.invalid-step")); return null
+            player.sendMessage(Messages.msgFor(player, "setup.invalid-step")); return null
         }
         return i
     }

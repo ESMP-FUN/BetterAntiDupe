@@ -1,24 +1,73 @@
 # BetterAntiDupe - Polski (pl)
 # Włącz przez `language: pl` w config.yml. Twoje zmiany w messages.yml mają
 # pierwszeństwo; brakujące klucze wracają do angielskiego.
-# Tłumaczenie wygenerowane — poprawki od społeczności mile widziane na GitHubie!
+# Poprawki i propozycje zmian są mile widziane na GitHubie!
+
+enforcement:
+  items-removed: "&c[AntiDupe] &f{amount}x {material} &7usunięto z ekwipunku: nie można było wyjaśnić pochodzenia."
 
 alerts:
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
+  broadcast-no-item: "&c&l[DUPE] &e{player} &7({type})&f: &c{details}"
+  discord-title: "Alert BetterAntiDupe"
   critical-suffix: " &4&l[KRYTYCZNE]"
+  unknown-source: "nieznane źródło"
+  severities:
+    low: "NISKIE"
+    medium: "ŚREDNIE"
+    high: "WYSOKIE"
+    critical: "KRYTYCZNE"
+  types:
+    balance-discrepancy: "ROZBIEŻNOŚĆ_SALDA"
+    tmar-exceeded: "PRZEKROCZONY_LIMIT"
+    foreign-item: "CUDZY_PRZEDMIOT"
+    orphan-item: "BRAK_POCHODZENIA"
+    chain-integrity: "BŁĄD_ŁAŃCUCHA"
+    hidden-menu: "UKRYTE_MENU"
+    reverted-placement: "ZABLOKOWANE_POSTAWIENIE"
+    forged-mark: "PODROBIONE_OZNACZENIE"
   balance-discrepancy: "Posiada {actual}, ale rejestr wskazuje {expected} (nadwyżka: {excess})"
-  entity-dupe: "Dupe przez chunk-load / wyścig dropu: UUID przedmiotu użyty ponownie {seconds}s po pierwszym podniesieniu"
+  entity-dupe: "Dupe przy ładowaniu chunka / równoczesnym podniesieniu: UUID przedmiotu użyty ponownie {seconds}s po pierwszym podniesieniu"
   drop-excess: "Podniesiono {excess} {material} ponad to, co wytworzyły pobliskie źródła ({source})"
+  washed-surplus: "{excess} {material} posiadane bez wyjaśnienia, potem schowane i odpisane"
+  world-stock: "{excess} {material} należące do {owner} wyjęto ze schowków ponad to, co włożono (ostatnio w {where})"
+  left-creative: "Wyjście z trybu kreatywnego z liczbą {material} większą o {excess} niż w rejestrze"
+  after-crash-suffix: " &6(serwer niedawno nie zamknął się poprawnie, co samo w sobie może wywołać ten alert)"
+  hidden-menu: "Próba {action}, gdy menu {menu} było ukryte, ale nadal otwarte. Gra ukryła menu bez zamykania go, od czego zaczyna się większość dupe'ów na menu pluginów. Akcję zatrzymano i zamknięto menu."
+  hidden-menu-actions:
+    use: "użycia przedmiotu lub bloku"
+    hit: "uderzenia"
+    break: "zniszczenia bloku"
+    place: "postawienia bloku"
+    drop: "wyrzucenia przedmiotu"
+    hotbar: "zmiany slotu na pasku"
+    swap: "zamiany rąk"
+    command: "użycia komendy"
+  reverted-placement: "Zablokowane postawienie w {where} skopiowałoby {material} wraz z zawartością (łącznie {count} szt.). Kopie usunięto, a {material} zachowuje zawartość."
+  forged-mark: "{amount} {material} z podrobionym oznaczeniem właściciela wskazującym na {owner}. Takie oznaczenia powstają poza normalną grą, np. w trybie kreatywnym lub w edytorze przedmiotów. Przedmiot traktowany jest jako nieoznaczony."
+  test: "To jest alert testowy. Nic się nie stało i nikt nie jest podejrzany."
+  buttons:
+    history: "&7[&bHistoria&7]"
+    history-hover: "Pokaż ostatnią historię gracza {player}"
+    stash: "&7[&bSkrytki&7]"
+    stash-hover: "Pokaż, gdzie gracz {player} odłożył śledzone przedmioty"
 
 commands:
   storage-unavailable: "&cW tej chwili nie można odczytać rejestru. Powód znajdziesz w konsoli serwera."
   no-permission: "&cNie masz uprawnień do komend rejestru."
+  no-permission-update: "&cNie masz uprawnień do zarządzania aktualizacjami pluginu."
+  no-permission-admin: "&cNie masz uprawnień do tej akcji."
   not-initialized: "&cChain of Custody nie został zainicjalizowany."
   unknown-subcommand: "&cNieznana podkomenda. Lista komend: &e/adp help"
-  unknown-ledger-subcommand: "&cNieznana podkomenda. Zobacz &e/adp ledger help"
+  unknown-ledger-subcommand: "&cNieznana podkomenda. Zobacz &e/adp ledger help."
   player-lookup: "&7Szukam gracza &e{player}&7..."
   unknown-player: "&cNieznany gracz: {player}"
   usage: "&cUżycie: {usage}"
+  usage-args:
+    player: "gracz"
+    item: "przedmiot"
+    amount: "ilość"
+    world: "świat"
 
   help:
     header: "&8&m-----------------------------------------"
@@ -31,30 +80,41 @@ commands:
       - "&e/adp ledger suspects &7- Lista podejrzanych"
       - "&e/adp ledger stash <gracz> &7- Gdzie ukryto przedmioty (klikalne)"
       - "&e/adp ledger reconcile <gracz> &7- Wymuś kontrolę salda"
+      - "&e/adp ledger remove <gracz> &7- Odbierz nadmiarowe przedmioty"
       - "&e/adp ledger trust <gracz> &7- Poziom zaufania"
       - "&e/adp ledger verify &7- Sprawdź integralność łańcucha"
+    admin-only-lines:
+      - "&e/adp marks &7- Stan podpisywania oznaczeń właściciela"
+      - "&e/adp fixstacks [gracz] &7- Napraw przedmioty, które wyglądają tak samo, ale się nie łączą"
+      - "&e/adp reload &7- Przeładuj wiadomości, alerty i ustawienia odbierania"
+      - "&e/adp test alert &7- Wyślij testowy alert na czat i do kanałów"
     user-line: "&e/adp help &7- Pokaż tę pomoc"
+    setup-line: "&e/adp setup &7- Kreator głównych ustawień"
 
   ledger-help:
     - "&6&lKomendy Chain of Custody"
-    - "&e/adp ledger status &7- Stan systemu i czubek łańcucha"
+    - "&e/adp ledger status &7- Stan systemu i koniec łańcucha"
     - "&e/adp ledger balance <gracz> &7- Salda przedmiotów gracza"
     - "&e/adp ledger history <gracz> &7- Ostatnie wpisy rejestru"
     - "&e/adp ledger witness <gracz> &7- Statystyki świadków"
     - "&e/adp ledger suspects &7- Obecni podejrzani"
     - "&e/adp ledger stash <gracz> &7- Gdzie gracz ukrył przedmioty (klikalne)"
     - "&e/adp ledger reconcile <gracz> &7- Wymuś kontrolę salda"
+    - "&e/adp ledger remove <gracz> &7- Odbierz nadmiarowe przedmioty"
     - "&e/adp ledger trust <gracz> &7- Szczegóły poziomu zaufania"
     - "&e/adp ledger confirm <gracz> &7- Potwierdź prawdziwego dupera (utrwala podejrzenie)"
     - "&e/adp ledger clear <gracz> &7- Oznacz fałszywy alarm (zeruje podejrzenie)"
+    - "&e/adp ledger accept <gracz> <przedmiot> [ilość] &7- Legalnie zdobyty przedmiot (nagroda lub sklep): zapisz go, aby nie wywoływał alertów"
     - "&e/adp ledger verify &7- Sprawdź integralność łańcucha"
 
   status:
     header: "&6&lStan Chain of Custody"
-    tip: "&7Czubek łańcucha: &f{tip}..."
+    tip: "&7Koniec łańcucha: &f{tip}..."
     hash: "&7Hash: &f{hash}..."
+    empty: "PUSTY"
+    na: "brak"
     suspects: "&7Aktywni podejrzani: &c{count}"
-    suspect-names: "&7Imiona: &e{names}"
+    suspect-names: "&7Nicki: &e{names}"
 
   balance:
     none: "&7Brak śledzonych przedmiotów dla &e{player}"
@@ -69,6 +129,36 @@ commands:
     qty-gain: "&a+{n}"
     qty-loss: "&c{n}"
     witness-suffix: " &8[{count}Ś]"
+    actions:
+      mine: "Wykopano"
+      craft: "Wytworzono"
+      pickup: "Podniesiono"
+      receive: "Otrzymano"
+      container-take: "Wyjęto z pojemnika"
+      entity-take: "Wyjęto z bytu"
+      frame-take: "Wyjęto z ramki"
+      admin-give: "Przyznano"
+      station-output: "Wynik stanowiska"
+      smelt: "Przetopiono"
+      loot: "Złupiono"
+      villager-trade: "Wymiana"
+      place: "Postawiono"
+      drop: "Wyrzucono"
+      give: "Przekazano"
+      container-put: "Schowano do pojemnika"
+      entity-put: "Włożono do bytu"
+      frame-put: "Włożono do ramki"
+      consume: "Zużyto"
+      destroy: "Zniszczono"
+      despawn: "Zniknęło"
+      villager-buy: "Kupiono u osadnika"
+      transfer: "Przeniesiono"
+      split: "Rozdzielono"
+      merge: "Połączono"
+      ownership-change: "Zmiana właściciela"
+      reconcile: "Sprawdzono"
+      chain-reset: "Reset łańcucha"
+      left-creative: "Wyjście z kreatywnego"
 
   witness:
     header: "&6&lStatystyki świadków gracza {player}"
@@ -78,13 +168,15 @@ commands:
     solo: "&7Samotnie (bez świadków): &e{count}"
     trust: "&7Poziom zaufania: &f{score}/100"
     suspicious: "&c&lPODEJRZANE: {reason}"
+    reason-high-solo: "Wysoki udział akcji bez świadków ({percent}%) przy {online} graczach online"
+    reason-unwitnessed-burst: "{count} akcji bez świadków w ciągu 5 minut"
     ok: "&aNie wykryto podejrzanych wzorców"
 
   suspects:
     none: "&aBrak podejrzanych"
     header: "&6&lObecni podejrzani ({count})"
-    legend: "&8&o(materiał: +N = łączna nadwyżka tego materiału ze wszystkich naruszeń)"
-    entry: "  &e{player} &7- &c{violations} naruszeń"
+    legend: "&8&o(przedmiot z największą nadwyżką, zsumowaną ze wszystkich alertów)"
+    entry: "  &e{player} &7- alerty: &c{violations}"
     entry-top-material: " &7({material}: +{excess})"
     hint: "&8&oUżyj &e/adp ledger stash <gracz>&8&o, aby zobaczyć skrytki."
 
@@ -101,8 +193,11 @@ commands:
     world-not-found: "&cNie znaleziono świata: {world}"
     success: "&aPrzeteleportowano do {world} {x}, {y}, {z}."
 
+  accept:
+    done: "&aZapisano &e{amount} {item}&a jako legalnie zdobyte przez &e{player}&a i wyczyszczono alert."
+    unknown-item: "&c'{item}' nie jest przedmiotem. Użyj nazwy z Minecrafta, np. elytra albo diamond_block."
   verdict:
-    confirmed: "&c{player} &cpotwierdzony jako duper. Podejrzenie utrwalone."
+    confirmed: "&e{player} &cpotwierdzony jako duper. Podejrzenie utrwalone."
     cleared: "&e{player}&a oznaczony jako fałszywy alarm. Podejrzenie wyzerowane."
     ran-command: "&7Wykonano komendę kary: &f/{command}"
 
@@ -110,10 +205,50 @@ commands:
     must-be-online: "&cGracz musi być online, aby wykonać kontrolę"
     running: "&7Sprawdzam salda gracza &e{player}&7..."
     skipped: "&7Kontrolę pominięto: {reason}"
+    skip-leaving-creative: "Gracz właśnie wychodzi z trybu kreatywnego"
+    skip-cooldown: "Aktywny czas oczekiwania"
+    skip-moving-items: "Gracz wciąż przenosi przedmioty"
+    skip-creative: "Gracz jest w trybie kreatywnym"
     dupe-detected: "&c&lWYKRYTO DUPE!"
     discrepancy: "  &c{material}: posiada {actual}, powinien mieć {expected} (nadwyżka: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} w {window} min"
-    clean: "&aBrak rozbieżności — salda gracza potwierdzone"
+    clean: "&aBrak rozbieżności - salda gracza potwierdzone"
+
+  remove:
+    must-be-online: "&cGracz musi być online, aby odebrać przedmioty"
+    nothing: "&a{player} nie ma żadnego nadmiaru. Nie ma czego odbierać."
+    preview-header: "&6&l{player} ma więcej, niż wyjaśnia rejestr:"
+    preview-line: "  &f{excess}x {material} &7(ma {actual}, powinno być {expected})"
+    preview-confirm: "&7Odebrać tylko ten nadmiar? "
+    confirm-button: "&c&n[Odbierz]"
+    confirm-hover: "Liczy ponownie i usuwa tylko aktualny nadmiar"
+    removed: "  &aOdebrano {removed}x {material}"
+    unreachable: "  &e{amount}x {material} nie było w zasięgu i zostało zostawione (brak w ekwipunku lub schowane przy wyłączonym take_from_boxes)"
+
+  reload:
+    done: "&aPrzeładowano wiadomości, alerty i ustawienia odbierania."
+    restart-needed: "&eTe zmiany zadziałają dopiero po restarcie: &f{settings}"
+    failed: "&cPrzeładowanie nie powiodło się: {error}. Sprawdź konsolę."
+
+  fixstacks:
+    done: "&aSprawdzono ekwipunek gracza {player}. Naprawiono szt.: &f{count}&a, aby znów się łączyły."
+  marks:
+    "off": "&7Oznaczenia właściciela nie są podpisywane. Włącz &fownership.signed_marks&7 w config.yml."
+    header: "&6&lPodpisywanie oznaczeń właściciela"
+    key-single: "&7Klucz podpisu: &f{key}"
+    key: "&7Klucz podpisu: &f{key}&7, plus starsze akceptowane klucze: {previous}"
+    unsigned-trusted: "&7Oznaczenia sprzed podpisywania: &azaufane&7, podpisywane przy przenoszeniu"
+    unsigned-ignored: "&7Oznaczenia sprzed podpisywania: &cniezaufane"
+    resigned: "&7Stare oznaczenia podpisane od ostatniego startu: &f{count}"
+    forged: "&7Przedmioty z podrobionym oznaczeniem zgłoszone od ostatniego startu: &f{count}"
+
+  test:
+    no-channels: "&7Discord, Telegram, Slack ani webhook nie są włączone, więc test trafił tylko na czat."
+    sending: "&7Wysyłanie testowego alertu do: &f{targets}"
+    delivered: "&a  {target}: dostarczono"
+    failed: "&c  {target}: niepowodzenie ({reason})"
+    generic-webhook: "ogólny webhook"
+    redacted-url: "<podany adres>"
 
   trust:
     header: "&6&lPoziom zaufania gracza {player}"
@@ -125,9 +260,11 @@ commands:
 
   verify:
     start: "&7Sprawdzam integralność łańcucha..."
-    ok: "&a[OK] Integralność potwierdzona: {count} wpisów w porządku"
+    ok: "&a[OK] Integralność potwierdzona: zweryfikowanych wpisów: {count}"
     fail-header: "&c&l[X] NARUSZONA INTEGRALNOŚĆ ŁAŃCUCHA!"
     fail-error: "&c  Błąd: {error}"
+    error-hash-mismatch: "Niezgodność hasha we wpisie {entry}"
+    error-chain-break: "Przerwanie łańcucha przy {entry}: oczekiwano {expected}, otrzymano {actual}"
     fail-broken: "&c  Przerwany przy: {entry}"
     fail-last-valid: "&c  Ostatni poprawny: {entry}"
 
@@ -137,15 +274,15 @@ setup:
     - "&7Przejdziemy przez najważniejsze ustawienia krok po kroku. Przeczytaj opis każdego z nich i wybierz odpowiedź albo kliknij Pomiń, aby zostawić je bez zmian. Nic nie jest wymuszone, a w każdej chwili możesz wstrzymać lub zakończyć kreator."
   complete:
     - "&a&lGotowe!"
-    - "&7Przejrzałeś już główne ustawienia. Możesz uruchomić &e/adp setup&7 ponownie w dowolnym momencie albo dopracować resztę w &fconfig.yml&7."
+    - "&7Główne ustawienia zostały już przejrzane. Możesz uruchomić &e/adp setup&7 ponownie w dowolnym momencie albo dopracować resztę w &fconfig.yml&7."
     - "&7Wszystkie wybrane zmiany już działają; restart nie jest potrzebny."
-  reminder: "&eNowy w BetterAntiDupe? Przejdź szybki przewodnik po najważniejszych ustawieniach. Nic nie jest wymuszone."
+  reminder: "&ePierwszy raz z BetterAntiDupe? Uruchom krótki kreator najważniejszych ustawień. Nic nie jest wymuszone."
   reminder-button: "&a&l[Uruchom /adp setup]"
-  reminder-resume: "&eRozpocząłeś przewodnik konfiguracji BetterAntiDupe, ale nie został on ukończony."
+  reminder-resume: "&eKonfiguracja BetterAntiDupe została rozpoczęta, ale nieukończona."
   reminder-resume-button: "&a&l[Kontynuuj]"
-  usage: "&cUżyj &e/adp setup&c, aby zacząć przewodnik, albo &e/adp setup continue&c, aby wrócić do miejsca wstrzymania."
-  player-only: "&cPrzewodnik konfiguracji działa w grze. Wejdź na serwer i wpisz tam &e/adp setup&c."
-  missing-option: "&cTemu przyciskowi brakuje opcji. Kliknij go ponownie w przewodniku."
+  usage: "&cUżyj &e/adp setup&c, aby uruchomić kreator, albo &e/adp setup continue&c, aby wrócić do miejsca wstrzymania."
+  player-only: "&cKreator konfiguracji działa w grze. Wejdź na serwer i wpisz tam &e/adp setup&c."
+  missing-option: "&cTemu przyciskowi brakuje opcji. Kliknij go ponownie w kreatorze."
   invalid-step: "&cTaki krok konfiguracji nie istnieje. Zacznij jeszcze raz przez &e/adp setup&c."
   requires-plugin: "&7Ta opcja wymaga pluginu &e{plugin}&7, który nie jest zainstalowany."
   paused: "&eKonfiguracja wstrzymana. Wpisz &6/adp setup continue&e, aby wrócić do przerwanego miejsca."
@@ -169,11 +306,16 @@ setup:
     pause: "Pauza"
     pause-hover: "Wróć później przez /adp setup continue"
     stop: "Zakończ"
-    stop-hover: "Zakończ przewodnik"
+    stop-hover: "Zakończ kreator"
     done: "Gotowe"
     cpu-use: "Obciążenie CPU: "
+    cpu:
+      tiny: "minimalne"
+      little: "niskie"
+      medium: "średnie"
+      high: "wysokie"
     requires-plugin-button: "{plugin} nie jest zainstalowany"
-    reminder-hover: "Otwiera przewodnik konfiguracji"
+    reminder-hover: "Otwiera kreator konfiguracji"
     not-set: "nie ustawiono"
     default-suffix: "{value} (domyślnie)"
     value-no-limit: "Bez limitu"
@@ -182,12 +324,6 @@ setup:
     value-1-minute: "1 minuta"
     value-minutes: "{count} min"
     value-seconds: "{count} sek."
-    severity-critical: "Tylko gdy to pewne"
-    severity-high: "Mocne dowody"
-    severity-medium: "Wyraźna nadwyżka"
-    severity-low: "Każda nadwyżka"
-    creative-record: "Tylko zanotować"
-    creative-alert: "Powiadamiać też administrację"
   steps:
     watch-only:
       title: "Tylko obserwować, nigdy nie odbierać przedmiotów?"
@@ -208,7 +344,7 @@ setup:
         critical: "Tylko pewne"
         high: "Mocne dowody"
         medium: "Wyraźna nadwyżka"
-        low: "Wszystko ekstra"
+        low: "Każdy nadmiar"
     take-back-limit:
       title: "Maksymalna liczba zabieranych przedmiotów naraz?"
       desc:
@@ -245,10 +381,10 @@ setup:
       title: "Co ma się dziać po wyjściu z trybu kreatywnego?"
       desc:
         - "W trybie kreatywnym przedmioty mogą powstawać z niczego, więc po powrocie do przetrwania obecny stan ekwipunku staje się nowym zapisem gracza."
-        - "&fTylko zanotować&7 pasuje do serwerów, gdzie administracja buduje na kreatywnym. &fPowiadamiać też administrację&7 ostrzega, gdy ktoś wychodzi z większą liczbą śledzonych przedmiotów niż przedtem."
+        - "&fTylko zanotować&7 pasuje do serwerów, gdzie administracja buduje na kreatywnym. &fPowiadamiać też administrację&7 ostrzega, gdy ktoś wychodzi z większą liczbą śledzonych przedmiotów niż przedtem, dla serwerów z nielicznym gronem uprawnionych."
       options:
         record: "Tylko zanotować"
-        alert: "Powiadamiać też"
+        alert: "Powiadamiać też administrację"
     shutdown:
       title: "Zamykać otwarte menu przy zatrzymaniu serwera?"
       desc:
@@ -257,7 +393,7 @@ setup:
     language:
       title: "W jakim języku wyświetlać wiadomości?"
       desc:
-        - "Język wszystkich wiadomości pluginu w grze. Twoje zmiany w messages.yml zawsze mają pierwszeństwo, a brakujące wpisy pojawiają się po angielsku."
+        - "Język wszystkich wiadomości pluginu w grze. Wybór opcji Język gracza używa języka Minecrafta każdego gracza (domyślnie angielskiego). Twoje zmiany w messages.yml zawsze mają pierwszeństwo."
       options:
         en: "English"
         pt_br: "Português"
@@ -265,3 +401,4 @@ setup:
         de: "Deutsch"
         ru: "Русский"
         pl: "Polski"
+        auto: "Język gracza"

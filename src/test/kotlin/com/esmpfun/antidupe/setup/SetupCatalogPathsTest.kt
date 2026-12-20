@@ -1,19 +1,47 @@
 package com.esmpfun.antidupe.setup
 
+import com.esmpfun.antidupe.ledger.AlertType
+import com.esmpfun.antidupe.ledger.LedgerAction
+import com.esmpfun.antidupe.ledger.Severity
 import org.bukkit.configuration.file.YamlConfiguration
 import java.io.InputStreamReader
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /** Every setting the setup tour offers must exist in config.yml and have its text in messages.yml. */
 class SetupCatalogPathsTest {
 
+    private val translations = listOf(
+        "messages_de.yml",
+        "messages_es.yml",
+        "messages_pl.yml",
+        "messages_pt_br.yml",
+        "messages_ru.yml",
+    )
+
+    private val allMessageFiles = listOf("messages.yml") + translations
+
+    private val placeholderRegex = Regex("\\{([a-zA-Z0-9_-]+)}")
+    private val unquotedBoolKeyRegex = Regex("^\\s*(on|off|yes|no|true|false|y|n)\\s*:", RegexOption.IGNORE_CASE)
+
     private fun bundled(name: String): YamlConfiguration {
         val stream = javaClass.classLoader.getResourceAsStream(name)
         assertNotNull(stream, "$name should be on the classpath as a plugin resource")
         return YamlConfiguration.loadConfiguration(InputStreamReader(stream, Charsets.UTF_8))
+    }
+
+    private fun bundledText(name: String): String {
+        val stream = javaClass.classLoader.getResourceAsStream(name)
+        assertNotNull(stream, "$name should be on the classpath as a plugin resource")
+        return stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
+
+    private fun placeholdersOf(cfg: YamlConfiguration, key: String): Set<String> {
+        val text = if (cfg.isList(key)) cfg.getStringList(key).joinToString("\n") else cfg.getString(key).orEmpty()
+        return placeholderRegex.findAll(text).map { it.groupValues[1] }.toSet()
     }
 
     @Test
@@ -47,11 +75,10 @@ class SetupCatalogPathsTest {
             "dialog-title", "chat-header", "complete-title", "currently", "on", "off",
             "turn-on", "turn-off", "turn-on-hover", "turn-off-hover", "use-hover",
             "back", "back-hover", "skip", "skip-hover", "pause", "pause-hover",
-            "stop", "stop-hover", "done", "cpu-use", "requires-plugin-button",
-            "reminder-hover", "not-set", "default-suffix", "value-no-limit",
-            "value-one-stack", "value-items", "value-1-minute", "value-minutes",
-            "value-seconds", "severity-critical", "severity-high", "severity-medium",
-            "severity-low", "creative-record", "creative-alert",
+            "stop", "stop-hover", "done", "cpu-use", "cpu.tiny", "cpu.little",
+            "cpu.medium", "cpu.high", "requires-plugin-button", "reminder-hover",
+            "not-set", "default-suffix", "value-no-limit", "value-one-stack",
+            "value-items", "value-1-minute", "value-minutes", "value-seconds",
         ).map { "setup.ui.$it" }
         val strings = SetupCatalog.steps.flatMap { step ->
             listOf(step.titleKey) + ((step as? SetupStep.Choice)?.options?.map { it.labelKey } ?: emptyList())
@@ -66,20 +93,70 @@ class SetupCatalogPathsTest {
     }
 
     @Test
-    fun `every bundled translation covers all setup keys`() {
+    fun `every bundled translation matches all English keys, types, list lengths, and placeholders`() {
         val english = bundled("messages.yml")
-        val setupKeys = english.getKeys(true).filter { it.startsWith("setup.") && !english.isConfigurationSection(it) }
-        assertTrue(setupKeys.isNotEmpty())
-        val translations = listOf("messages_de.yml", "messages_es.yml", "messages_pl.yml", "messages_pt_br.yml", "messages_ru.yml")
+        val enKeys = english.getKeys(true).filter { !english.isConfigurationSection(it) }.toSet()
+        assertTrue(enKeys.isNotEmpty())
         for (file in translations) {
             val translated = bundled(file)
-            for (key in setupKeys) {
+            val trKeys = translated.getKeys(true).filter { !translated.isConfigurationSection(it) }.toSet()
+            assertEquals(emptySet(), enKeys - trKeys, "$file is missing keys")
+            assertEquals(emptySet(), trKeys - enKeys, "$file has extra keys")
+            for (key in enKeys) {
                 if (english.isList(key)) {
-                    assertTrue(translated.getStringList(key).isNotEmpty(), "$file is missing list '$key'")
+                    assertTrue(translated.isList(key), "$file key '$key' should be a list")
+                    val enList = english.getStringList(key)
+                    val trList = translated.getStringList(key)
+                    assertEquals(enList.size, trList.size, "$file list '$key' has ${trList.size} entries, expected ${enList.size}")
                 } else {
-                    assertTrue(translated.isString(key), "$file is missing string '$key'")
+                    assertTrue(translated.isString(key), "$file key '$key' should be a string")
                 }
+                assertEquals(
+                    placeholdersOf(english, key),
+                    placeholdersOf(translated, key),
+                    "$file key '$key' placeholder mismatch"
+                )
             }
+        }
+    }
+
+    @Test
+    fun `no unquoted YAML boolean keys or em-dashes exist in any messages file`() {
+        for (file in allMessageFiles) {
+            val text = bundledText(file)
+            text.lines().forEachIndexed { index, line ->
+                val trimmed = line.trimStart()
+                if (!trimmed.startsWith("#")) {
+                    assertFalse(
+                        unquotedBoolKeyRegex.containsMatchIn(line),
+                        "$file:${index + 1} has unquoted YAML 1.1 boolean key: $line"
+                    )
+                }
+                assertFalse(line.contains('—'), "$file:${index + 1} contains an em-dash")
+            }
+            val cfg = bundled(file)
+            assertTrue(cfg.isString("commands.marks.off"), "$file must resolve commands.marks.off as a String")
+            assertFalse(cfg.contains("commands.marks.false"), "$file must not contain commands.marks.false")
+        }
+    }
+
+    @Test
+    fun `every enum used in messages has a key in messages yml`() {
+        val english = bundled("messages.yml")
+        for (type in AlertType.entries) {
+            val key = "alerts.types.${type.name.lowercase().replace('_', '-')}"
+            assertTrue(english.isString(key), "messages.yml missing '$key'")
+        }
+        for (severity in Severity.entries) {
+            val key = "alerts.severities.${severity.name.lowercase()}"
+            assertTrue(english.isString(key), "messages.yml missing '$key'")
+        }
+        for (action in LedgerAction.entries) {
+            val key = "commands.history.actions.${action.name.lowercase().replace('_', '-')}"
+            assertTrue(english.isString(key), "messages.yml missing '$key'")
+        }
+        for (impact in CpuImpact.entries) {
+            assertTrue(english.isString(impact.labelKey), "messages.yml missing '${impact.labelKey}'")
         }
     }
 
