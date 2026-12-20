@@ -95,6 +95,7 @@ The full guide lives in **[docs/](docs/README.md)**, also published at
 - [Troubleshooting](docs/help/troubleshooting.md)
 - [Changelog](CHANGELOG.md)
 - [Report a bug](https://github.com/ESMP-FUN/BetterAntiDupe/issues)
+- [Report a dupe privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new)
 
 Main command is `/antidupe` (aliases `/adp`, `/betterantidupe`). Permissions are
 under `antidupe.*`.

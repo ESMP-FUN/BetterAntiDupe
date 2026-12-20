@@ -1,0 +1,4 @@
+contact_links:
+  - name: Report a dupe or security problem privately
+    url: https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new
+    about: For dupes the plugin misses or ways around its protections. Kept private until a fix is out.

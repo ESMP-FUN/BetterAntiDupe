@@ -86,4 +86,6 @@ Optionally. Older versions stored extra per-item data that is no longer used. Th
 
 On [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe/issues). Include your server software and version, the plugin version, which storage you use, and the console lines around the problem.
 
+Found a dupe the plugin misses, or a way around it? Please [report it privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new) instead, so the trick does not spread before a fix is out.
+
 </details>
