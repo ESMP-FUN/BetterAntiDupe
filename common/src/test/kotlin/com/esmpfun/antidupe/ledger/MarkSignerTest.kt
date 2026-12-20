@@ -126,4 +126,30 @@ class MarkSignerTest {
         // B's own first key stays in its file as a previous key.
         assertEquals(2, MarkKeyFile(File(bDir, "mark-signing.key")).load()!!.keys.size)
     }
+
+    @Test
+    fun `material-bound signatures verify only for the matching owner and material`() {
+        val signer = MarkSigner(listOf(MarkSigner.newSecret()))
+        val sig = signer.sign(alice, Material.DIAMOND_BLOCK)
+        assertEquals(MarkSigner.Verdict.VALID, signer.verify(alice, Material.DIAMOND_BLOCK, sig))
+        assertEquals(MarkSigner.Verdict.FORGED, signer.verify(alice, Material.NETHERITE_INGOT, sig))
+        assertEquals(MarkSigner.Verdict.FORGED, signer.verify(bob, Material.DIAMOND_BLOCK, sig))
+        assertFalse(signer.isOutdatedMaterialBound(sig))
+    }
+
+    @Test
+    fun `legacy signatures verify during migration and are marked outdated for upgrade`() {
+        val secret = MarkSigner.newSecret()
+        val signer = MarkSigner(listOf(secret))
+        val legacySig = signer.sign(alice)
+        assertEquals(MarkSigner.Verdict.VALID, signer.verify(alice, Material.DIAMOND_BLOCK, legacySig))
+        assertTrue(signer.isOutdatedMaterialBound(legacySig))
+
+        val other = MarkSigner(listOf(MarkSigner.newSecret()))
+        val otherV2 = other.sign(alice, Material.DIAMOND_BLOCK)
+        assertEquals(MarkSigner.Verdict.OTHER_KEY, signer.verify(alice, Material.DIAMOND_BLOCK, otherV2))
+        assertEquals(MarkSigner.Verdict.FORGED, signer.verify(alice, Material.DIAMOND_BLOCK, "abcd:3:AAAAAAAAAAAAAAAA"))
+        assertEquals(MarkSigner.Verdict.FORGED, signer.verify(alice, Material.DIAMOND_BLOCK, "abcd:2:short"))
+        assertEquals(MarkSigner.Verdict.FORGED, signer.verify(alice, Material.DIAMOND_BLOCK, "zz:2:AAAAAAAAAAAAAAAA"))
+    }
 }

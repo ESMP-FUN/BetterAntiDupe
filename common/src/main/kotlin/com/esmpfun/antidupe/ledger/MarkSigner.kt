@@ -1,5 +1,6 @@
 package com.esmpfun.antidupe.ledger
 
+import org.bukkit.Material
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
@@ -26,6 +27,7 @@ class MarkSigner(secrets: List<ByteArray>) {
 
     private class Key(val id: String, val secret: ByteArray) {
         val cache = ConcurrentHashMap<UUID, String>()
+        val cacheV2 = ConcurrentHashMap<Pair<UUID, String>, String>()
     }
 
     private val ring: List<Key>
@@ -41,6 +43,10 @@ class MarkSigner(secrets: List<ByteArray>) {
 
     fun sign(owner: UUID): String = ring.first().let { "${it.id}:${mac(it, owner)}" }
 
+    /** Signs an owner mark bound to [material] so a signature cannot be replayed onto another item type. */
+    fun sign(owner: UUID, material: Material): String =
+        ring.first().let { "${it.id}:$FORMAT_V2:${macV2(it, owner, material.name)}" }
+
     fun verify(owner: UUID, signature: String): Verdict {
         val split = signature.indexOf(':')
         if (split <= 0) return Verdict.FORGED
@@ -50,6 +56,19 @@ class MarkSigner(secrets: List<ByteArray>) {
         val key = ring.firstOrNull { it.id == signature.substring(0, split) } ?: return Verdict.OTHER_KEY
         val expected = mac(key, owner).toByteArray(Charsets.US_ASCII)
         val given = signature.substring(split + 1).toByteArray(Charsets.US_ASCII)
+        return if (MessageDigest.isEqual(expected, given)) Verdict.VALID else Verdict.FORGED
+    }
+
+    /** Verifies a material-bound v2 signature, or falls back to legacy v1 for older marks. */
+    fun verify(owner: UUID, material: Material, signature: String): Verdict {
+        val first = signature.indexOf(':')
+        if (first <= 0) return Verdict.FORGED
+        val second = signature.indexOf(':', first + 1)
+        if (second < 0) return verify(owner, signature)
+        if (!looksSignedV2(signature, first, second)) return Verdict.FORGED
+        val key = ring.firstOrNull { it.id == signature.substring(0, first) } ?: return Verdict.OTHER_KEY
+        val expected = macV2(key, owner, material.name).toByteArray(Charsets.US_ASCII)
+        val given = signature.substring(second + 1).toByteArray(Charsets.US_ASCII)
         return if (MessageDigest.isEqual(expected, given)) Verdict.VALID else Verdict.FORGED
     }
 
@@ -63,8 +82,23 @@ class MarkSigner(secrets: List<ByteArray>) {
         return true
     }
 
+    private fun looksSignedV2(signature: String, first: Int, second: Int): Boolean {
+        if (first != KEY_ID_CHARS || second != first + 2) return false
+        if (signature[first + 1].toString() != FORMAT_V2) return false
+        if (signature.length != second + 1 + MAC_CHARS) return false
+        for (i in 0 until first) if (signature[i] !in '0'..'9' && signature[i] !in 'a'..'f') return false
+        for (i in second + 1 until signature.length) {
+            val c = signature[i]
+            if (c !in 'A'..'Z' && c !in 'a'..'z' && c !in '0'..'9' && c != '-' && c != '_') return false
+        }
+        return true
+    }
+
     /** True for a valid signature made with an older key, which should be rewritten. */
     fun isOutdated(signature: String): Boolean = !signature.startsWith(currentKeyId + ":")
+
+    /** True for a valid signature made with an older key or the pre-material-bound format. */
+    fun isOutdatedMaterialBound(signature: String): Boolean = !signature.startsWith("$currentKeyId:$FORMAT_V2:")
 
     private fun mac(key: Key, owner: UUID): String {
         key.cache[owner]?.let { return it }
@@ -77,10 +111,24 @@ class MarkSigner(secrets: List<ByteArray>) {
         return encoded
     }
 
+    private fun macV2(key: Key, owner: UUID, materialName: String): String {
+        val cacheKey = owner to materialName
+        key.cacheV2[cacheKey]?.let { return it }
+        val mac = Mac.getInstance(ALGORITHM)
+        mac.init(SecretKeySpec(key.secret, ALGORITHM))
+        val raw = mac.doFinal(("$DOMAIN_V2$owner|$materialName").toByteArray(Charsets.UTF_8))
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(raw.copyOf(MAC_BYTES))
+        if (key.cacheV2.size >= MAX_CACHED) key.cacheV2.clear()
+        key.cacheV2[cacheKey] = encoded
+        return encoded
+    }
+
     companion object {
         private const val ALGORITHM = "HmacSHA256"
         // Bumping this invalidates every mark, so it only changes with the mark format.
         private const val DOMAIN = "adp-owner-mark-v1|"
+        private const val DOMAIN_V2 = "adp-owner-mark-v2|"
+        private const val FORMAT_V2 = "2"
         // 96 bits: a guessed signature is right once in 2^96 tries.
         private const val MAC_BYTES = 12
         /** 12 bytes in unpadded base64. */

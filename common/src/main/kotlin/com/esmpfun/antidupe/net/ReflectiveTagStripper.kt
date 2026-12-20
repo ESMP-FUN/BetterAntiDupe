@@ -466,9 +466,21 @@ class ReflectiveTagStripper(
             val entries = compoundEntries?.get(tag) as? MutableMap<String, Any?> ?: return
             entries[BUKKIT_VALUES]?.let { values ->
                 @Suppress("UNCHECKED_CAST")
-                (compoundEntries.get(values) as? MutableMap<String, Any?>)?.keys?.removeIf { keyMatches(it) }
+                val valueMap = compoundEntries.get(values) as? MutableMap<String, Any?>
+                valueMap?.keys?.removeIf { keyMatches(it) }
+                if (valueMap != null && valueMap.isEmpty()) entries.remove(BUKKIT_VALUES)
             }
-            entries.values.forEach { stripTag(it, depth + 1) }
+            val iter = entries.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                val child = entry.value
+                stripTag(child, depth + 1)
+                if ((entry.key == "minecraft:custom_data" || entry.key == "custom_data") &&
+                    compoundTagClass.isInstance(child)) {
+                    val childMap = compoundEntries.get(child) as? Map<*, *>
+                    if (childMap != null && childMap.isEmpty()) iter.remove()
+                }
+            }
         } else if (listTagClass?.isInstance(tag) == true) {
             (listEntries?.get(tag) as? List<*>)?.forEach { stripTag(it, depth + 1) }
         }
@@ -484,6 +496,7 @@ class ReflectiveTagStripper(
 
     private fun stripBukkitStack(stack: org.bukkit.inventory.ItemStack, depth: Int): Boolean {
         if (depth >= MAX_RECURSION_DEPTH || stack.type.isAir) return false
+        if (!stack.hasItemMeta() && stack.type != SulfurCubeAccess.bucketMaterial) return false
         val meta = stack.itemMeta ?: return false
         var metaChanged = false
 
@@ -615,7 +628,8 @@ class ReflectiveTagStripper(
         /** Where Bukkit keeps plugin item data inside the item's custom data. */
         const val BUKKIT_VALUES = "PublicBukkitValues"
         val TAG_PACKETS = setOf(
-            "ClientboundBlockEntityDataPacket", "PacketPlayOutTileEntityData", "ClientboundLevelChunkWithLightPacket"
+            "ClientboundBlockEntityDataPacket", "PacketPlayOutTileEntityData",
+            "ClientboundLevelChunkWithLightPacket", "PacketPlayOutMapChunk"
         )
         val LISTENER_TYPES = setOf("ServerGamePacketListenerImpl", "PlayerConnection")
         val CONNECTION_TYPES = setOf("Connection", "NetworkManager")

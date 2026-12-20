@@ -76,10 +76,10 @@ class OwnershipManager(
 
     fun readMark(item: ItemStack): Mark {
         val meta = item.itemMeta ?: return NO_MARK
-        return readMark(meta.persistentDataContainer)
+        return readMark(meta.persistentDataContainer, item.type)
     }
 
-    private fun readMark(pdc: org.bukkit.persistence.PersistentDataContainer): Mark {
+    private fun readMark(pdc: org.bukkit.persistence.PersistentDataContainer, material: Material): Mark {
         var raw = pdc.get(ownerKey, PersistentDataType.STRING)
         var sigKey = ownerSigKey
         if (raw == null) {
@@ -94,8 +94,8 @@ class OwnershipManager(
         val signer = signer ?: return Mark(MarkState.SIGNED, owner, owner)
         val signature = pdc.get(sigKey, PersistentDataType.STRING)
             ?: return Mark(MarkState.UNSIGNED, owner, if (acceptUnsigned) owner else null)
-        return when (signer.verify(owner, signature)) {
-            MarkSigner.Verdict.VALID -> Mark(MarkState.SIGNED, owner, owner, signer.isOutdated(signature))
+        return when (signer.verify(owner, material, signature)) {
+            MarkSigner.Verdict.VALID -> Mark(MarkState.SIGNED, owner, owner, signer.isOutdatedMaterialBound(signature))
             MarkSigner.Verdict.FORGED -> Mark(MarkState.FORGED, owner, null)
             MarkSigner.Verdict.OTHER_KEY -> {
                 onOtherKey?.invoke()
@@ -110,19 +110,19 @@ class OwnershipManager(
         val meta = item.itemMeta ?: return
         val pdc = meta.persistentDataContainer
         if (signer != null) {
-            val previous = readMark(pdc)
+            val previous = readMark(pdc, item.type)
             if (previous.state == MarkState.FORGED && previous.claimed != null) {
                 onForgedMark?.invoke(owner, previous.claimed, item.clone())
             }
         }
-        writeMark(pdc, owner)
+        writeMark(pdc, owner, item.type)
         item.itemMeta = meta
     }
 
-    private fun writeMark(pdc: org.bukkit.persistence.PersistentDataContainer, owner: UUID) {
+    private fun writeMark(pdc: org.bukkit.persistence.PersistentDataContainer, owner: UUID, material: Material) {
         pdc.set(ownerKey, PersistentDataType.STRING, owner.toString())
         val signer = signer
-        if (signer != null) pdc.set(ownerSigKey, PersistentDataType.STRING, signer.sign(owner))
+        if (signer != null) pdc.set(ownerSigKey, PersistentDataType.STRING, signer.sign(owner, material))
         else pdc.remove(ownerSigKey)
         for (legacy in legacyOwnerKeys) pdc.remove(legacy)
         for (legacy in legacySigKeys) pdc.remove(legacy)
@@ -202,9 +202,9 @@ class OwnershipManager(
         if (depth >= MAX_RECURSION_DEPTH || holder.type == Material.AIR) return 0
         val meta = holder.itemMeta ?: return 0
         var count = 0
-        val mark = readMark(meta.persistentDataContainer)
+        val mark = readMark(meta.persistentDataContainer, holder.type)
         if (mark.trusted == owner && (mark.state == MarkState.UNSIGNED || mark.outdated)) {
-            writeMark(meta.persistentDataContainer, owner)
+            writeMark(meta.persistentDataContainer, owner, holder.type)
             count++
         }
         if (meta is BlockStateMeta && meta.hasBlockState()) {
@@ -250,7 +250,7 @@ class OwnershipManager(
     private fun collectForged(stack: ItemStack?, found: MutableList<ForgedMark>, depth: Int) {
         if (stack == null || stack.type == Material.AIR || depth >= MAX_RECURSION_DEPTH) return
         val meta = stack.itemMeta ?: return
-        val mark = readMark(meta.persistentDataContainer)
+        val mark = readMark(meta.persistentDataContainer, stack.type)
         if (mark.state == MarkState.FORGED && mark.claimed != null) {
             found.add(ForgedMark(stack.type, stack.amount, mark.claimed))
         }
