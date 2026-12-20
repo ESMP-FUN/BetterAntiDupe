@@ -8,18 +8,15 @@ import java.util.concurrent.ConcurrentHashMap
 internal object StationAccounting {
 
     /**
-     * A result thrown directly on the ground never enters the inventory. Only marked drops
-     * have an independent DROP debit to offset. An unmarked result earns its credit at pickup.
-     * Keep pickup adjustments separate so an intervening pickup cannot look like a trade.
+     * An item thrown on the ground, from the inventory or straight out of an open container or
+     * station, only has a DROP debit to offset when it is marked. An unmarked one earns its
+     * credit at pickup, so it is left out here.
      */
     fun dropAdjustment(dropped: MarkCounts): MarkCounts =
         MarkCounts(own = -dropped.own, foreign = -dropped.foreign)
 
-    /** A foreign result thrown from the preview can offset a debit, but cannot be retagged. */
-    fun settle(pre: MarkCounts, post: MarkCounts, adjustment: MarkCounts): SideMovement {
-        val move = SideAccounting.settle(pre, post, adjustment)
-        return move.copy(retag = minOf(move.retag, post.foreign + post.unmarked))
-    }
+    fun settle(pre: MarkCounts, post: MarkCounts, adjustment: MarkCounts): SideMovement =
+        SideAccounting.settle(pre, post, adjustment)
 
     /** A craft uses one item from each occupied slot, so a tracked material in three slots costs three per craft. */
     fun ingredientDebits(matrix: List<Material?>, isTracked: (Material) -> Boolean, crafts: Int): Map<Material, Int> {
@@ -42,13 +39,27 @@ internal object StationAccounting {
  * of the open furnace, which the container diff would count a second time as a take.
  */
 internal class StationCredits {
-    private val credits = ConcurrentHashMap<UUID, ConcurrentHashMap<Material, Int>>()
+    class Credit(val material: Material, val amount: Int)
 
-    fun add(player: UUID, material: Material, amount: Int) {
-        if (amount <= 0) return
-        credits.computeIfAbsent(player) { ConcurrentHashMap() }.merge(material, amount, Int::plus)
+    private val credits = ConcurrentHashMap<UUID, MutableList<Credit>>()
+
+    fun add(player: UUID, material: Material, amount: Int): Credit? {
+        if (amount <= 0) return null
+        val credit = Credit(material, amount)
+        credits.compute(player) { _, list -> (list ?: ArrayList()).also { it.add(credit) } }
+        return credit
     }
 
     /** Hands back and forgets everything credited to [player] since the last call. */
-    fun consume(player: UUID): Map<Material, Int> = credits.remove(player) ?: emptyMap()
+    fun consume(player: UUID): Map<Material, Int> {
+        val list = credits.remove(player) ?: return emptyMap()
+        val out = HashMap<Material, Int>()
+        for (c in list) out.merge(c.material, c.amount, Int::plus)
+        return out
+    }
+
+    /** Drops one credit no diff used, leaving any newer ones for their own diff. */
+    fun expire(player: UUID, credit: Credit) {
+        credits.computeIfPresent(player) { _, list -> list.remove(credit); if (list.isEmpty()) null else list }
+    }
 }

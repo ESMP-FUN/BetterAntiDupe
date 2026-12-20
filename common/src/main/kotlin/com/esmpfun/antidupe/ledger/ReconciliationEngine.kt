@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.entity.Player
@@ -154,6 +156,17 @@ class ReconciliationEngine(
      * only counts: it writes nothing, alerts nobody and leaves suspicion alone.
      */
     suspend fun reconcile(player: Player, ignoreCooldown: Boolean = false, quiet: Boolean = false): ReconciliationResult {
+        if (quiet) return reconcileNow(player, ignoreCooldown, quiet = true)
+        // One writing run per player at a time: two runs reading the same balance would each
+        // heal it or each act on the same surplus.
+        return writers.computeIfAbsent(player.uniqueId) { Mutex() }.withLock {
+            reconcileNow(player, ignoreCooldown, quiet = false)
+        }
+    }
+
+    private val writers = ConcurrentHashMap<UUID, Mutex>()
+
+    private suspend fun reconcileNow(player: Player, ignoreCooldown: Boolean, quiet: Boolean): ReconciliationResult {
         val playerId = player.uniqueId
         val started = System.currentTimeMillis()
 
@@ -607,6 +620,7 @@ class ReconciliationEngine(
         val now = System.currentTimeMillis()
         val cutoff = now - 3_600_000L
         activeReconciliations.entries.removeIf { it.value < cutoff }
+        writers.entries.removeIf { !it.value.isLocked && !activeReconciliations.containsKey(it.key) }
         recentSurplus.entries.removeIf { now - it.value.seenAt > WASH_WINDOW_MS }
         washedSurplus.entries.removeIf { now - it.value.since > WASH_WINDOW_MS }
         leavingCreative.entries.removeIf { now - it.value > LEAVING_CREATIVE_STALE_MS }

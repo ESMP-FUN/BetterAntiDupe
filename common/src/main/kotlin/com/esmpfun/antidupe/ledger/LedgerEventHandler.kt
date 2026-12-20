@@ -44,6 +44,7 @@ import org.bukkit.event.player.PlayerDropItemEvent
 import org.bukkit.event.player.PlayerGameModeChangeEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerItemConsumeEvent
+import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerTakeLecternBookEvent
 import org.bukkit.event.vehicle.VehicleDestroyEvent
 import org.bukkit.inventory.ItemStack
@@ -656,6 +657,10 @@ class LedgerEventHandler(
         if (shouldSkip(player)) return
         // The server puts a refused placement back once the event returns.
         if (!event.canBuild()) return
+        // A block placed against a shelf, bookshelf or jukebox means the click did not use it
+        // (sneaking, or an item it does not take), so its move would only repeat this one.
+        pendingSides[player.uniqueId]?.takeIf { it.location == event.blockAgainst.location }
+            ?.let { discardSideDiff(player.uniqueId, it) }
         val item = event.itemInHand
         val outerTracked = isTracked(item.type)
         val contents = containedTracked(item)
@@ -761,9 +766,7 @@ class LedgerEventHandler(
         val counts = markCountsOf(item, playerId)
         for (window in windowsOf(playerId)) {
             for ((m, c) in counts) {
-                val adjustment = if (window is PendingStationDiff) StationAccounting.dropAdjustment(c)
-                    else MarkCounts.ZERO - c
-                window.adjust.merge(m, adjustment, MarkCounts::plus)
+                window.adjust.merge(m, StationAccounting.dropAdjustment(c), MarkCounts::plus)
             }
             for ((k, n) in dropTally) window.ownerAdjust.merge(k, -n, Int::plus)
         }
@@ -954,8 +957,8 @@ class LedgerEventHandler(
     private fun windowsOf(player: UUID): Collection<SideWindow> = sideWindows[player] ?: emptySet()
 
     /**
-     * A drop from a container slot (Q over the chest) counts as a take this way, which is right:
-     * the drop debit and a later pickup then net to zero.
+     * A marked drop from a container slot (Q over the chest) counts as a take this way, which is
+     * right: the drop debit and a later pickup then net to zero.
      */
     private class PendingContainerDiff(
         val inventory: Inventory,
@@ -1065,9 +1068,10 @@ class LedgerEventHandler(
                 pre, post[mat] ?: MarkCounts.ZERO, pending.adjust[mat] ?: MarkCounts.ZERO,
                 pending.takeCeiling[mat] ?: 0, stationOutput[mat] ?: 0
             )
-            val previousOwner = if (move.retag > 0) retagTaken(player, mat, move.retag) else null
+            val retag = if (move.retag > 0) retagTaken(player, mat, move.retag) else RetagResult.NONE
+            val credit = SideAccounting.creditAfterRetag(move, retag.retagged)
             if (move.debit > 0) recordPut(player, mat, move.debit, pending.target)
-            if (move.credit > 0) recordTake(player, mat, move.credit, pending.target, previousOwner)
+            if (credit > 0) recordTake(player, mat, credit, pending.target, retag.previousOwner)
         }
     }
 
@@ -1076,9 +1080,9 @@ class LedgerEventHandler(
      * none, so balance checks count what they were just credited for. Every slot counts, armor and
      * the second hand included. Loose stacks go first and an oversized one is split into a free
      * slot; whatever is left of the amount is then taken from inside shulker boxes and bundles.
-     * Returns one previous owner, if any.
+     * Returns how many were retagged and one previous owner, if any.
      */
-    private fun retagTaken(player: Player, material: Material, amount: Int): UUID? {
+    private fun retagTaken(player: Player, material: Material, amount: Int): RetagResult {
         val id = player.uniqueId
         var remaining = amount
         var previous: UUID? = null
@@ -1142,7 +1146,11 @@ class LedgerEventHandler(
         if (remaining > 0) {
             logger.fine("[Ledger] ${player.name}: $remaining x $material taken could not be retagged")
         }
-        return previous
+        return RetagResult(amount - remaining, previous)
+    }
+
+    private class RetagResult(val retagged: Int, val previousOwner: UUID?) {
+        companion object { val NONE = RetagResult(0, null) }
     }
 
     private sealed class StorageTarget(val label: String, val location: Location?, val isEntity: Boolean)
@@ -1249,8 +1257,9 @@ class LedgerEventHandler(
         for ((mat, pre) in pending.pre) {
             val move = StationAccounting.settle(pre, post[mat] ?: MarkCounts.ZERO, pending.adjust[mat] ?: MarkCounts.ZERO)
             val isOutput = mat in pending.outputs
-            if (isOutput && move.retag > 0) retagTaken(player, mat, move.retag)
-            if (isOutput && move.credit > 0) {
+            val retagged = if (isOutput && move.retag > 0) retagTaken(player, mat, move.retag).retagged else 0
+            val credit = SideAccounting.creditAfterRetag(move, retagged)
+            if (isOutput && credit > 0) {
                 when {
                     pending.isCraft -> {
                         val meta = witnessedMetadata(
@@ -1781,8 +1790,8 @@ class LedgerEventHandler(
             .copy(containerType = event.block.type.name, notes = "FURNACE:${event.block.type.name}")
         appendAsync(player.uniqueId, LedgerAction.STATION_OUTPUT, event.itemType, event.itemAmount, meta)
         // The open furnace is also a container, so keep its diff from booking the same items as a take.
-        stationCredits.add(player.uniqueId, event.itemType, event.itemAmount)
-        scheduler.runForEntityLater(player, 2, Runnable { stationCredits.consume(player.uniqueId) })
+        val credit = stationCredits.add(player.uniqueId, event.itemType, event.itemAmount) ?: return
+        scheduler.runForEntityLater(player, 2, Runnable { stationCredits.expire(player.uniqueId, credit) })
     }
 
     /**
@@ -2065,6 +2074,13 @@ class LedgerEventHandler(
         })
     }
 
+    private fun discardSideDiff(id: UUID, pending: PendingSideDiff) {
+        if (pending.settled) return
+        pending.settled = true
+        pendingSides.remove(id, pending)
+        closeWindow(id, pending)
+    }
+
     private fun settleSideDiffNow(player: Player, pending: PendingSideDiff) {
         if (pending.settled) return
         pending.settled = true
@@ -2084,15 +2100,17 @@ class LedgerEventHandler(
                 pending.pre[mat] ?: MarkCounts.ZERO, post[mat] ?: MarkCounts.ZERO,
                 pending.adjust[mat] ?: MarkCounts.ZERO, pending.ceiling[mat] ?: 0
             )
-            val previousOwner = if (move.retag > 0) retagTaken(player, mat, move.retag) else null
+            val retag = if (move.retag > 0) retagTaken(player, mat, move.retag) else RetagResult.NONE
+            val credit = SideAccounting.creditAfterRetag(move, retag.retagged)
+            val previousOwner = retag.previousOwner
             if (move.debit > 0) {
                 appendAsync(id, if (pending.isEntity) LedgerAction.ENTITY_PUT else LedgerAction.CONTAINER_PUT,
                     mat, -move.debit, meta)
             }
-            if (move.credit > 0) {
+            if (credit > 0) {
                 val takeMeta = if (previousOwner != null && previousOwner != id) meta.withRelatedPlayer(previousOwner) else meta
                 appendAsync(id, if (pending.isEntity) LedgerAction.ENTITY_TAKE else LedgerAction.CONTAINER_TAKE,
-                    mat, move.credit, takeMeta)
+                    mat, credit, takeMeta)
             }
         }
     }
@@ -2100,10 +2118,40 @@ class LedgerEventHandler(
     /** Items credited as they arrive are given the player's mark once they have landed. */
     private fun retagLater(player: Player, material: Material, amount: Int) {
         if (amount <= 0 || !isTracked(material)) return
-        settle.begin(player.uniqueId)
+        val id = player.uniqueId
+        val retag = PendingRetag(material, amount)
+        pendingRetags.compute(id) { _, set -> (set ?: ConcurrentHashMap.newKeySet()).also { it.add(retag) } }
+        settle.begin(id)
         scheduler.runForEntityLater(player, 1, Runnable {
-            try { retagTaken(player, material, amount) } finally { settle.end(player.uniqueId) }
+            try { runRetag(player, retag) } finally { settle.end(id) }
         })
+    }
+
+    private class PendingRetag(val material: Material, val amount: Int) {
+        @Volatile var done = false
+    }
+
+    private val pendingRetags = ConcurrentHashMap<UUID, MutableSet<PendingRetag>>()
+
+    private fun runRetag(player: Player, retag: PendingRetag) {
+        if (retag.done) return
+        retag.done = true
+        pendingRetags.computeIfPresent(player.uniqueId) { _, set -> set.remove(retag); if (set.isEmpty()) null else set }
+        retagTaken(player, retag.material, retag.amount)
+    }
+
+    /**
+     * Credited items get their mark a tick later, but a player who leaves is saved right away,
+     * so everything still waiting is settled now or the saved items would stay unmarked.
+     */
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onQuitSettle(event: PlayerQuitEvent) {
+        val player = event.player
+        val id = player.uniqueId
+        pendingSides[id]?.let { settleSideDiffNow(player, it) }
+        pendingDiffs[id]?.let { settleContainerDiffNow(player, it) }
+        pendingStations[id]?.let { settleStationDiffNow(player, it) }
+        pendingRetags[id]?.toList()?.forEach { runRetag(player, it) }
     }
 
     /**
@@ -2418,8 +2466,24 @@ class LedgerEventHandler(
     /** Despawned ground items leave the world forever, so draw them down from WorldStock. */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onItemDespawn(event: ItemDespawnEvent) {
+        drawDownGroundItem(event.entity.itemStack)
+    }
+
+    /**
+     * Ground items burnt, blown up, killed or fallen out of the world are gone too. Removals by
+     * other plugins are left alone: item stacking plugins remove items to merge them.
+     */
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onItemDestroyed(event: org.bukkit.event.entity.EntityRemoveEvent) {
+        val item = event.entity as? org.bukkit.entity.Item ?: return
+        val cause = event.cause
+        if (cause != org.bukkit.event.entity.EntityRemoveEvent.Cause.DEATH &&
+            cause != org.bukkit.event.entity.EntityRemoveEvent.Cause.OUT_OF_WORLD) return
+        drawDownGroundItem(item.itemStack)
+    }
+
+    private fun drawDownGroundItem(stack: ItemStack) {
         val ws = worldStock ?: return
-        val stack = event.entity.itemStack
         if (!isTracked(stack.type) && containedTracked(stack).isEmpty()) return
         val lost = tally(stack)
         if (lost.isEmpty()) return

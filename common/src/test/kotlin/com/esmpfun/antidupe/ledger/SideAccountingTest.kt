@@ -54,6 +54,27 @@ class SideAccountingTest {
     }
 
     @Test
+    fun `dropping unmarked items straight out of a chest credits nothing`() {
+        val adjust = StationAccounting.dropAdjustment(MarkCounts(unmarked = 16))
+        assertEquals(SideMovement(0, 0, 0), SideAccounting.settle(MarkCounts(), MarkCounts(), adjust, ceiling = 64))
+    }
+
+    @Test
+    fun `nothing is retagged beyond what arrived on the player's side`() {
+        val adjust = StationAccounting.dropAdjustment(MarkCounts(foreign = 3))
+        val move = SideAccounting.settle(MarkCounts(), MarkCounts(), adjust, ceiling = 64)
+        assertEquals(SideMovement(credit = 3, debit = 0, retag = 0), move)
+    }
+
+    @Test
+    fun `items that could not be retagged keep no credit`() {
+        val move = SideMovement(credit = 5, debit = 0, retag = 5)
+        assertEquals(2, SideAccounting.creditAfterRetag(move, retagged = 2))
+        assertEquals(5, SideAccounting.creditAfterRetag(move, retagged = 5))
+        assertEquals(4, SideAccounting.creditAfterRetag(SideMovement(credit = 4, debit = 0, retag = 0), retagged = 0))
+    }
+
+    @Test
     fun `a result click that hands nothing out credits nothing`() {
         val held = MarkCounts(own = 7, unmarked = 1)
         assertEquals(SideMovement(0, 0, 0), SideAccounting.settle(held, held))

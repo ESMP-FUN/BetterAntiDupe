@@ -55,4 +55,15 @@ class StationAccountingTest {
         assertEquals(emptyMap(), credits.consume(alice))
         assertEquals(mapOf(Material.NETHERITE_INGOT to 1), credits.consume(bob))
     }
+
+    @Test
+    fun `an old credit expiring leaves a newer one for its own diff`() {
+        val credits = StationCredits()
+        val alice = UUID.fromString("00000000-0000-0000-0000-00000000000a")
+        val first = credits.add(alice, Material.NETHERITE_INGOT, 2)!!
+        assertEquals(mapOf(Material.NETHERITE_INGOT to 2), credits.consume(alice))
+        credits.add(alice, Material.NETHERITE_INGOT, 3)
+        credits.expire(alice, first)
+        assertEquals(mapOf(Material.NETHERITE_INGOT to 3), credits.consume(alice))
+    }
 }

@@ -198,18 +198,37 @@ class PluginDeliveries(
     }
 
     /**
-     * The previous holder handed these to a plugin without a record of it. What they had put away
-     * in the world (a chest, a death drop kept in a grave) was debited back then, so only the rest
-     * is debited now. Before stored items are counted, nothing is debited: a missed debit only
-     * hides a dupe, a double one would accuse someone.
+     * The previous holder handed these to a plugin without a record of it. When they are online,
+     * what their record holds beyond what they carry left their inventory (an auction or a trade)
+     * and is debited first. What they had put away in the world (a chest shop, a death drop kept
+     * in a grave) was debited back then, so it only comes off the stored count. Before stored items
+     * are counted, nothing is debited: a missed debit only hides a dupe, a double one would accuse
+     * someone.
      */
     private fun debitPreviousHolder(previous: UUID, material: Material, amount: Int, meta: LedgerMetadata) {
         val ws = worldStock ?: return
         settle.begin(previous)
+        val online = plugin.server.getPlayer(previous)
+        if (online == null) {
+            launchDebit(previous, material, amount, meta, ws, held = null)
+            return
+        }
+        scheduler.runForEntity(online, Runnable {
+            val held = ownCounts(online, setOf(material), includeMenu = false)[material] ?: 0
+            launchDebit(previous, material, amount, meta, ws, held)
+        }, Runnable { launchDebit(previous, material, amount, meta, ws, held = null) })
+    }
+
+    /** Runs with a [settle] already begun for [previous], and ends it. */
+    private fun launchDebit(
+        previous: UUID, material: Material, amount: Int, meta: LedgerMetadata, ws: WorldStock, held: Int?
+    ) {
         scope.launch {
             try {
                 if (!ws.ready) return@launch
-                val fromStorage = ws.drawDown(previous, material, amount)
+                val fromInventory = if (held == null) 0
+                    else (ledgerStorage.getBalance(previous, material) - held).coerceIn(0, amount)
+                val fromStorage = ws.drawDown(previous, material, amount - fromInventory)
                 val debit = amount - fromStorage
                 if (debit > 0) ledgerStorage.appendBuilt(previous, LedgerAction.GIVE, material, -debit, meta)
             } catch (e: Exception) {

@@ -42,9 +42,16 @@ internal object SideAccounting {
             credit = minOf(credit, ceiling)
             retag = minOf(retag, ceiling)
         }
+        // Only what is on the player's side afterwards can be retagged; asking for more would
+        // mark unrelated items.
+        retag = minOf(retag, maxOf(0, post.foreign) + maxOf(0, post.unmarked))
         credit = maxOf(0, credit - alreadyCredited)
         return SideMovement(credit, debit, retag)
     }
+
+    /** Items that arrived but could not be retagged keep no credit, or putting them back would cost nothing. */
+    fun creditAfterRetag(move: SideMovement, retagged: Int): Int =
+        maxOf(0, move.credit - maxOf(0, move.retag - retagged))
 }
 
 /** The correction a negative balance gets, and the balance the inventory is then checked against. */
