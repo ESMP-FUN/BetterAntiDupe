@@ -283,8 +283,11 @@ class RedisLedgerStorage internal constructor(
         val ttlSeconds = 30L * 86_400L
         val setResult = redis.set(key, value, SetArgs.Builder.nx().ex(ttlSeconds))
         if (setResult == "OK") return null
+        return getEntityPickup(entityUuid)
+    }
 
-        val existing = redis.get(key) ?: return null
+    override suspend fun getEntityPickup(entityUuid: UUID): PreviousPickup? {
+        val existing = redis.get("pickup:$entityUuid") ?: return null
         val parts = existing.split("|")
         if (parts.size != 4) return null
         return try {

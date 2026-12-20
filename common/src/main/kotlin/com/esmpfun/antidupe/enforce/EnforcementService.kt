@@ -145,6 +145,18 @@ class EnforcementService(
                 remaining -= n
                 if (slot < 0) player.setItemOnCursor(stack) else inventory.setItem(slot, stack)
             }
+            if (remaining > 0) {
+                val top = player.openInventory.topInventory
+                for (slot in ownershipManager.personalInputSlots(top)) {
+                    if (remaining <= 0) break
+                    val stack = top.getItem(slot) ?: continue
+                    if (stack.type.isAir) continue
+                    val n = ownershipManager.takeOwnedNested(stack, player.uniqueId, material, remaining)
+                    if (n <= 0) continue
+                    remaining -= n
+                    top.setItem(slot, stack)
+                }
+            }
         }
         return wanted - remaining
     }

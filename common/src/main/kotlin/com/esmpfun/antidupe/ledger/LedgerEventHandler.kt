@@ -479,7 +479,7 @@ class LedgerEventHandler(
         val itemEntity = event.item
         val entityUuid = itemEntity.uniqueId
         val pickupLoc = itemEntity.location.clone()
-        val checkAfterCredit = reconcileOnPickup && previousOwner != player.uniqueId
+        val checkAfterCredit = reconcileOnPickup
         // Items a player threw are their own drop coming back, already debited when thrown, and
         // never part of what a block or a mob produced nearby.
         val thrown = runCatching { itemEntity.thrower }.getOrNull() != null
@@ -516,15 +516,18 @@ class LedgerEventHandler(
                 var credited = false
                 try {
                     // A partial pickup leaves the remainder on the ground under the same entity UUID,
-                    // so the UUID only counts as consumed once the entity is gone.
-                    val prev = if (!survived) {
-                        try {
+                    // so only record consumption once the entity is gone, while still checking if
+                    // this UUID was already consumed earlier.
+                    val prev = try {
+                        if (!survived) {
                             ledgerStorage.markEntityPickup(entityUuid, capturedPlayerId, capturedMaterial, consumed)
-                        } catch (e: Exception) {
-                            logger.warning("[Ledger] markEntityPickup failed: ${e.message}")
-                            null
+                        } else {
+                            ledgerStorage.getEntityPickup(entityUuid)
                         }
-                    } else null
+                    } catch (e: Exception) {
+                        logger.warning("[Ledger] entity pickup check failed: ${e.message}")
+                        null
+                    }
 
                     if (prev != null) {
                         val nowMs = System.currentTimeMillis()

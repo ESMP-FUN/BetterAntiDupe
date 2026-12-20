@@ -29,7 +29,7 @@ class BetterAntiDupe : JavaPlugin() {
         private const val FORGET_AFTER_QUIT_MS = 5 * 60_000L
 
         /** A crash rolls player data back past what the ledger saw, which can raise these by itself. */
-        private val CRASH_SENSITIVE_ALERTS = setOf("alerts.entity-dupe", "alerts.world-stock", "alerts.balance-discrepancy")
+        private val CRASH_SENSITIVE_ALERTS = setOf("alerts.entity-dupe", "alerts.world-stock", "alerts.balance-discrepancy", "alerts.washed-surplus")
 
         /** Settings `/adp reload` applies on the spot; any other changed key needs a restart. */
         private val LIVE_KEYS = listOf(

@@ -61,12 +61,11 @@ class PluginDeliveries(
         @Volatile var until = 0L
         @Volatile var source = ""
         /**
-         * The inventory and cursor as they were when a menu or command started the watch; only
-         * slots that changed since are claimed. Null for a plugin's own delivery event, which is
-         * a sure sign of a delivery.
+         * Total claimable tracked items (unmarked or carrying another player's trusted mark) per
+         * material when a menu or command started the watch; only increases above this count are
+         * claimed. Null for a plugin's own delivery event, which is a sure sign of a delivery.
          */
-        @Volatile var baseline: Array<ItemStack?>? = null
-        @Volatile var cursorBaseline: ItemStack? = null
+        @Volatile var baselineClaimable: Map<Material, Int>? = null
         /** A player's own items coming back out of a grave, per material. */
         val ownReturns = ConcurrentHashMap<Material, OwnReturn>()
     }
@@ -92,32 +91,69 @@ class PluginDeliveries(
             (current ?: Watch().also { fresh ->
                 started = fresh
                 if (onlyChanges) {
-                    fresh.baseline = player.inventory.contents.map { it?.clone() }.toTypedArray()
-                    fresh.cursorBaseline = player.itemOnCursor.clone()
+                    fresh.baselineClaimable = countClaimable(player)
                 }
             }).also {
                 it.until = System.currentTimeMillis() + WATCH_MS
                 it.source = source
-                if (!onlyChanges) it.baseline = null
+                if (!onlyChanges) it.baselineClaimable = null
             }
         }
         started?.let { scheduler.runForEntityLater(player, FIRST_SCAN_TICKS, scan(player, it)) }
         return watch
     }
 
+    private fun countClaimable(player: Player): Map<Material, Int> {
+        val owner = player.uniqueId
+        val counts = HashMap<Material, Int>()
+        fun add(stack: ItemStack?) {
+            if (stack == null || stack.type.isAir) return
+            if (stack.type in trackedMaterials && isClaimable(stack, owner)) {
+                counts.merge(stack.type, stack.amount, Int::plus)
+            }
+            if (mightHoldItems(stack.type)) collectClaimableNested(stack, owner, counts, 0)
+        }
+        player.inventory.contents.forEach { add(it) }
+        add(player.itemOnCursor)
+        return counts
+    }
+
+    private fun collectClaimableNested(
+        holder: ItemStack, owner: UUID, counts: MutableMap<Material, Int>, depth: Int
+    ) {
+        if (depth >= 10) return
+        val meta = holder.itemMeta ?: return
+        fun visit(inner: ItemStack?) {
+            if (inner == null || inner.type.isAir) return
+            if (inner.type in trackedMaterials && isClaimable(inner, owner)) {
+                counts.merge(inner.type, inner.amount, Int::plus)
+            }
+            if (mightHoldItems(inner.type)) collectClaimableNested(inner, owner, counts, depth + 1)
+        }
+        if (meta is org.bukkit.inventory.meta.BlockStateMeta && meta.hasBlockState()) {
+            (meta.blockState as? Container)?.inventory?.contents?.forEach { visit(it) }
+        }
+        if (meta is org.bukkit.inventory.meta.BundleMeta) meta.items.forEach { visit(it) }
+        SulfurCubeAccess.absorbedItem(holder)?.let { visit(it) }
+    }
+
     private fun scan(player: Player, watch: Watch): Runnable = Runnable {
         if (!player.isOnline) { watches.remove(player.uniqueId, watch); return@Runnable }
-        try {
-            claim(player, watch)
-            if (watch.ownReturns.isNotEmpty()) creditOwnReturns(player, watch)
-        } catch (e: Exception) {
-            logger.warning("[Ledger] could not mark items another plugin gave ${player.name}: ${e.message}")
-            com.esmpfun.antidupe.util.ErrorReporter.report("plugin-delivery-claim", e)
+        val top = player.openInventory.topInventory
+        val inPluginMenu = isPluginMenu(top)
+        val inVanillaContainer = top.type != InventoryType.CRAFTING && top.type != InventoryType.CREATIVE && !inPluginMenu
+        if (!settle.isSettling(player.uniqueId) && !inVanillaContainer) {
+            try {
+                claim(player, watch)
+                if (watch.ownReturns.isNotEmpty()) creditOwnReturns(player, watch)
+            } catch (e: Exception) {
+                logger.warning("[Ledger] could not mark items another plugin gave ${player.name}: ${e.message}")
+                com.esmpfun.antidupe.util.ErrorReporter.report("plugin-delivery-claim", e)
+            }
         }
-        val inMenu = isPluginMenu(player.openInventory.topInventory)
         val keep = watches.computeIfPresent(player.uniqueId) { _, current ->
             if (current !== watch) current
-            else if (inMenu || System.currentTimeMillis() < current.until) current
+            else if (inPluginMenu || System.currentTimeMillis() < current.until) current
             else null
         } === watch
         if (keep) scheduler.runForEntityLater(player, SCAN_TICKS, scan(player, watch))
@@ -126,24 +162,27 @@ class PluginDeliveries(
     private fun claim(player: Player, watch: Watch) {
         if (player.gameMode == org.bukkit.GameMode.SPECTATOR) return
         val source = watch.source
-        val baseline = watch.baseline
+        val baseline = watch.baselineClaimable
+        val budget = if (baseline != null) {
+            val delta = DeliveryBaseline.claimBudget(baseline, countClaimable(player))
+            if (delta.isEmpty()) return
+            delta.toMutableMap()
+        } else null
         val id = player.uniqueId
         val claimed = HashMap<Material, Int>()
         val released = HashMap<Pair<UUID, Material>, Int>()
         val inv = player.inventory
         val claimedSlots = ArrayList<Int>()
         for (slot in 0 until inv.size) {
+            if (budget != null && budget.values.all { it <= 0 }) break
             val stack = inv.getItem(slot) ?: continue
-            if (baseline != null && slot < baseline.size && stack == baseline[slot]) continue
-            if (claimStack(stack, id, claimed, released)) {
+            if (claimStack(stack, id, claimed, released, budget, inv, slot)) {
                 inv.setItem(slot, stack)
                 claimedSlots.add(slot)
-                // Claimed items are this player's now, so the next scan leaves them alone.
-                if (baseline != null && slot < baseline.size) baseline[slot] = inv.getItem(slot)?.clone()
             }
         }
         val cursor = player.itemOnCursor
-        if ((baseline == null || cursor != watch.cursorBaseline) && claimStack(cursor, id, claimed, released)) {
+        if ((budget == null || budget.values.any { it > 0 }) && claimStack(cursor, id, claimed, released, budget, null, -1)) {
             player.setItemOnCursor(cursor)
         }
         if (claimed.isEmpty()) return
@@ -241,11 +280,17 @@ class PluginDeliveries(
 
     /**
      * Claims [stack] and anything tracked inside it, adding what became [owner]'s to [claimed]
-     * and what someone else's mark gave up to [released].
+     * and what someone else's mark gave up to [released]. When [budget] is present, only items
+     * within the budget are claimed (splitting oversized loose stacks when a free slot exists).
      */
     private fun claimStack(
-        stack: ItemStack, owner: UUID, claimed: MutableMap<Material, Int>,
-        released: MutableMap<Pair<UUID, Material>, Int>
+        stack: ItemStack,
+        owner: UUID,
+        claimed: MutableMap<Material, Int>,
+        released: MutableMap<Pair<UUID, Material>, Int>,
+        budget: MutableMap<Material, Int>?,
+        inv: org.bukkit.inventory.PlayerInventory?,
+        slot: Int
     ): Boolean {
         if (stack.type.isAir) return false
         val holder = mightHoldItems(stack.type)
@@ -255,13 +300,39 @@ class PluginDeliveries(
         val before = HashMap<Pair<UUID, Material>, Int>()
         ownershipManager.tallyOwners(stack, ::isTracked, before)
         var changed = false
+        var splitTarget: Int? = null
         if (topClaimable) {
-            ownershipManager.setOwner(stack, owner)
-            changed = true
+            val allowed = budget?.get(stack.type) ?: if (budget == null) Int.MAX_VALUE else 0
+            if (allowed > 0) {
+                if (stack.amount <= allowed) {
+                    ownershipManager.setOwner(stack, owner)
+                    budget?.merge(stack.type, -stack.amount, Int::plus)
+                    changed = true
+                } else if (inv != null && slot >= 0) {
+                    val free = inv.firstEmpty()
+                    if (free >= 0) {
+                        val split = stack.clone().also { it.amount = allowed }
+                        ownershipManager.setOwner(split, owner)
+                        stack.amount -= allowed
+                        inv.setItem(free, split)
+                        budget?.merge(stack.type, -allowed, Int::plus)
+                        val origOwner = before.keys.firstOrNull { it.second == stack.type }
+                        if (origOwner != null) released.merge(origOwner, allowed, Int::plus)
+                        claimed.merge(stack.type, allowed, Int::plus)
+                        splitTarget = free
+                        changed = true
+                    }
+                }
+            }
         }
         // Faked marks are left for the forged-mark check, packed inside or not.
-        if (holder && ownershipManager.retagNested(stack, owner, ::isTracked, claimable = { isClaimable(it, owner) }).changed) changed = true
+        if (holder && ownershipManager.retagNested(stack, owner, ::isTracked, budget = budget, claimable = { isClaimable(it, owner) }).changed) {
+            changed = true
+        }
         if (!changed) return false
+        if (splitTarget != null) {
+            return true
+        }
 
         val after = HashMap<Pair<UUID, Material>, Int>()
         ownershipManager.tallyOwners(stack, ::isTracked, after)

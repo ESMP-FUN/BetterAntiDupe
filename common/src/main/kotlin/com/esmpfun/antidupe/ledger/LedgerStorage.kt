@@ -115,6 +115,9 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         amount: Int
     ): PreviousPickup?
 
+    /** Returns an earlier recorded pickup for [entityUuid] without modifying storage. */
+    abstract suspend fun getEntityPickup(entityUuid: UUID): PreviousPickup?
+
     open suspend fun prunePickupHistory(olderThanMs: Long) { /* default: backend handles TTL */ }
 
     /**

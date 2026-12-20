@@ -1,5 +1,7 @@
 package com.esmpfun.antidupe.ledger
 
+import org.bukkit.Material
+
 /**
  * How many of one material a player holds, split by mark: their own, someone else's trusted mark,
  * and none (a faked mark counts as none). Only marked items were ever credited, so only marked
@@ -60,6 +62,28 @@ internal object BaselineHeals {
     fun plan(balance: Int, held: Int, legacy: Boolean): BaselineHeal? {
         if (balance >= 0) return null
         return if (legacy) BaselineHeal(held - balance, held) else BaselineHeal(-balance, 0)
+    }
+
+    /**
+     * How much of a negative-ledger write-off counts as washed surplus. Under the current rule
+     * only marked items are debited, so any negative balance means marked items left without ever
+     * being credited. Legacy records only count what overlaps a recently observed surplus.
+     */
+    fun washedAmount(writtenOff: Int, recentSurplus: Int, legacy: Boolean): Int {
+        if (writtenOff <= 0) return 0
+        return if (legacy) minOf(writtenOff, maxOf(0, recentSurplus)) else writtenOff
+    }
+}
+
+internal object DeliveryBaseline {
+    /** Positive increases of claimable tracked items above what was held when a watch started. */
+    fun claimBudget(baseline: Map<Material, Int>, current: Map<Material, Int>): Map<Material, Int> {
+        val out = HashMap<Material, Int>()
+        for ((mat, now) in current) {
+            val delta = now - (baseline[mat] ?: 0)
+            if (delta > 0) out[mat] = delta
+        }
+        return out
     }
 }
 

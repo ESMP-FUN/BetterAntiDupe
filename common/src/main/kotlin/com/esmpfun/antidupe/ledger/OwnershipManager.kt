@@ -176,6 +176,24 @@ class OwnershipManager(
                 count += signed
             }
         }
+        val cursor = player.itemOnCursor
+        if (!cursor.type.isAir) {
+            val signed = signOwnMarks(cursor, player.uniqueId, 0)
+            if (signed > 0) {
+                player.setItemOnCursor(cursor)
+                count += signed
+            }
+        }
+        val top = player.openInventory.topInventory
+        for (slot in personalInputSlots(top)) {
+            val item = top.getItem(slot) ?: continue
+            if (item.type.isAir) continue
+            val signed = signOwnMarks(item, player.uniqueId, 0)
+            if (signed > 0) {
+                top.setItem(slot, item)
+                count += signed
+            }
+        }
         if (count > 0) resigned.addAndGet(count.toLong())
         return count
     }
@@ -219,11 +237,13 @@ class OwnershipManager(
         return count
     }
 
-    /** Faked marks anywhere in [player]'s inventory, nested ones included. */
+    /** Faked marks anywhere in [player]'s inventory, cursor, open personal inputs, and nested items. */
     fun findForgedDeep(player: Player): List<ForgedMark> {
         if (signer == null) return emptyList()
         val found = ArrayList<ForgedMark>()
-        for (item in player.inventory.contents) collectForged(item, found, 0)
+        for (item in player.inventory.contents.asSequence() + heldOutsideInventory(player)) {
+            collectForged(item, found, 0)
+        }
         return found
     }
 
@@ -621,6 +641,20 @@ class OwnershipManager(
             if (changed) meta.setItems(items.filter { it.amount > 0 })
         }
         if (taken > 0) holder.itemMeta = meta
+        if (taken < wanted) {
+            SulfurCubeAccess.absorbedItem(holder)?.let { inner ->
+                if (inner.type == material && getOwner(inner) == owner) {
+                    if (SulfurCubeAccess.setAbsorbedItem(holder, ItemStack(Material.AIR))) {
+                        taken += inner.amount
+                    }
+                } else {
+                    val nestedTaken = takeOwnedNested(inner, owner, material, wanted - taken, depth + 1)
+                    if (nestedTaken > 0 && SulfurCubeAccess.setAbsorbedItem(holder, inner)) {
+                        taken += nestedTaken
+                    }
+                }
+            }
+        }
         return taken
     }
 
@@ -639,6 +673,13 @@ class OwnershipManager(
                 foreign.add(ForeignItem(slot = slot, item = item, originalOwner = owner))
             }
             collectForeignInContainer(item, player.uniqueId, slot, foreign, depth = 0)
+        }
+        for (item in heldOutsideInventory(player)) {
+            val owner = getOwner(item)
+            if (owner != null && owner != player.uniqueId) {
+                foreign.add(ForeignItem(slot = -1, item = item, originalOwner = owner))
+            }
+            collectForeignInContainer(item, player.uniqueId, -1, foreign, depth = 0)
         }
         return foreign
     }

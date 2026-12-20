@@ -232,7 +232,7 @@ class ReconciliationEngine(
                         metadata = LedgerMetadata(notes = "BASELINE_HEAL: ledger $ledgerBalance -> ${ledgerBalance + heal.correction}")
                     )
                     logger.log(healLogLevel, "[CoC] Re-baselined ${player.name}/$material: ledger was $ledgerBalance, now ${ledgerBalance + heal.correction} (incomplete-acquisition gap)")
-                    checkWashedSurplus(player, material, -ledgerBalance, now)
+                    checkWashedSurplus(player, material, -ledgerBalance, now, legacy)
                 }
             }
 
@@ -455,6 +455,7 @@ class ReconciliationEngine(
         val threshold = suspicion.effectiveThreshold(player.uniqueId, getAlertThreshold(material))
         if (excess < threshold) return
 
+        activeReconciliations[player.uniqueId] = now
         suspicion.bumpFloor(player.uniqueId, SuspicionManager.DETERMINISTIC_FLOOR_BUMP / 2)
         val profile = suspects.computeIfAbsent(player.uniqueId) { SuspectProfile(player.uniqueId, player.name) }
         profile.recordViolation(listOf(Discrepancy(material, 0, excess, excess)), emptyList())
@@ -474,17 +475,20 @@ class ReconciliationEngine(
         ))
     }
 
-    private fun checkWashedSurplus(player: Player, material: Material, writtenOff: Int, now: Long) {
+    private fun checkWashedSurplus(player: Player, material: Material, writtenOff: Int, now: Long, legacy: Boolean) {
         val key = player.uniqueId to material
-        val memory = recentSurplus[key] ?: return
-        if (now - memory.seenAt > WASH_WINDOW_MS) {
-            recentSurplus.remove(key)
-            return
+        val memory = recentSurplus[key]?.let {
+            if (now - it.seenAt > WASH_WINDOW_MS) {
+                recentSurplus.remove(key)
+                null
+            } else it
         }
-        val washedNow = minOf(writtenOff, memory.amount)
+        val washedNow = BaselineHeals.washedAmount(writtenOff, memory?.amount ?: 0, legacy)
         if (washedNow <= 0) return
-        memory.amount -= washedNow
-        if (memory.amount <= 0) recentSurplus.remove(key)
+        if (memory != null) {
+            memory.amount -= minOf(writtenOff, memory.amount)
+            if (memory.amount <= 0) recentSurplus.remove(key)
+        }
 
         val total = washedSurplus.compute(key) { _, w ->
             if (w == null || now - w.since > WASH_WINDOW_MS) Washed(washedNow, now)

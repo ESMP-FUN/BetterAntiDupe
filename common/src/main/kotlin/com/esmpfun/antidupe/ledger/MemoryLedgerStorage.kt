@@ -85,6 +85,8 @@ class MemoryLedgerStorage(
         return pickupHistory.putIfAbsent(entityUuid, newEntry)
     }
 
+    override suspend fun getEntityPickup(entityUuid: UUID): PreviousPickup? = pickupHistory[entityUuid]
+
     override suspend fun prunePickupHistory(olderThanMs: Long) {
         val cutoff = System.currentTimeMillis() - olderThanMs
         pickupHistory.entries.removeIf { it.value.pickedUpAt < cutoff }

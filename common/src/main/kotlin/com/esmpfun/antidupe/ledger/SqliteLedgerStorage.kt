@@ -379,7 +379,14 @@ class SqliteLedgerStorage private constructor(
             st.executeUpdate() > 0
         }
         if (inserted) return@withContext null
+        readEntityPickup(entityUuid)
+    }
 
+    override suspend fun getEntityPickup(entityUuid: UUID): PreviousPickup? = withContext(db) {
+        readEntityPickup(entityUuid)
+    }
+
+    private fun readEntityPickup(entityUuid: UUID): PreviousPickup? =
         conn.prepareStatement(
             "SELECT player_uuid, material, amount, picked_up_at FROM pickup_history WHERE entity_uuid=?"
         ).use { st ->
@@ -393,7 +400,6 @@ class SqliteLedgerStorage private constructor(
                 ) else null
             }
         }
-    }
 
     override suspend fun prunePickupHistory(olderThanMs: Long) = withContext(db) {
         val cutoff = System.currentTimeMillis() - olderThanMs

@@ -101,4 +101,34 @@ class SideAccountingTest {
         storage.appendBuilt(player, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 4, LedgerMetadata())
         assertEquals(4, storage.getRecentAcquisitions(player, Material.DIAMOND_BLOCK))
     }
+
+    @Test
+    fun `delivery baseline claims only positive increases over what was already held`() {
+        val baseline = mapOf(Material.DIAMOND_BLOCK to 5, Material.BEACON to 2)
+        val current = mapOf(Material.DIAMOND_BLOCK to 8, Material.BEACON to 1, Material.NETHER_STAR to 3)
+        assertEquals(
+            mapOf(Material.DIAMOND_BLOCK to 3, Material.NETHER_STAR to 3),
+            DeliveryBaseline.claimBudget(baseline, current)
+        )
+    }
+
+    @Test
+    fun `non-legacy negative balance write-off counts as washed surplus without prior memory`() {
+        assertEquals(12, BaselineHeals.washedAmount(writtenOff = 12, recentSurplus = 0, legacy = false))
+        assertEquals(0, BaselineHeals.washedAmount(writtenOff = 12, recentSurplus = 0, legacy = true))
+        assertEquals(5, BaselineHeals.washedAmount(writtenOff = 12, recentSurplus = 5, legacy = true))
+        assertEquals(0, BaselineHeals.washedAmount(writtenOff = 0, recentSurplus = 5, legacy = false))
+    }
+
+    @Test
+    fun `getEntityPickup detects a previously consumed entity without overwriting it`() = runBlocking {
+        val storage = MemoryLedgerStorage(Logger.getAnonymousLogger())
+        val entity = UUID.randomUUID()
+        val alice = UUID.randomUUID()
+        assertNull(storage.getEntityPickup(entity))
+        assertNull(storage.markEntityPickup(entity, alice, Material.DIAMOND_BLOCK, 64))
+        val prev = storage.getEntityPickup(entity)
+        assertEquals(alice, prev?.playerUuid)
+        assertEquals(64, prev?.amount)
+    }
 }
