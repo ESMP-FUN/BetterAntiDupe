@@ -212,6 +212,7 @@ commands:
     skip-cooldown: "Активно ожидание"
     skip-moving-items: "Игрок всё ещё перемещает предметы"
     skip-creative: "Игрок в творческом режиме"
+    skip-failed: "Проверка не удалась, смотрите консоль"
     dupe-detected: "&c&lОБНАРУЖЕН ДЮП!"
     discrepancy: "  &c{material}: в наличии {actual}, должно быть {expected} (излишек: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} за {window} мин"
@@ -227,6 +228,7 @@ commands:
     confirm-hover: "Пересчитывает и удаляет только текущий излишек"
     removed: "  &aИзъято {removed}x {material}"
     unreachable: "  &e{amount}x {material} не удалось достать, оставлено (уже не в инвентаре или лежит внутри контейнера при выключенном take_from_boxes)"
+    busy: "&eЛишние предметы {player} уже изымаются. Подождите немного и попробуйте снова."
 
   reload:
     done: "&aСообщения, оповещения и настройки изъятия перезагружены."

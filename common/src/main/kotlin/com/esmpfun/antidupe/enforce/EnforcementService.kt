@@ -12,6 +12,7 @@ import kotlinx.coroutines.launch
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.entity.Player
+import org.bukkit.inventory.ItemStack
 import java.util.logging.Logger
 
 /**
@@ -24,7 +25,9 @@ class EnforcementService(
     private val ownershipManager: OwnershipManager,
     private val scheduler: PlatformScheduler,
     private val scope: CoroutineScope,
-    private val logger: Logger
+    private val logger: Logger,
+    /** Where a copy of every removal is written before anything else happens; null keeps none. */
+    private val backupDir: java.io.File? = null
 ) {
 
     /** [maxItemsPerAction] 0 means no cap. */
@@ -65,16 +68,18 @@ class EnforcementService(
                     logger.info("[Enforce] Another plugin kept ${player.name}'s ${alert.material.name} from being removed")
                     return@Runnable
                 }
+                val taken = ArrayList<ItemStack>()
                 val removed = try {
-                    removeOwned(player, alert.material, wanted)
+                    removeOwned(player, alert.material, wanted, taken)
                 } catch (e: Exception) {
                     logger.warning("[Enforce] Removal failed for ${player.name}: ${e.message}")
                     return@Runnable
                 }
                 if (removed <= 0) return@Runnable
+                val copy = saveCopy(player, alert.material, removed, "automatic, severity ${alert.severity}", taken)
                 logger.warning(
                     "[Enforce] Removed $removed x ${alert.material.name} from ${player.name}" +
-                        " (surplus ${alert.excess}, severity ${alert.severity})"
+                        " (surplus ${alert.excess}, severity ${alert.severity})" + copyNote(copy)
                 )
                 report(player, alert.material, removed, wanted, alert.severity.name)
             })
@@ -87,14 +92,53 @@ class EnforcementService(
      */
     fun removeSurplusNow(player: Player, material: Material, amount: Int, admin: String): Int {
         if (amount <= 0) return 0
-        val removed = removeOwned(player, material, amount)
+        val taken = ArrayList<ItemStack>()
+        val removed = removeOwned(player, material, amount, taken)
         if (removed <= 0) return 0
-        logger.warning("[Enforce] $admin removed $removed x ${material.name} from ${player.name} by hand")
-        report(player, material, removed, amount, "MANUAL")
+        val copy = saveCopy(player, material, removed, "by hand, $admin", taken)
+        logger.warning("[Enforce] $admin removed $removed x ${material.name} from ${player.name} by hand" + copyNote(copy))
+        report(player, material, removed, amount, "MANUAL:$admin")
         return removed
     }
 
-    private fun removeOwned(player: Player, material: Material, wanted: Int): Int {
+    private fun copyNote(file: java.io.File?): String =
+        if (file != null) ". A copy of the removed items is in ${file.path}" else ""
+
+    /**
+     * Writes what was taken to its own file, so items removed by mistake can be given back.
+     * Runs before the history entry, which is written in the background.
+     */
+    private fun saveCopy(
+        player: Player, material: Material, amount: Int, how: String, items: List<ItemStack>
+    ): java.io.File? {
+        val dir = backupDir ?: return null
+        return try {
+            dir.mkdirs()
+            val stamp = java.time.LocalDateTime.now()
+                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
+            var file = java.io.File(dir, "${stamp}_${player.name}_${material.name.lowercase()}.yml")
+            var n = 2
+            while (file.exists()) file = java.io.File(dir, "${stamp}_${player.name}_${material.name.lowercase()}_${n++}.yml")
+            val yaml = org.bukkit.configuration.file.YamlConfiguration()
+            yaml.options().setHeader(listOf(
+                "Items BetterAntiDupe took from a player. Kept so they can be given back if",
+                "the removal was a mistake. Delete this file once you no longer need it."
+            ))
+            yaml.set("player", player.name)
+            yaml.set("uuid", player.uniqueId.toString())
+            yaml.set("removed", how)
+            yaml.set("item", material.name)
+            yaml.set("amount", amount)
+            yaml.set("items", items)
+            yaml.save(file)
+            file
+        } catch (e: Exception) {
+            logger.warning("[Enforce] Could not save a copy of the items removed from ${player.name}: ${e.message}")
+            null
+        }
+    }
+
+    private fun removeOwned(player: Player, material: Material, wanted: Int, taken: MutableList<ItemStack>): Int {
         val inventory = player.inventory
         var remaining = wanted
 
@@ -107,6 +151,7 @@ class EnforcementService(
 
             val take = minOf(stack.amount, remaining)
             remaining -= take
+            taken.add(stack.clone().also { it.amount = take })
             if (take >= stack.amount) {
                 inventory.setItem(slot, null)
             } else {
@@ -119,6 +164,7 @@ class EnforcementService(
             if (cursor.type == material && ownershipManager.isOwnedBy(cursor, player.uniqueId)) {
                 val take = minOf(cursor.amount, remaining)
                 remaining -= take
+                taken.add(cursor.clone().also { it.amount = take })
                 cursor.amount -= take
                 player.setItemOnCursor(if (cursor.amount > 0) cursor else null)
             }
@@ -131,6 +177,7 @@ class EnforcementService(
                 if (stack.type != material || !ownershipManager.isOwnedBy(stack, player.uniqueId)) continue
                 val take = minOf(stack.amount, remaining)
                 remaining -= take
+                taken.add(stack.clone().also { it.amount = take })
                 stack.amount -= take
                 top.setItem(slot, if (stack.amount > 0) stack else null)
             }
@@ -140,7 +187,7 @@ class EnforcementService(
             for ((slot, stack) in holders) {
                 if (remaining <= 0) break
                 if (stack == null || stack.type.isAir) continue
-                val n = ownershipManager.takeOwnedNested(stack, player.uniqueId, material, remaining)
+                val n = ownershipManager.takeOwnedNested(stack, player.uniqueId, material, remaining, taken)
                 if (n <= 0) continue
                 remaining -= n
                 if (slot < 0) player.setItemOnCursor(stack) else inventory.setItem(slot, stack)
@@ -151,7 +198,7 @@ class EnforcementService(
                     if (remaining <= 0) break
                     val stack = top.getItem(slot) ?: continue
                     if (stack.type.isAir) continue
-                    val n = ownershipManager.takeOwnedNested(stack, player.uniqueId, material, remaining)
+                    val n = ownershipManager.takeOwnedNested(stack, player.uniqueId, material, remaining, taken)
                     if (n <= 0) continue
                     remaining -= n
                     top.setItem(slot, stack)

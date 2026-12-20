@@ -241,6 +241,7 @@ commands:
     skip-cooldown: "Cooldown active"
     skip-moving-items: "Player is still moving items"
     skip-creative: "Player is in creative mode"
+    skip-failed: "The check failed, see the console"
     dupe-detected: "&c&lDUPE DETECTED!"
     discrepancy: "  &c{material}: has {actual}, should have {expected} (excess: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} in {window}min"
@@ -256,6 +257,7 @@ commands:
     confirm-hover: "Counts again and removes only what is extra right now"
     removed: "  &aRemoved {removed}x {material}"
     unreachable: "  &e{amount}x {material} could not be reached and was left alone (no longer carried, or packed away with take_from_boxes off)"
+    busy: "&e{player}'s extra items are already being removed. Wait a moment and try again."
 
   reload:
     done: "&aReloaded messages, alerts and removal settings."

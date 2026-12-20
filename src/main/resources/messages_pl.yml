@@ -212,6 +212,7 @@ commands:
     skip-cooldown: "Aktywny czas oczekiwania"
     skip-moving-items: "Gracz wciąż przenosi przedmioty"
     skip-creative: "Gracz jest w trybie kreatywnym"
+    skip-failed: "Sprawdzenie nie powiodło się, zajrzyj do konsoli"
     dupe-detected: "&c&lWYKRYTO DUPE!"
     discrepancy: "  &c{material}: posiada {actual}, powinien mieć {expected} (nadwyżka: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} w {window} min"
@@ -227,6 +228,7 @@ commands:
     confirm-hover: "Liczy ponownie i usuwa tylko aktualny nadmiar"
     removed: "  &aOdebrano {removed}x {material}"
     unreachable: "  &e{amount}x {material} nie było w zasięgu i zostało zostawione (brak w ekwipunku lub schowane przy wyłączonym take_from_boxes)"
+    busy: "&eNadmiar przedmiotów gracza {player} jest już odbierany. Poczekaj chwilę i spróbuj ponownie."
 
   reload:
     done: "&aPrzeładowano wiadomości, alerty i ustawienia odbierania."

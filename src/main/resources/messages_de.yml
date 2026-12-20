@@ -212,6 +212,7 @@ commands:
     skip-cooldown: "Abklingzeit aktiv"
     skip-moving-items: "Spieler bewegt noch Items"
     skip-creative: "Spieler ist im Kreativmodus"
+    skip-failed: "Die Prüfung ist fehlgeschlagen, siehe Konsole"
     dupe-detected: "&c&lDUPE ERKANNT!"
     discrepancy: "  &c{material}: hat {actual}, sollte {expected} haben (Überschuss: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} in {window} Min."
@@ -227,6 +228,7 @@ commands:
     confirm-hover: "Zählt neu und entfernt nur das, was jetzt überzählig ist"
     removed: "  &aEntfernt: {removed}x {material}"
     unreachable: "  &e{amount}x {material} konnte nicht erreicht werden und blieb unangetastet (nicht mehr getragen oder in Behältern mit take_from_boxes aus)"
+    busy: "&eDie überzähligen Items von {player} werden gerade schon entfernt. Warte kurz und versuche es erneut."
 
   reload:
     done: "&aNachrichten, Warnungen und Entfernungsoptionen neu geladen."

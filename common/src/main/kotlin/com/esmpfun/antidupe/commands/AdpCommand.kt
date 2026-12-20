@@ -489,7 +489,7 @@ class AdpCommand(
     }
 
     private fun ledgerReconcile(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
-        val target = Bukkit.getPlayer(playerName) ?: run {
+        val target = Bukkit.getPlayerExact(playerName) ?: run {
             sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.must-be-online")); return
         }
         sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.running", "player" to target.name))
@@ -537,18 +537,35 @@ class AdpCommand(
      * Without `confirm` this only lists the surplus, with a click to confirm. The confirmed run
      * counts again, so it removes what is extra at that moment, not what the preview showed.
      */
+    /** Players whose confirmed removal is still running, so a second click cannot remove twice. */
+    private val removing: MutableSet<UUID> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     private fun ledgerRemove(sender: CommandSender, coc: ChainOfCustody, playerName: String, confirmed: Boolean) {
         val service = enforcement ?: run {
             sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized")); return
         }
-        val target = Bukkit.getPlayer(playerName) ?: run {
+        val target = Bukkit.getPlayerExact(playerName) ?: run {
             sender.sendMessage(Messages.msgFor(sender, "commands.remove.must-be-online")); return
         }
+        val targetId = target.uniqueId
+        if (confirmed && !removing.add(targetId)) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.remove.busy", "player" to target.name)); return
+        }
+        fun done() { if (confirmed) removing.remove(targetId) }
         // Only counts: a preview must not alert, and with automatic removal on, a confirmed run
         // would otherwise remove the surplus twice.
         coc.reconcileAsync(target, ignoreCooldown = true, quiet = true) { result ->
+            if (result.skipped) {
+                done()
+                scheduler.runMain(Runnable {
+                    val reason = result.reasonKey?.let { Messages.msgFor(sender, it) } ?: result.reason ?: ""
+                    sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.skipped", "reason" to reason))
+                })
+                return@reconcileAsync
+            }
             val surplus = result.discrepancies.filter { it.excess > 0 }
             if (surplus.isEmpty()) {
+                done()
                 scheduler.runMain(Runnable {
                     sender.sendMessage(Messages.msgFor(sender, "commands.remove.nothing", "player" to target.name))
                 })
@@ -572,14 +589,24 @@ class AdpCommand(
                 return@reconcileAsync
             }
             scheduler.runForEntity(target, Runnable {
-                val outcome = surplus.map { d ->
-                    val removed = try {
-                        service.removeSurplusNow(target, d.material, d.excess, sender.name)
-                    } catch (e: Exception) {
-                        plugin.logger.warning("[Enforce] Manual removal failed for ${target.name}: ${e.message}")
-                        0
+                val outcome = try {
+                    if (!target.isOnline) emptyList() else surplus.map { d ->
+                        val removed = try {
+                            service.removeSurplusNow(target, d.material, d.excess, sender.name)
+                        } catch (e: Exception) {
+                            plugin.logger.warning("[Enforce] Manual removal failed for ${target.name}: ${e.message}")
+                            0
+                        }
+                        d to removed
                     }
-                    d to removed
+                } finally {
+                    done()
+                }
+                if (outcome.isEmpty()) {
+                    scheduler.runMain(Runnable {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.remove.must-be-online"))
+                    })
+                    return@Runnable
                 }
                 scheduler.runMain(Runnable {
                     for ((d, removed) in outcome) {
@@ -588,6 +615,11 @@ class AdpCommand(
                         if (removed < d.excess) sender.sendMessage(Messages.msgFor(sender, "commands.remove.unreachable",
                             "amount" to (d.excess - removed), "material" to d.material.name))
                     }
+                })
+            }, Runnable {
+                done()
+                scheduler.runMain(Runnable {
+                    sender.sendMessage(Messages.msgFor(sender, "commands.remove.must-be-online"))
                 })
             })
         }

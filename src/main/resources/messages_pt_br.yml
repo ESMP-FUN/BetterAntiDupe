@@ -212,6 +212,7 @@ commands:
     skip-cooldown: "Em tempo de espera"
     skip-moving-items: "O jogador ainda está movendo itens"
     skip-creative: "O jogador está no modo criativo"
+    skip-failed: "A verificação falhou, veja o console"
     dupe-detected: "&c&lDUPE DETECTADO!"
     discrepancy: "  &c{material}: tem {actual}, deveria ter {expected} (excesso: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} em {window} min"
@@ -227,6 +228,7 @@ commands:
     confirm-hover: "Conta novamente e remove só o que estiver sobrando agora"
     removed: "  &aRemovido: {removed}x {material}"
     unreachable: "  &e{amount}x {material} não pôde ser alcançado e ficou intacto (não está mais no inventário ou está guardado com take_from_boxes desligado)"
+    busy: "&eOs itens extras de {player} já estão sendo removidos. Espere um momento e tente de novo."
 
   reload:
     done: "&aMensagens, alertas e opções de remoção recarregados."

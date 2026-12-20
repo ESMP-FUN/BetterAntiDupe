@@ -82,7 +82,7 @@ class ChainOfCustody private constructor(
                     else "Marks without a signature are not trusted.")
             }
             val witnessManager = WitnessManager(plugin, witnessRadius, verifiedThreshold, suspiciousSoloRatio)
-            val suspicionManager = SuspicionManager(sensitivity)
+            val suspicionManager = SuspicionManager(sensitivity, java.io.File(plugin.dataFolder, "confirmed-dupers.txt"))
             val settleTracker = SettleTracker()
 
             val reconciliationEngine = ReconciliationEngine(

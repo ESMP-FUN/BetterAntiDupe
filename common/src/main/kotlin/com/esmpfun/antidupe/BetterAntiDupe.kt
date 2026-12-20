@@ -74,6 +74,9 @@ class BetterAntiDupe : JavaPlugin() {
     lateinit var pluginScope: CoroutineScope
         private set
 
+    /** Waits that write nothing, kept apart so shutdown does not wait for them. */
+    private val timerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
     lateinit var materialsConfig: FileConfiguration
         private set
 
@@ -205,6 +208,7 @@ class BetterAntiDupe : JavaPlugin() {
             // first loses every in-flight append, in the exact window the shutdown-duper
             // protection exists to cover.
             chainOfCustody?.stopBackgroundJobs()
+            timerScope.cancel()
             drainPendingWork()
             chainOfCustody?.shutdown()
             chainOfCustody = null
@@ -405,7 +409,8 @@ class BetterAntiDupe : JavaPlugin() {
                 ownershipManager = coc.ownershipManager,
                 scheduler = scheduler,
                 scope = pluginScope,
-                logger = logger
+                logger = logger,
+                backupDir = java.io.File(dataFolder, "removed-items")
             )
             enforcement.setChainOfCustody(coc)
             this.enforcement = enforcement
@@ -777,8 +782,10 @@ class BetterAntiDupe : JavaPlugin() {
                         return@launch
                     }
                     if (baselined || !checkOnJoin) return@launch
-                    kotlinx.coroutines.delay(JOIN_CHECK_DELAY_MS)
-                    if (player.isOnline) coc.reconcileAsync(player)
+                    timerScope.launch {
+                        kotlinx.coroutines.delay(JOIN_CHECK_DELAY_MS)
+                        if (player.isOnline) coc.reconcileAsync(player)
+                    }
                 }
             }
 
@@ -786,7 +793,7 @@ class BetterAntiDupe : JavaPlugin() {
             fun onQuit(event: org.bukkit.event.player.PlayerQuitEvent) {
                 val coc = chainOfCustody ?: return
                 val id = event.player.uniqueId
-                pluginScope.launch {
+                timerScope.launch {
                     kotlinx.coroutines.delay(FORGET_AFTER_QUIT_MS)
                     if (Bukkit.getPlayer(id) == null) coc.forgetCachedBalances(id)
                 }

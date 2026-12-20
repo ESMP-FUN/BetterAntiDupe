@@ -45,4 +45,19 @@ class SuspicionManagerTest {
         repeat(12) { s.decay(now = (it + 1) * day) }
         assertEquals(5.0, s.effectiveThreshold(player, 5))
     }
+
+    @Test
+    fun `a confirm survives a restart until it is cleared`() {
+        val file = java.io.File.createTempFile("confirmed", ".txt").also { it.delete() }
+        try {
+            val p = java.util.UUID.fromString("00000000-0000-0000-0000-0000000000c1")
+            SuspicionManager(confirmedFile = file).confirm(p)
+            val restarted = SuspicionManager(confirmedFile = file)
+            kotlin.test.assertTrue(restarted.suspicion(p) >= SuspicionManager.CONFIRM_FLOOR)
+            restarted.clear(p)
+            kotlin.test.assertEquals(0.0, SuspicionManager(confirmedFile = file).suspicion(p))
+        } finally {
+            file.delete()
+        }
+    }
 }

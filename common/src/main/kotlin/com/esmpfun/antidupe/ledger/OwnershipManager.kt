@@ -644,9 +644,13 @@ class OwnershipManager(
 
     /**
      * Takes up to [wanted] of [owner]'s [material] out of a shulker box or bundle held as
-     * [holder], at any depth, writing the contents back. Returns how many were taken.
+     * [holder], at any depth, writing the contents back. Copies of what was taken go into
+     * [takenItems]. Returns how many were taken.
      */
-    fun takeOwnedNested(holder: ItemStack, owner: UUID, material: Material, wanted: Int, depth: Int = 0): Int {
+    fun takeOwnedNested(
+        holder: ItemStack, owner: UUID, material: Material, wanted: Int,
+        takenItems: MutableList<ItemStack>? = null, depth: Int = 0
+    ): Int {
         if (wanted <= 0 || depth >= MAX_RECURSION_DEPTH) return 0
         val meta = holder.itemMeta ?: return 0
         var taken = 0
@@ -654,9 +658,10 @@ class OwnershipManager(
             var n = 0
             if (inner.type == material && getOwner(inner) == owner) {
                 n = minOf(inner.amount, wanted - taken)
+                if (n > 0) takenItems?.add(inner.clone().also { it.amount = n })
                 inner.amount -= n
             }
-            if (inner.amount > 0) n += takeOwnedNested(inner, owner, material, wanted - taken - n, depth + 1)
+            if (inner.amount > 0) n += takeOwnedNested(inner, owner, material, wanted - taken - n, takenItems, depth + 1)
             return n
         }
         if (meta is BlockStateMeta && meta.hasBlockState()) {
@@ -693,9 +698,12 @@ class OwnershipManager(
                 if (inner.type == material && getOwner(inner) == owner) {
                     val n = minOf(inner.amount, wanted - taken)
                     val left = if (n < inner.amount) inner.clone().apply { amount -= n } else ItemStack(Material.AIR)
-                    if (SulfurCubeAccess.setAbsorbedItem(holder, left)) taken += n
+                    if (SulfurCubeAccess.setAbsorbedItem(holder, left)) {
+                        taken += n
+                        takenItems?.add(inner.clone().also { it.amount = n })
+                    }
                 } else {
-                    val nestedTaken = takeOwnedNested(inner, owner, material, wanted - taken, depth + 1)
+                    val nestedTaken = takeOwnedNested(inner, owner, material, wanted - taken, takenItems, depth + 1)
                     if (nestedTaken > 0 && SulfurCubeAccess.setAbsorbedItem(holder, inner)) {
                         taken += nestedTaken
                     }

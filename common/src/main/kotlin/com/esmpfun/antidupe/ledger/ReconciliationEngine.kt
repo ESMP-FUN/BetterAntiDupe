@@ -372,7 +372,21 @@ class ReconciliationEngine(
         callback: ((ReconciliationResult) -> Unit)? = null
     ) {
         scope.launch {
-            val result = reconcile(player, ignoreCooldown, quiet)
+            val result = try {
+                reconcile(player, ignoreCooldown, quiet)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warning("[CoC] Check of ${player.name} failed: ${e.message}")
+                com.esmpfun.antidupe.util.ErrorReporter.report("reconcile", e)
+                ReconciliationResult(
+                    player = player.uniqueId,
+                    timestamp = System.currentTimeMillis(),
+                    skipped = true,
+                    reason = "The check failed",
+                    reasonKey = "commands.reconcile.skip-failed"
+                )
+            }
             callback?.invoke(result)
         }
     }
