@@ -2,6 +2,39 @@
 
 All notable changes to BetterAntiDupe will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **`language: auto` shows every player messages in their own Minecraft language.** Other new things in the message files: `&#RRGGBB` hex colours, and regional language codes such as `de_AT` that fall back to the main language.
+- **Removed-item notices name the item the way the game does,** in each player's own language.
+
+### Changed
+- **Switching language works straight away on a fresh install.** `messages.yml` now starts with every line commented out, so it no longer overrides the language set in `config.yml`. On existing servers, an untouched copy of the old English file is ignored in favour of the chosen language, and lines you edited are kept.
+- **All five bundled translations are complete again.** Every message, help line and setup tour text is translated, and the last English labels in commands, check results, witness stats and ledger checks moved into the message files. Discord, Telegram and Slack alerts use the same wording as in-game alerts.
+- **Owner marks are now tied to the kind of item,** so a mark copied from one item cannot be passed off on another. Older marks keep working and are updated as players carry them. On servers that share a Redis database, update every server at the same time: a server still on 4.10.0 sees the new marks as faked.
+- **A piston can no longer push a rail** while rail dupers are blocked. A rail pushed off its support is one of the ways a rail gets copied. A carpet a piston breaks is left alone, since it only drops once.
+- **The hidden menu guard closes the menu** when a command, a drop, a hand swap or a book or sign edit arrives just after a menu opened, so a cheat client cannot act in the world and in a hidden menu at the same time. It now also notices sneaking, sprinting and book or sign edits while a menu is hidden.
+
+### Fixed
+- **Crafting, stations and villager trades count what really changed.** Several clicks in the same moment are counted together, items waiting in a crafting grid or station count as still held, and items left in a grid when its menu closes are counted when they fall on the ground. Villager trades are counted the same way on Spigot as on Paper.
+- **Placing blocks, pots, lecterns, item frames and sulfur cube buckets** now check everything the player holds, not just the hand, before taking an item off the record.
+- **Picking up part of a stack** credited the wrong amount, and could miss a stack that had already been picked up somewhere else.
+- **Items from other plugins** are only marked when more of them arrive than the player already had, so renaming or moving an item no longer counts as a delivery, and nothing is marked while the player is moving items or has a chest open.
+- **Items put away without explanation** now raise the "stored away and written off" alert even when the surplus was not seen first, and that alert is held back after a crash like the others.
+- **Items on the cursor, in a crafting grid or inside a sulfur cube bucket** were missed by the faked-mark check, the check for other players' items, and automatic removal.
+- **Breaking or blowing up a chest, or breaking a minecart or boat with a chest,** could make picking up its contents look like a dupe.
+- **Items that despawn, and shulker boxes a dispenser places,** were left in the count of items stored in the world.
+- **Item frames broken by arrows** or other projectiles were missed. A death with `keepInventory` on, or a cancelled death, no longer counts as dropping everything.
+- **Hoppers picking up items from the ground** are now blocked or logged like other hopper moves.
+- **Washing a dyed shulker box, dyeing a bundle and upgrading gear to netherite** no longer raise a faked-mark alert. A dyed shulker box keeps its owner.
+- **Owner marks could still show inside blocks sent with the world** on some versions.
+- **Players who were already gone** could still place or break blocks, use buckets, armor stands and lecterns, or edit books.
+- **Menus stayed open** when a chest was pushed by a piston, changed by a mob, unloaded with its chunk, or a donkey, minecart or boat holding items died, broke or went through a portal, or the player was teleported away.
+- **Reverted portal placements** could take items that were only nearby, missed the ender dragon respawn case, and left a spare chest item behind. Hoppers can no longer grab the copies before they are removed.
+- **Servers sharing a Redis database** could fork a player's ledger when two servers wrote for the same player at once, which made `/adp ledger verify` fail. Reading long ledgers from Redis is faster.
+- **Shutting down a Folia server** could fail to close open menus.
+- **Unexplained-activity hints** now look at players nearby on Paper and Folia without scanning the whole world.
+
 ## [4.10.0] - 2026-12-13
 
 ### Added
