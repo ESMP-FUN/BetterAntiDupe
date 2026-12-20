@@ -26,16 +26,21 @@ class WitnessManager(
         runCatching { Location::class.java.getMethod("getNearbyPlayers", Double::class.javaPrimitiveType) }.getOrNull()
     }
 
+    internal fun withinRadius(origin: Location, candidate: Location): Boolean =
+        origin.world == candidate.world && origin.toVector().distanceSquared(candidate.toVector()) <= radiusSquared
+
     @Suppress("UNCHECKED_CAST")
     private fun playersNear(location: Location): Collection<Player> {
         nearbyPlayersMethod?.let { method ->
             try {
-                return method.invoke(location, witnessRadius) as Collection<Player>
+                // Paper supplies a bounding box. Keep the same spherical radius as Spigot.
+                val candidates = method.invoke(location, witnessRadius) as Collection<Player>
+                return candidates.filter { withinRadius(location, it.location) }
             } catch (_: Throwable) {
                 // Fall back to world scan on Spigot or unexpected signature mismatch.
             }
         }
-        return location.world?.players?.filter { it.location.distanceSquared(location) <= radiusSquared } ?: emptyList()
+        return location.world?.players?.filter { withinRadius(location, it.location) } ?: emptyList()
     }
 
     private val trustScores = ConcurrentHashMap<UUID, TrustScore>()

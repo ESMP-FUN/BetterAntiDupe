@@ -149,6 +149,7 @@ class BetterAntiDupe : JavaPlugin() {
             registerJoinBaseline()
             initializeTagStripper()
             registerDuperPrevention()
+            if (scheduler.isFolia) server.pluginManager.registerEvents(ShutdownInventories(this), this)
 
             // Update checking. Its own settings live in pluginpulse.yml; an `update:` block in
             // config.yml overrides the mode and interval.
@@ -184,7 +185,14 @@ class BetterAntiDupe : JavaPlugin() {
         logger.info("=== BetterAntiDupe shutting down ===")
         try {
             chainOfCustody?.beginShutdown()
-            closeOpenInventories()
+            // A failed menu read must never prevent the ledger drain and storage shutdown.
+            if (::scheduler.isInitialized && !scheduler.isFolia) {
+                try {
+                    ShutdownInventories(this).close(server.onlinePlayers.toList())
+                } catch (e: Exception) {
+                    logger.warning("Could not close all inventories for shutdown: ${e.message}")
+                }
+            }
             server.servicesManager.unregisterAll(this)
             api = null
             metrics?.shutdown()
@@ -226,40 +234,6 @@ class BetterAntiDupe : JavaPlugin() {
                     " write(s); some very recent item movement may not have been recorded"
             )
         }
-    }
-
-    /**
-     * Restart duper: the shutdown sequence writes player data and world data as separate steps,
-     * so a stack moved between an inventory and a container in the window between them is saved
-     * on one side and not the other, and exists twice on the next boot. Closing every view
-     * leaves no in-flight transfer to race.
-     *
-     * MinecraftServer.stopServer() runs disablePlugins() ahead of both writes and while players
-     * are still connected; confirmed on Paper 1.21.1, 1.21.7, 1.21.11, 26.1.2 and 26.2. Only a
-     * clean stop is covered: a crash runs no plugin code, and reconciliation catches that case
-     * instead (a restart dupe leaves two items carrying the same ownership UUID).
-     */
-    private fun closeOpenInventories() {
-        if (!config.getBoolean("prevent-shutdown-dupers", true)) return
-        // Copy: closeInventory mutates the roster's open views while we iterate.
-        val closed = server.onlinePlayers.toList().count { player ->
-            // A player with nothing open still reports their own crafting view; don't count
-            // closing that as a duper-relevant close.
-            val wasOpen = player.openInventory.type != org.bukkit.event.inventory.InventoryType.CRAFTING
-            // One player that cannot be closed from here must not leave the rest open.
-            try {
-                if (scheduler.isFolia) {
-                    scheduler.runForEntity(player, Runnable { player.closeInventory() })
-                } else {
-                    player.closeInventory()
-                }
-                wasOpen
-            } catch (e: Exception) {
-                logger.warning("[DuperPrevention] Could not close ${player.name}'s open menu for shutdown: ${e.message}")
-                false
-            }
-        }
-        if (closed > 0) logger.info("[DuperPrevention] Closed $closed open inventory view(s) for shutdown")
     }
 
     private fun loadMaterialsConfig(): FileConfiguration {

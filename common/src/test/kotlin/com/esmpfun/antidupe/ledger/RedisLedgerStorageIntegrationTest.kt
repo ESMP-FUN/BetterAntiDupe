@@ -153,4 +153,29 @@ class RedisLedgerStorageIntegrationTest {
         assertEquals(perServer * 2, result.entriesVerified)
         assertEquals(perServer * 2, serverB.getBalance(player, Material.DIAMOND))
     }
+
+    @Test
+    fun `four writers persist every movement even under sustained contention`() = runBlocking {
+        val clients = List(4) { newStore() }
+        val player = UUID.randomUUID()
+        val attempts = 100
+        kotlinx.coroutines.withTimeout(60_000) {
+            coroutineScope {
+                clients.forEach { client ->
+                    launch(Dispatchers.IO) {
+                        repeat(attempts) {
+                            client.appendBuilt(player, LedgerAction.PICKUP, Material.DIAMOND, 1, LedgerMetadata())
+                        }
+                    }
+                }
+            }
+        }
+        val expected = attempts * clients.size
+        val reader = clients.first()
+        val result = reader.verifyChainIntegrity(player)
+        assertTrue(result.valid, result.error)
+        assertEquals(expected, result.entriesVerified)
+        assertEquals(expected, reader.getPlayerEntries(player, expected.toLong(), 0).distinctBy { it.id }.size)
+        assertEquals(expected, reader.getBalance(player, Material.DIAMOND))
+    }
 }

@@ -10,6 +10,8 @@ import io.lettuce.core.api.StatefulRedisConnection
 import io.lettuce.core.api.coroutines
 import io.lettuce.core.api.coroutines.RedisCoroutinesCommands
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlin.random.Random
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.future.await
 import kotlinx.coroutines.sync.Mutex
@@ -48,7 +50,6 @@ class RedisLedgerStorage internal constructor(
         private const val MGET_BATCH = 500
         private const val RECENT_WINDOW_MS = 5 * 60 * 1000L
         private const val RECENT_TTL_SECONDS = 360L
-        private const val MAX_CAS_RETRIES = 16
 
         suspend fun create(
             host: String, port: Int, password: String?, database: Int,
@@ -107,30 +108,37 @@ class RedisLedgerStorage internal constructor(
     override suspend fun appendLocked(
         player: UUID,
         build: (prevHash: String?) -> LedgerEntry
-    ): LedgerEntry = txMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val tipKey = "$KEY_PLAYER_TIP$player"
-            val sync = txConnection.sync()
-            repeat(MAX_CAS_RETRIES) {
-                var inMulti = false
-                try {
-                    sync.watch(tipKey)
-                    val tipJson = sync.get(tipKey)
-                    val prevHash = tipJson?.let { JSONObject(it).getString("lastHash") }
-                    val entry = build(prevHash)
-                    sync.multi()
-                    inMulti = true
-                    queueEntry(sync, entry)
-                    val result = sync.exec()
-                    inMulti = false
-                    if (!result.wasDiscarded()) return@withContext entry
-                } catch (e: Exception) {
-                    if (inMulti) try { sync.discard() } catch (_: Exception) {}
-                    try { sync.unwatch() } catch (_: Exception) {}
-                    throw e
+    ): LedgerEntry {
+        val tipKey = "$KEY_PLAYER_TIP$player"
+        var backoff = 2L
+        while (true) {
+            val committed = txMutex.withLock {
+                withContext(Dispatchers.IO) {
+                    val sync = txConnection.sync()
+                    var inMulti = false
+                    try {
+                        sync.watch(tipKey)
+                        val prevHash = sync.get(tipKey)?.let { JSONObject(it).getString("lastHash") }
+                        val entry = build(prevHash)
+                        sync.multi()
+                        inMulti = true
+                        queueEntry(sync, entry)
+                        val result = sync.exec()
+                        inMulti = false
+                        if (result.wasDiscarded()) null else entry
+                    } catch (e: Exception) {
+                        // A lost EXEC reply might mean the write committed. Never replay it blindly.
+                        if (inMulti) try { sync.discard() } catch (_: Exception) {}
+                        try { sync.unwatch() } catch (_: Exception) {}
+                        throw e
+                    }
                 }
             }
-            throw IllegalStateException("Concurrent ledger writes for $player exceeded $MAX_CAS_RETRIES retries")
+            if (committed != null) return committed
+            // Only an explicit WATCH conflict is safe to retry. Keep the caller pending until
+            // success or cancellation, releasing the connection for other players between tries.
+            delay(Random.nextLong(1L, backoff + 1))
+            backoff = minOf(100L, backoff * 2)
         }
     }
 
