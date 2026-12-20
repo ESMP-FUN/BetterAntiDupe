@@ -164,16 +164,17 @@ redis:
 # is nothing to record and nothing to compare. Instead the trick each one
 # depends on is simply not allowed to work. All on by default.
 
-# Rails and carpets: a piston is not allowed to move a block with a rail or
-# carpet sitting on it, which is the detach-mid-move trick every rail and
-# carpet duper is built around. Also covers the version where a moving slime
-# or honey block drags the rail or carpet off its side or underside.
+# Rails and carpets: a piston is not allowed to push a rail, or to move a
+# block with a rail or carpet sitting on it, which is the detach-mid-move
+# trick every rail and carpet duper is built around. Also covers the version
+# where a moving slime or honey block drags the rail or carpet off its side or
+# underside.
 # Worth knowing: while TNT dupers are also blocked below, contraptions that
-# pop carpets or rails off with pistons stop working, and a slime flying
-# machine will not move while pressed against a rail or carpet. Both are legal
-# in vanilla but rare outside dupers. Allowing TNT dupers below switches these
-# two settings to the gentler method described there, and those contraptions
-# keep working again.
+# push rails, or pop carpets or rails off with pistons, stop working, and a
+# slime flying machine will not move while pressed against a rail or carpet.
+# Both are legal in vanilla but rare outside dupers. Allowing TNT dupers below
+# switches these two settings to the gentler method described there, and
+# those contraptions keep working again.
 prevent-rail-dupers: true
 prevent-carpet-dupers: true
 

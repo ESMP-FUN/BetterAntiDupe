@@ -68,7 +68,7 @@ class RevertedPlacementGuard(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onSpawn(event: ItemSpawnEvent) {
         val item = event.entity
-        if (item.thrower != null) return
+        if (item.thrower != null || !maySpill(item)) return
         val source = dropSource() ?: return
         val roots = source == Source.HOE
         if (roots && item.itemStack.type != Material.HANGING_ROOTS) return
@@ -81,6 +81,28 @@ class RevertedPlacementGuard(
             drops.remove(id, spawn)
             guarded.remove(id)
         })
+    }
+
+    // Reading the call stack costs too much to do for every item in a busy world, so only
+    // spawns that one of the three known spills could produce are looked at.
+    private val eyeUsedAt = ConcurrentHashMap<UUID, Long>()
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    fun onEyeUse(event: org.bukkit.event.player.PlayerInteractEvent) {
+        if (event.action != org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK) return
+        if (event.item?.type != Material.ENDER_EYE) return
+        val block = event.clickedBlock ?: return
+        if (block.type == Material.END_PORTAL_FRAME) eyeUsedAt[block.world.uid] = block.world.gameTime
+    }
+
+    private fun maySpill(item: Item): Boolean {
+        if (item.itemStack.type == Material.HANGING_ROOTS) return true
+        val world = item.world
+        if (eyeUsedAt[world.uid] == world.gameTime) return true
+        // The dragon respawn rebuilds the exit portal and the obsidian pillars around it.
+        if (world.environment != org.bukkit.World.Environment.THE_END) return false
+        val loc = item.location
+        return kotlin.math.abs(loc.blockX) <= END_REBUILD_RADIUS && kotlin.math.abs(loc.blockZ) <= END_REBUILD_RADIUS
     }
 
     private fun scheduleRestore(player: Player?, spot: Location, expected: Material) {
@@ -178,7 +200,9 @@ class RevertedPlacementGuard(
         fresh.removeAll { it.uniqueId in blocks }
         boxes.singleOrNull()?.let { copy ->
             val stack = copy.itemStack
-            val inner = ((stack.itemMeta as? BlockStateMeta)?.blockState as? Container)?.inventory?.contents
+            // A chest or barrel item carries no contents unless it was saved with some.
+            val inner = (stack.itemMeta as? BlockStateMeta)?.takeIf { it.hasBlockState() }
+                ?.let { (it.blockState as? Container)?.inventory?.contents }
             if (inner != null && !compatibleContents(inventory.contents.toList(), inner.toList())) {
                 return@let
             }
@@ -257,6 +281,8 @@ class RevertedPlacementGuard(
     }
 
     companion object {
+        private const val END_REBUILD_RADIUS = 64
+
         // A nonempty restored box must still contain exactly the dropped contents.
         // On Spigot the empty restored box can instead accept the original payload.
         internal fun <T> compatibleContents(restored: List<T?>, dropped: List<T?>): Boolean =

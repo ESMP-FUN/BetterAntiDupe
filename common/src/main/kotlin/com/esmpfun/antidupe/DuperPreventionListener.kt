@@ -46,8 +46,8 @@ import com.esmpfun.antidupe.platform.PlatformScheduler
  * there to deliver a block update, and duped TNT arrives as an entity rather than a dropped
  * item, so the TNT duper is unaffected while no rail of any kind can be duplicated.
  *
- * The cost, documented in config.yml: a piston can no longer move a block with a rail or carpet
- * on top (vanilla pops it off, which is the interaction being abused) or a TNT block while that
+ * The cost, documented in config.yml: a piston can no longer move a rail, or a block with a
+ * rail or carpet on top (vanilla pops it off, which is the interaction being abused) or a TNT block while that
  * toggle is on, and falling blocks can no longer travel through portals.
  */
 class DuperPreventionListener(
@@ -90,6 +90,11 @@ class DuperPreventionListener(
 
     private fun isSlimeLike(m: Material) = m == Material.SLIME_BLOCK || m == Material.HONEY_BLOCK
 
+    // A piston breaks a carpet it pushes and drops it once, which is vanilla. A rail it pushes
+    // moves along and can be the block that fails to survive the trip.
+    private fun pushedRailVector(type: Material): String? =
+        if (preventRail && Tag.RAILS.isTagged(type)) "rail duper" else null
+
     private fun railCarpetVector(type: Material): String? = when {
         preventRail && Tag.RAILS.isTagged(type) -> "rail duper"
         preventCarpet && isCarpet(type) -> "carpet duper"
@@ -112,7 +117,7 @@ class DuperPreventionListener(
     private inline fun forEachRailCarpet(moved: List<Block>, action: (Block) -> Unit) {
         if (!preventRail && !preventCarpet) return
         for (block in moved) {
-            if (railCarpetVector(block.type) != null) action(block)
+            if (pushedRailVector(block.type) != null) action(block)
             val above = block.getRelative(BlockFace.UP)
             if (railCarpetVector(above.type) != null) action(above)
             if (isSlimeLike(block.type)) {
@@ -139,7 +144,7 @@ class DuperPreventionListener(
         for (block in moved) {
             val type = block.type
             if (preventTnt && type == Material.TNT) return "TNT duper" to block
-            railCarpetVector(type)?.let { return it to block }
+            pushedRailVector(type)?.let { return it to block }
             val above = block.getRelative(BlockFace.UP)
             railCarpetVector(above.type)?.let { return it to above }
             if ((preventRail || preventCarpet) && isSlimeLike(type)) {
@@ -308,6 +313,23 @@ class DuperPreventionListener(
             "${block.world.name},${block.x},${block.y},${block.z}")
     }
 
+    private val liveTileEntitiesMethod: java.lang.reflect.Method? by lazy {
+        runCatching { org.bukkit.Chunk::class.java.getMethod("getTileEntities", Boolean::class.javaPrimitiveType) }.getOrNull()
+    }
+
+    // Paper can hand out the live block states; Spigot only has copies, which cost a full save
+    // of every container in the chunk.
+    private fun liveTileEntities(chunk: org.bukkit.Chunk): Array<org.bukkit.block.BlockState> {
+        liveTileEntitiesMethod?.let { method ->
+            try {
+                @Suppress("UNCHECKED_CAST")
+                return method.invoke(chunk, false) as Array<org.bukkit.block.BlockState>
+            } catch (_: Exception) {
+            }
+        }
+        return chunk.tileEntities
+    }
+
     private fun closeEntityViewers(entity: Entity, holder: InventoryHolder, reason: String) {
         val viewers = holder.inventory.viewers.toList()
             .filterNot { ApiEvents.stepAside(Protection.CONTAINER_DESYNC, it as? Player, entity.location) }
@@ -328,8 +350,8 @@ class DuperPreventionListener(
             val holder = entity as? InventoryHolder ?: continue
             closeEntityViewers(entity, holder, "chunk unload")
         }
-        for (state in event.chunk.tileEntities) {
-            if (state !is Container) continue
+        for (state in liveTileEntities(event.chunk)) {
+            if ((state as? Container)?.inventory?.viewers?.isEmpty() != false) continue
             closeViewersOf(state.block, "chunk unload")
         }
     }

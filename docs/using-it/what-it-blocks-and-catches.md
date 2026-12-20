@@ -17,9 +17,9 @@ When the server starts, the console lists every duping setting you have switched
 
 <summary><strong>Rail and carpet dupers</strong> (<code>prevent-rail-dupers</code>, <code>prevent-carpet-dupers</code>)</summary>
 
-A piston cannot move a block that has a rail or carpet on it, and a moving slime or honey block cannot drag one off its side.
+A piston cannot push a rail or move a block that has a rail or carpet on it, and a moving slime or honey block cannot drag one off its side.
 
-**You might notice:** contraptions that pop carpets or rails off with pistons stop working, and a slime flying machine will not move while touching a rail or carpet. Both are rare outside dupers.
+**You might notice:** contraptions that push rails, or pop carpets or rails off with pistons, stop working, and a slime flying machine will not move while touching a rail or carpet. Both are rare outside dupers.
 
 </details>
 
