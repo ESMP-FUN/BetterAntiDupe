@@ -759,7 +759,11 @@ class LedgerEventHandler(
         val playerId = player.uniqueId
         val counts = markCountsOf(item, playerId)
         for (window in windowsOf(playerId)) {
-            for ((m, c) in counts) window.adjust.merge(m, MarkCounts.ZERO - c, MarkCounts::plus)
+            for ((m, c) in counts) {
+                val adjustment = if (window is PendingStationDiff) StationAccounting.dropAdjustment(c)
+                    else MarkCounts.ZERO - c
+                window.adjust.merge(m, adjustment, MarkCounts::plus)
+            }
             for ((k, n) in dropTally) window.ownerAdjust.merge(k, -n, Int::plus)
         }
         // Written at once: a second drop can merge into the first, or the item can burn, within
@@ -1242,7 +1246,7 @@ class LedgerEventHandler(
 
         val post = sideCounts(player, pending.pre.keys, includePersonalInputs = true)
         for ((mat, pre) in pending.pre) {
-            val move = SideAccounting.settle(pre, post[mat] ?: MarkCounts.ZERO, pending.adjust[mat] ?: MarkCounts.ZERO)
+            val move = StationAccounting.settle(pre, post[mat] ?: MarkCounts.ZERO, pending.adjust[mat] ?: MarkCounts.ZERO)
             val isOutput = mat in pending.outputs
             if (isOutput && move.retag > 0) retagTaken(player, mat, move.retag)
             if (isOutput && move.credit > 0) {

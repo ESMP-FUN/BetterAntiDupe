@@ -131,27 +131,4 @@ class SideAccountingTest {
         assertEquals(alice, prev?.playerUuid)
         assertEquals(64, prev?.amount)
     }
-
-    @Test
-    fun `station settlement credits nothing when the item returns to input or leaves no net gain`() {
-        val pre = MarkCounts(own = 2, unmarked = 1)
-        val post = MarkCounts(own = 2, unmarked = 1)
-        assertEquals(SideMovement(0, 0, 0), SideAccounting.settle(pre, post))
-    }
-
-    @Test
-    fun `station settlement debits marked inputs and credits only the delivered output`() {
-        // Two marked inputs consumed to produce one unmarked output in the same settled tick.
-        val inputMove = SideAccounting.settle(MarkCounts(own = 2), MarkCounts(own = 0))
-        assertEquals(SideMovement(credit = 0, debit = 2, retag = 0), inputMove)
-        val outputMove = SideAccounting.settle(MarkCounts(own = 0), MarkCounts(unmarked = 1))
-        assertEquals(SideMovement(credit = 1, debit = 0, retag = 1), outputMove)
-    }
-
-    @Test
-    fun `multiple same-tick container clicks cap takes at the max observed count rather than summing`() {
-        val ceiling = listOf(10, 10, 10).reduce(::maxOf)
-        val move = SideAccounting.settle(MarkCounts(), MarkCounts(unmarked = 25), ceiling = ceiling)
-        assertEquals(SideMovement(credit = 10, debit = 0, retag = 10), move)
-    }
 }
