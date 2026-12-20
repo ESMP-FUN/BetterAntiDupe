@@ -152,6 +152,16 @@ redis:
   # Leave empty if your Redis has no password.
   password: ""
 
+  # Only needed if your Redis gives each user their own login (Redis 6 and
+  # newer, or most hosted Redis services). Leave empty to log in with just the
+  # password above.
+  username: ""
+
+  # Turn on when your Redis runs on another machine and accepts encrypted
+  # connections (most hosted Redis services do). Keeps the password and the
+  # item records from crossing the network as plain text.
+  tls: false
+
   # Give up on a Redis command after this many seconds. Keeps one unreachable
   # Redis from holding everything else up.
   timeout: 10
@@ -311,8 +321,10 @@ strip_whitelist: []
 ownership:
   namespace: "antidupepro"
   key: "adp_owner"
-  # Older names to keep recognising. Filled in automatically when you rename.
-  # Only add entries by hand if you renamed more than once and skipped a version.
+  # Older names to keep recognising. You can leave this empty: every name you
+  # rename away from is remembered on its own, in the file "ownership-key" in
+  # this folder. Only add a name here if you deleted that file.
+  # Example: ["antidupepro:adp_owner"]
   legacy_keys: []
 
   # Sign every mark with a secret only this server knows. A mark made anywhere

@@ -75,8 +75,28 @@ class ReflectiveTagStripper(
 
     // A plain item (no data at all beyond its type and count) has nothing to strip, and turning it
     // into a Bukkit copy on the network thread for every slot of every packet is costly.
+    // Spigot before 26.1 scrambles both names, so there they are found by what they do.
     private val componentsPatch = runCatching { nmsItemClass.getMethod("getComponentsPatch") }.getOrNull()
-    private val patchIsEmpty = runCatching { componentsPatch?.returnType?.getMethod("isEmpty") }.getOrNull()
+        ?: nmsItemClass.methods.filter {
+            it.parameterCount == 0 && !Modifier.isStatic(it.modifiers) && it.returnType.simpleName == "DataComponentPatch"
+        }.singleOrNull()
+    private val patchIsEmpty = componentsPatch?.returnType?.let { patchClass ->
+        runCatching { patchClass.getMethod("isEmpty") }.getOrNull() ?: probePatchIsEmpty(patchClass)
+    }
+
+    /** The one no-argument boolean on the patch that is true for a plain item and false for a named one. */
+    private fun probePatchIsEmpty(patchClass: Class<*>): java.lang.reflect.Method? = try {
+        val plain = componentsPatch!!.invoke(asNMSCopy.invoke(null, org.bukkit.inventory.ItemStack(org.bukkit.Material.STONE)))
+        val named = componentsPatch.invoke(asNMSCopy.invoke(null, org.bukkit.inventory.ItemStack(org.bukkit.Material.STONE).apply {
+            itemMeta = itemMeta?.apply { setDisplayName("x") }
+        }))
+        patchClass.methods.filter {
+            it.parameterCount == 0 && !Modifier.isStatic(it.modifiers) && it.returnType == Boolean::class.javaPrimitiveType &&
+                runCatching { it.invoke(plain) == true && it.invoke(named) == false }.getOrDefault(false)
+        }.singleOrNull()
+    } catch (e: Throwable) {
+        null
+    }
 
     private fun isPlainItem(nmsItem: Any): Boolean = try {
         val patch = componentsPatch?.invoke(nmsItem)
@@ -99,8 +119,29 @@ class ReflectiveTagStripper(
     private val listEntries: Field? = listTagClass?.declaredFields
         ?.firstOrNull { !Modifier.isStatic(it.modifiers) && List::class.java.isAssignableFrom(it.type) }
         ?.apply { isAccessible = true }
-    private val compoundCopy = compoundTagClass?.methods
-        ?.firstOrNull { it.name == "copy" && it.parameterCount == 0 && it.returnType == compoundTagClass }
+    private val compoundCopy: java.lang.reflect.Method? = compoundTagClass?.let { cls ->
+        val candidates = cls.methods.filter {
+            it.parameterCount == 0 && !Modifier.isStatic(it.modifiers) && it.returnType == cls
+        }
+        candidates.firstOrNull { it.name == "copy" } ?: candidates.firstOrNull { isDeepCopy(cls, it) }
+    }
+
+    /**
+     * Spigot before 26.1 scrambles the name, and a shallow copy sits beside the deep one there.
+     * Stripping a shallow copy would change the server's own tags, so only one that copies a
+     * nested tag too will do.
+     */
+    private fun isDeepCopy(cls: Class<*>, method: java.lang.reflect.Method): Boolean = try {
+        val ctor = cls.getDeclaredConstructor().apply { isAccessible = true }
+        val parent = ctor.newInstance()
+        val child = ctor.newInstance()
+        @Suppress("UNCHECKED_CAST")
+        (compoundEntries?.get(parent) as? MutableMap<String, Any>)?.put("t", child)
+        val copied = (compoundEntries?.get(method.invoke(parent)) as? Map<*, *>)?.get("t")
+        copied != null && copied !== child && cls.isInstance(copied)
+    } catch (e: Throwable) {
+        false
+    }
     private val targetKeyNames: Set<String> = targetKeys.map { it.toString() }.toSet()
 
     // Spigot before 26.1 names some of these differently, so both names are listed.
@@ -181,7 +222,7 @@ class ReflectiveTagStripper(
             val channel = channelOf(player)
             channel.eventLoop().execute {
                 if (channel.pipeline().get(handlerName) == null) {
-                    channel.pipeline().addBefore("packet_handler", handlerName, StripHandler())
+                    channel.pipeline().addBefore("packet_handler", handlerName, StripHandler(player))
                 }
             }
         } catch (e: Exception) {
@@ -216,8 +257,16 @@ class ReflectiveTagStripper(
             ?: error("no channel on ${connection.javaClass.name}")
     }
 
-    private inner class StripHandler : ChannelDuplexHandler() {
+    /**
+     * Strict mode for the packet being written. A creative player's client sends its items back as
+     * they are, so stripping other plugins' data from them would erase it on the server for good.
+     * Our own mark is still hidden; it is put back when they leave creative.
+     */
+    private val strictNow: ThreadLocal<Boolean> = ThreadLocal.withInitial { stripAll }
+
+    private inner class StripHandler(private val player: Player) : ChannelDuplexHandler() {
         override fun write(ctx: ChannelHandlerContext, msg: Any, promise: ChannelPromise) {
+            strictNow.set(stripAll && runCatching { player.gameMode != org.bukkit.GameMode.CREATIVE }.getOrDefault(true))
             val name = msg.javaClass.simpleName
             val out = if (name == "ClientboundBundlePacket") {
                 // A bundle wraps several packets sent as one unit, commonly a spawn plus its
@@ -442,7 +491,7 @@ class ReflectiveTagStripper(
     }
 
     private fun keyMatches(key: String): Boolean =
-        if (stripAll) key.substringBefore(':') !in whitelist else key in targetKeyNames
+        if (strictNow.get()) key.substringBefore(':') !in whitelist else key in targetKeyNames
 
     private fun tagHasKeys(tag: Any?, depth: Int): Boolean {
         if (tag == null || depth > MAX_TAG_DEPTH) return false
@@ -502,7 +551,7 @@ class ReflectiveTagStripper(
 
         val pdc = meta.persistentDataContainer
         val present: List<NamespacedKey> =
-            if (stripAll) pdc.keys.filter { it.namespace !in whitelist }
+            if (strictNow.get()) pdc.keys.filter { it.namespace !in whitelist }
             else targetKeys.filter { pdc.keys.contains(it) }
         if (present.isNotEmpty()) {
             for (key in present) pdc.remove(key)
@@ -563,9 +612,14 @@ class ReflectiveTagStripper(
         msg: Any, cls: Class<*>, fields: List<Field>, replacements: Map<String, Any?>,
     ): Any {
         val values = fields.map { if (replacements.containsKey(it.name)) replacements[it.name] else it.get(msg) }
+        // A field can be declared wider than the constructor takes (List against NonNullList on
+        // 1.21.0 and 1.21.1), so the value itself is checked too.
         val ctor = cls.declaredConstructors.firstOrNull { c ->
             c.parameterCount == fields.size &&
-                c.parameterTypes.zip(fields).all { (p, f) -> p.isAssignableFrom(f.type) }
+                c.parameterTypes.zip(fields).withIndex().all { (i, pf) ->
+                    val (p, f) = pf
+                    p.isAssignableFrom(f.type) || (!p.isPrimitive && values[i] != null && p.isInstance(values[i]))
+                }
         }
         if (ctor != null) {
             ctor.isAccessible = true

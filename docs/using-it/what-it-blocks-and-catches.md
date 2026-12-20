@@ -19,6 +19,8 @@ When the server starts, the console lists every duping setting you have switched
 
 A piston that knocks a rail or carpet loose keeps working, but the extra copy it would make is removed the moment it pops out. That includes a moving slime or honey block dragging a carpet off its side.
 
+On Paper with `allow-piston-duplication` off, these machines cannot copy anything, so every rail or carpet a piston knocks loose drops as normal.
+
 **You might notice:** nothing. Piston machines around rails and carpets keep working, they just never hand out a spare.
 
 </details>

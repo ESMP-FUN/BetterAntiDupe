@@ -173,7 +173,7 @@ strip_whitelist: ["itemsadder", "mmoitems"]
 
 The name of the hidden mark. Rename it so a leaked screenshot shows something meaningless instead of a name that points at this plugin.
 
-Renaming is safe. The old name is remembered in `legacy_keys` automatically, items already marked stay tracked, and they pick up the new name as they change hands.
+Renaming is safe. Every old name is remembered automatically (in the `ownership-key` file next to `config.yml`), items already marked stay tracked, and they pick up the new name as they change hands.
 
 </details>
 

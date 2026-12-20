@@ -637,10 +637,10 @@ class BetterAntiDupe : JavaPlugin() {
         val hiddenMenu = config.getBoolean("prevent-hidden-menu-dupers", true)
         val reverted = config.getBoolean("prevent-reverted-placement-dupers", true)
         val disconnect = config.getBoolean("prevent-disconnect-dupers", true)
-        reportPaperDupeSettings(rail, carpet, gravity, tnt)
+        val pistonDuping = reportPaperDupeSettings(rail, carpet, gravity, tnt)
         if (rail || carpet || gravity || tnt || desync) {
             server.pluginManager.registerEvents(
-                DuperPreventionListener(rail, carpet, gravity, tnt, desync, scheduler, logger), this
+                DuperPreventionListener(rail, carpet, gravity, tnt, desync, scheduler, logger, pistonDuping), this
             )
         }
         if (hiddenMenu) server.pluginManager.registerEvents(HiddenMenuGuard(logger, ::dispatchAlert), this)
@@ -663,15 +663,17 @@ class BetterAntiDupe : JavaPlugin() {
     /**
      * Paper switches several vanilla dupes off and lets owners turn them back on in
      * config/paper-global.yml. Owners who did that on purpose should see which of them this
-     * plugin still blocks, and owners who forgot should be reminded they are on.
+     * plugin still blocks, and owners who forgot should be reminded they are on. Returns whether
+     * pistons can duplicate blocks at all: always on Spigot, on Paper only with that setting on.
      */
-    private fun reportPaperDupeSettings(rail: Boolean, carpet: Boolean, gravity: Boolean, tnt: Boolean) {
+    private fun reportPaperDupeSettings(rail: Boolean, carpet: Boolean, gravity: Boolean, tnt: Boolean): Boolean {
+        val isPaper = runCatching { Class.forName("io.papermc.paper.event.player.AsyncChatEvent") }.isSuccess
         val file = File("config", "paper-global.yml")
-        if (!file.isFile) return
+        if (!file.isFile) return !isPaper
         val paper = try {
             YamlConfiguration.loadConfiguration(file)
         } catch (e: Exception) {
-            return
+            return !isPaper
         }
         fun on(key: String) = paper.getBoolean("unsupported-settings.$key", false)
         val lines = mutableListOf<String>()
@@ -689,9 +691,11 @@ class BetterAntiDupe : JavaPlugin() {
             lines += "skip-tripwire-hook-placement-validation is on, so tripwire hook duping machines work. " +
                 "That setting does nothing else, so Better Anti-Dupe leaves them working. Turn it off in Paper's file to stop them."
         }
-        if (lines.isEmpty()) return
-        logger.info("Paper has some duplication glitches switched back on in config/paper-global.yml:")
-        lines.forEach { logger.info("  - $it") }
+        if (lines.isNotEmpty()) {
+            logger.info("Paper has some duplication glitches switched back on in config/paper-global.yml:")
+            lines.forEach { logger.info("  - $it") }
+        }
+        return !isPaper || on("allow-piston-duplication")
     }
 
     /**

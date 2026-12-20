@@ -4,7 +4,7 @@ import org.bukkit.Material
 import org.bukkit.Tag
 import org.bukkit.block.Block
 import org.bukkit.block.BlockFace
-import org.bukkit.block.Container
+import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.block.DoubleChest
 import org.bukkit.entity.Entity
 import org.bukkit.entity.FallingBlock
@@ -44,7 +44,8 @@ import com.esmpfun.antidupe.platform.PlatformScheduler
  * Rails and carpets are never stopped that way: the piston keeps running and the duplicate is
  * deleted as it drops instead. The rail or carpet in a TNT duper is only there to deliver a block
  * update, and duped TNT arrives as an entity rather than a dropped item, so TNT dupers are still
- * stopped at the piston that moves the TNT.
+ * stopped at the piston that moves the TNT. On Paper with piston duplication off no drop is a
+ * copy, so none is removed.
  *
  * The cost, documented in config.yml: while TNT dupers are blocked, a piston can no longer move a
  * TNT block, and falling blocks can no longer travel through portals.
@@ -56,7 +57,9 @@ class DuperPreventionListener(
     private val preventTnt: Boolean,
     private val preventContainerDesync: Boolean,
     private val scheduler: PlatformScheduler,
-    private val logger: Logger
+    private val logger: Logger,
+    /** False on Paper with piston duplication off: then every rail or carpet drop is the only one. */
+    private val pistonDuping: Boolean = true
 ) : Listener {
 
     // Contraptions clock piston dupers several times a second, so only one console line per 10s
@@ -123,7 +126,7 @@ class DuperPreventionListener(
 
     private fun markDrops(moved: List<Block>, headBlock: Block?) {
         val vector = ::railCarpetVector
-        if (!preventRail && !preventCarpet) return
+        if (!pistonDuping || (!preventRail && !preventCarpet)) return
         val now = System.currentTimeMillis()
         if (dropSuppressUntil.size > 512) dropSuppressUntil.values.removeIf { it < now }
         val expiry = now + 500
@@ -146,6 +149,8 @@ class DuperPreventionListener(
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onItemSpawn(event: ItemSpawnEvent) {
         if (dropSuppressUntil.isEmpty()) return
+        // Something a player threw is not a piston pop.
+        if (event.entity.thrower != null) return
         val type = event.entity.itemStack.type
         val reason = railCarpetVector(type) ?: return
         val block = event.location.block
@@ -163,7 +168,6 @@ class DuperPreventionListener(
     // LOWEST so the cancellation is visible to every other plugin's handler.
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onPistonExtend(event: BlockPistonExtendEvent) {
-        markDrops(event.blocks, null)
         val vector = dupeVector(event.blocks) ?: return
         if (ApiEvents.stepAside(protectionFor(vector.first), null, vector.second.location)) return
         event.isCancelled = true
@@ -172,18 +176,27 @@ class DuperPreventionListener(
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onPistonRetract(event: BlockPistonRetractEvent) {
+        val vector = dupeVector(event.blocks) ?: return
+        if (ApiEvents.stepAside(protectionFor(vector.first), null, vector.second.location)) return
+        event.isCancelled = true
+        logBlocked(vector.first, vector.second)
+    }
+
+    // Marked only once the move really happens, so a piston another plugin stopped leaves no mark.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onPistonExtendDone(event: BlockPistonExtendEvent) {
+        markDrops(event.blocks, null)
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onPistonRetractDone(event: BlockPistonRetractEvent) {
         // Rail or carpet on the piston arm: it sits on the head block, which never appears in
         // event.blocks, and a plain retract moves nothing at all, yet pulling the arm back is
         // exactly what dislodges and dupes it.
         // getDirection() is the pull direction while a sticky piston drags a block, which points
         // away from the head, so the head is found from the way the piston faces.
         val facing = (event.block.blockData as? org.bukkit.block.data.Directional)?.facing ?: event.direction
-        val aboveHead = event.block.getRelative(facing).getRelative(BlockFace.UP)
-        markDrops(event.blocks, aboveHead)
-        val vector = dupeVector(event.blocks) ?: return
-        if (ApiEvents.stepAside(protectionFor(vector.first), null, vector.second.location)) return
-        event.isCancelled = true
-        logBlocked(vector.first, vector.second)
+        markDrops(event.blocks, event.block.getRelative(facing).getRelative(BlockFace.UP))
     }
 
     /**
@@ -256,7 +269,7 @@ class DuperPreventionListener(
         val to = event.to ?: return
         val holder = event.player.openInventory.topInventory.holder ?: return
         val containerLoc = when {
-            holder is Container -> try { holder.location } catch (_: Exception) { null }
+            holder is BlockInventoryHolder -> try { holder.block.location } catch (_: Exception) { null }
             holder is DoubleChest -> try { holder.location } catch (_: Exception) { null }
             holder is Entity && holder !is Player -> holder.location
             else -> null
@@ -271,7 +284,7 @@ class DuperPreventionListener(
     }
 
     private fun closeViewersOf(block: Block, how: String) {
-        val container = block.state as? Container ?: return
+        val container = block.state as? BlockInventoryHolder ?: return
         // Copy: closeInventory mutates the live viewer list while we iterate.
         val viewers = container.inventory.viewers.toList()
             .filterNot { ApiEvents.stepAside(Protection.CONTAINER_DESYNC, it as? Player, block.location) }
@@ -320,7 +333,7 @@ class DuperPreventionListener(
             closeEntityViewers(entity, holder, "chunk unload")
         }
         for (state in liveTileEntities(event.chunk)) {
-            if ((state as? Container)?.inventory?.viewers?.isEmpty() != false) continue
+            if ((state as? BlockInventoryHolder)?.inventory?.viewers?.isEmpty() != false) continue
             closeViewersOf(state.block, "chunk unload")
         }
     }

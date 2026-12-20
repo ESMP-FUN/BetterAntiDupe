@@ -66,6 +66,20 @@ class RedisLedgerStorageIntegrationTest {
     }
 
     @Test
+    fun `balances written before the index existed are still found`() = runBlocking {
+        val store = newStore()
+        val player = UUID.randomUUID()
+        store.appendBuilt(player, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 3, LedgerMetadata())
+        store.appendBuilt(player, LedgerAction.PICKUP, Material.NETHERITE_INGOT, 2, LedgerMetadata())
+        val client = RedisClient.create("redis://$host:$port/$db")
+        try { client.connect().use { it.sync().del("ledger:balance-index:$player") } } finally { client.shutdown() }
+        val expected = mapOf(Material.DIAMOND_BLOCK to 3, Material.NETHERITE_INGOT to 2)
+        assertEquals(expected, store.getAllBalances(player))
+        store.appendBuilt(player, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata())
+        assertEquals(expected + (Material.BEACON to 1), store.getAllBalances(player))
+    }
+
+    @Test
     fun `world stock is shared between servers and can be reset`() = runBlocking {
         val serverA = newStore()
         val serverB = newStore()

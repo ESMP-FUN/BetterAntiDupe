@@ -8,7 +8,7 @@ import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.platform.PlatformScheduler
 import org.bukkit.Location
 import org.bukkit.Material
-import org.bukkit.block.Container
+import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.entity.Player
 import org.bukkit.inventory.meta.BlockStateMeta
 import org.bukkit.entity.Item
@@ -116,6 +116,7 @@ class RevertedPlacementGuard(
         if (ApiEvents.stepAside(Protection.REVERTED_PLACEMENT, player, spot)) return
         if (player == null) denied[origin] = tick
         guarded.addAll(candidates.keys)
+        frozen[origin] = tick
         scheduler.runAtLocationLater(spot, 1L, Runnable {
             try {
                 val block = spot.block
@@ -135,6 +136,7 @@ class RevertedPlacementGuard(
                 else if (!roots) restore(player, spot, fresh.toMutableList(), blocks)
             } finally {
                 if (player == null) denied.remove(origin, tick)
+                frozen.remove(origin, tick)
                 guarded.removeAll(candidates.keys)
             }
         })
@@ -155,13 +157,37 @@ class RevertedPlacementGuard(
             if (!eventClass.isInstance(event)) return@EventExecutor
             if ((event as? Cancellable)?.isCancelled != true) return@EventExecutor
             val block = try { getBlock.invoke(event) as? org.bukkit.block.Block } catch (_: Exception) { null } ?: return@EventExecutor
-            if (dropSource() == Source.BLOCK && block.state is Container) scheduleRestore(null, block.location, block.type)
+            if (dropSource() == Source.BLOCK && block.state is BlockInventoryHolder) scheduleRestore(null, block.location, block.type)
         }
         try {
             plugin.server.pluginManager.registerEvent(eventClass, this, EventPriority.MONITOR, executor, plugin, false)
         } catch (e: Throwable) {
             logger.fine("[DuperPrevention] Could not listen to BlockDestroyEvent: ${e.message}")
         }
+    }
+
+    /** Blocks waiting to be checked against their spill; nothing may move items in or out until then. */
+    private val frozen = ConcurrentHashMap<SpotKey, Long>()
+
+    private fun isFrozen(inv: org.bukkit.inventory.Inventory): Boolean {
+        if (frozen.isEmpty()) return false
+        val loc = try { inv.location } catch (_: Exception) { null } ?: return false
+        return loc.world != null && frozen.containsKey(spotKey(loc))
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onHopperMove(event: org.bukkit.event.inventory.InventoryMoveItemEvent) {
+        if (isFrozen(event.source) || isFrozen(event.destination)) event.isCancelled = true
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onFrozenClick(event: org.bukkit.event.inventory.InventoryClickEvent) {
+        if (isFrozen(event.view.topInventory)) event.isCancelled = true
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onFrozenDrag(event: org.bukkit.event.inventory.InventoryDragEvent) {
+        if (isFrozen(event.view.topInventory)) event.isCancelled = true
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -188,7 +214,7 @@ class RevertedPlacementGuard(
 
     private fun restore(player: Player?, spot: Location, fresh: MutableList<Item>, blocks: Set<UUID>) {
         val block = spot.block
-        val restored = block.state as? Container ?: return
+        val restored = block.state as? BlockInventoryHolder ?: return
         val inventory = restored.inventory
         var removed = 0
         var returned = 0
@@ -202,7 +228,7 @@ class RevertedPlacementGuard(
             val stack = copy.itemStack
             // A chest or barrel item carries no contents unless it was saved with some.
             val inner = (stack.itemMeta as? BlockStateMeta)?.takeIf { it.hasBlockState() }
-                ?.let { (it.blockState as? Container)?.inventory?.contents }
+                ?.let { (it.blockState as? BlockInventoryHolder)?.inventory?.contents }
             if (inner != null && !compatibleContents(inventory.contents.toList(), inner.toList())) {
                 return@let
             }

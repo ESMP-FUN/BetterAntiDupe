@@ -44,6 +44,10 @@ class RedisLedgerStorage internal constructor(
         private const val KEY_RECENT = "ledger:recent:"
         private const val KEY_BASELINE_CLAIM = "ledger:baseline-claim:"
         private const val KEY_WORLD_STOCK = "ledger:worldstock:"
+        /** Per player, the materials they have a balance key for, so reading them needs no SCAN. */
+        private const val KEY_BALANCE_INDEX = "ledger:balance-index:"
+        /** In the index once it was filled from a SCAN, which covers balances written before it existed. */
+        private const val INDEX_COMPLETE = "_"
         /** Long enough for the snapshot and the marker write; the marker guards every later join. */
         private const val BASELINE_CLAIM_SECONDS = 60L
         private const val SCAN_BATCH = 500L
@@ -53,10 +57,22 @@ class RedisLedgerStorage internal constructor(
 
         suspend fun create(
             host: String, port: Int, password: String?, database: Int,
-            timeoutSeconds: Long, logger: Logger
+            timeoutSeconds: Long, logger: Logger, username: String? = null, tls: Boolean = false
         ): RedisLedgerStorage {
-            val uri = if (password.isNullOrBlank()) "redis://$host:$port/$database"
-                      else "redis://:$password@$host:$port/$database"
+            // Built field by field, so a password with @, # or / in it works as typed and never
+            // ends up in an error message.
+            val uri = io.lettuce.core.RedisURI.builder()
+                .withHost(host)
+                .withPort(port)
+                .withDatabase(database)
+                .withSsl(tls)
+                .apply {
+                    if (!password.isNullOrBlank()) {
+                        if (username.isNullOrBlank()) withPassword(password.toCharArray())
+                        else withAuthentication(username, password.toCharArray())
+                    }
+                }
+                .build()
             val client = RedisClient.create(uri)
             // Lettuce's own default is far too long to hold a ledger write for if the Redis
             // box stops answering.
@@ -176,6 +192,7 @@ class RedisLedgerStorage internal constructor(
         sync.set("$KEY_PLAYER_TIP${entry.player}", tipJson)
         sync.set(KEY_GLOBAL_TIP, tipJson)
         sync.incrby(balanceKey, entry.quantity.toLong())
+        sync.sadd("$KEY_BALANCE_INDEX${entry.player}", entry.material.name)
         if (countsTowardRate(entry)) {
             sync.zadd(recentKey, entry.timestamp.toDouble(), "${entry.quantity}:${entry.id}")
             val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
@@ -213,7 +230,15 @@ class RedisLedgerStorage internal constructor(
     }
 
     override suspend fun getAllBalances(player: UUID): Map<Material, Int> {
-        val keys = scanKeys("$KEY_BALANCE$player:*")
+        val indexKey = "$KEY_BALANCE_INDEX$player"
+        val indexed = redis.smembers(indexKey).toList()
+        val keys = if (INDEX_COMPLETE in indexed) {
+            indexed.filter { it != INDEX_COMPLETE }.map { "$KEY_BALANCE$player:$it" }
+        } else {
+            scanKeys("$KEY_BALANCE$player:*").also { found ->
+                redis.sadd(indexKey, INDEX_COMPLETE, *found.map { it.substringAfterLast(":") }.toTypedArray())
+            }
+        }
         if (keys.isEmpty()) return emptyMap()
         val out = mutableMapOf<Material, Int>()
         for (chunk in keys.chunked(MGET_BATCH)) {
@@ -247,12 +272,9 @@ class RedisLedgerStorage internal constructor(
         return fetchEntriesBatched(ids)
     }
 
-    override suspend fun pruneRecentWindows() {
-        val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
-        for (key in scanKeys("$KEY_RECENT*")) {
-            redis.zremrangebyscore(key, Range.create(Double.NEGATIVE_INFINITY, cutoff.toDouble()))
-        }
-    }
+    // Every write already trims its window and sets it to expire, and reads skip anything older,
+    // so walking the whole keyspace for it every few minutes would only add load.
+    override suspend fun pruneRecentWindows() {}
 
     override suspend fun getPlayerChainOrdered(player: UUID): List<LedgerEntry> {
         val chainKey = "${KEY_PLAYER_ENTRIES}$player:chain"

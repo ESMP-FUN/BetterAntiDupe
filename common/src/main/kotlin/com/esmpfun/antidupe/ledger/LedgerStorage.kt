@@ -239,7 +239,11 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                     else plugin.config.getInt("redis.database", 1)
                     val timeout = plugin.config.getLong("redis.timeout", 10L)
                     try {
-                        RedisLedgerStorage.create(host, port, pw, db, timeout, logger)
+                        RedisLedgerStorage.create(
+                            host, port, pw, db, timeout, logger,
+                            username = plugin.config.getString("redis.username", ""),
+                            tls = plugin.config.getBoolean("redis.tls", false)
+                        )
                     } catch (e: Exception) {
                         logger.severe("[Ledger] Could not reach the Redis database at $host:$port.")
                         logger.severe("[Ledger] Check that Redis is running, and that redis.host, redis.port and redis.password in config.yml are right.")

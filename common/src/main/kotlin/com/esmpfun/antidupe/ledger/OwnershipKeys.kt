@@ -9,7 +9,7 @@ import java.util.logging.Logger
  * Resolves the PersistentDataContainer keys the ownership tag is stored under. Both halves are
  * configurable so an admin can de-brand the tag in visible item NBT.
  *
- * Renaming is self-healing: a marker file remembers the last active key, so a changed key is
+ * Renaming is self-healing: a marker file remembers every key used so far, so a changed key is
  * carried as legacy, still read, and replaced on the next ownership write to each item.
  */
 class OwnershipKeys(
@@ -53,21 +53,22 @@ class OwnershipKeys(
                 else legacy.add(parsed)
             }
 
-            // A key the marker records but the config no longer names still exists on items
-            // out in the world, so keep reading it.
+            // Every key the marker records but the config no longer names still exists on items
+            // out in the world, so keep reading it. The file keeps the whole history, current
+            // key first, so a second rename does not forget the first.
             val marker = File(plugin.dataFolder, MARKER_FILE)
             try {
-                if (marker.exists()) {
-                    val previous = marker.readText().trim()
-                    if (previous.isNotEmpty() && previous != primary.toString()) {
-                        NamespacedKey.fromString(previous)?.let {
-                            if (legacy.add(it)) {
-                                logger.info("[Ownership] tag key changed ($previous -> $primary); old key kept as legacy - existing items stay tracked and re-stamp on next ownership write")
-                            }
+                val history = if (marker.exists()) marker.readLines().map { it.trim() }.filter { it.isNotEmpty() } else emptyList()
+                for (previous in history) {
+                    if (previous == primary.toString()) continue
+                    NamespacedKey.fromString(previous)?.let {
+                        if (legacy.add(it) && previous == history.first()) {
+                            logger.info("[Ownership] tag key changed ($previous -> $primary); old key kept as legacy - existing items stay tracked and re-stamp on next ownership write")
                         }
                     }
                 }
-                marker.writeText(primary.toString())
+                val keep = (listOf(primary.toString()) + history + legacy.map { it.toString() }).distinct()
+                marker.writeText(keep.joinToString("\n", postfix = "\n"))
             } catch (e: Exception) {
                 logger.warning("[Ownership] Could not save a note of which owner mark this server uses. If you" +
                     " change it later, items marked with the old one may stop being recognised." +
