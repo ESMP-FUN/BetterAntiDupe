@@ -14,12 +14,29 @@ import java.util.concurrent.ConcurrentHashMap
  * nothing; a sustained run of them while others are around is what the signal is looking for.
  */
 class WitnessManager(
-    private val plugin: Plugin,
-    witnessRadius: Double = 48.0,
+    private val plugin: Plugin?,
+    private val witnessRadius: Double = 48.0,
     private val verifiedThreshold: Int = 3,
-    private val suspiciousSoloRatio: Double = 0.8
+    private val suspiciousSoloRatio: Double = 0.8,
+    private val onlinePlayerCount: () -> Int = { Bukkit.getOnlinePlayers().size }
 ) {
     private val radiusSquared = witnessRadius * witnessRadius
+
+    private val nearbyPlayersMethod: java.lang.reflect.Method? by lazy {
+        runCatching { Location::class.java.getMethod("getNearbyPlayers", Double::class.javaPrimitiveType) }.getOrNull()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun playersNear(location: Location): Collection<Player> {
+        nearbyPlayersMethod?.let { method ->
+            try {
+                return method.invoke(location, witnessRadius) as Collection<Player>
+            } catch (_: Throwable) {
+                // Fall back to world scan on Spigot or unexpected signature mismatch.
+            }
+        }
+        return location.world?.players?.filter { it.location.distanceSquared(location) <= radiusSquared } ?: emptyList()
+    }
 
     private val trustScores = ConcurrentHashMap<UUID, TrustScore>()
 
@@ -30,12 +47,11 @@ class WitnessManager(
         witnessHistory.computeIfAbsent(id) { Collections.synchronizedList(mutableListOf()) }
 
     fun getNearbyWitnesses(actor: Player, location: Location): List<Player> {
-        return location.world?.players?.filter { player ->
+        return playersNear(location).filter { player ->
             player.uniqueId != actor.uniqueId &&
             !isExcludedWitness(player) &&
-            player.location.distanceSquared(location) <= radiusSquared &&
             player.canSee(actor)
-        } ?: emptyList()
+        }
     }
 
     /**
@@ -43,12 +59,9 @@ class WitnessManager(
      * have seen the action, so playing alone never accrues suspicion.
      */
     fun othersNearby(actor: Player): Boolean {
-        val world = actor.world
         val loc = actor.location
-        return world.players.any {
-            it.uniqueId != actor.uniqueId &&
-            !isExcludedWitness(it) &&
-            it.location.distanceSquared(loc) <= radiusSquared
+        return playersNear(loc).any {
+            it.uniqueId != actor.uniqueId && !isExcludedWitness(it)
         }
     }
 
@@ -173,7 +186,7 @@ class WitnessManager(
         val soloCount = recent.count { it.trustLevel == TrustLevel.SOLO }
         val soloRatio = soloCount.toDouble() / recent.size
 
-        val onlinePlayers = Bukkit.getOnlinePlayers().size
+        val onlinePlayers = onlinePlayerCount()
         if (soloRatio > suspiciousSoloRatio && onlinePlayers >= 5) {
             val percent = (soloRatio * 100).toInt()
             return SuspicionAnalysis(
@@ -191,7 +204,7 @@ class WitnessManager(
             it.trustLevel == TrustLevel.SOLO &&
             it.timestamp >= System.currentTimeMillis() - 300_000
         }
-        if (recentSolo.size >= 20) {
+        if (recentSolo.size >= 20 && onlinePlayers >= 5) {
             return SuspicionAnalysis(
                 suspicious = true,
                 reason = "${recentSolo.size} unwitnessed actions in 5 minutes",
@@ -210,6 +223,10 @@ class WitnessManager(
             soloCount = soloCount,
             totalActions = recent.size
         )
+    }
+
+    internal fun recordForTest(playerId: UUID, trustLevel: TrustLevel, timestamp: Long = System.currentTimeMillis()) {
+        historyFor(playerId).add(WitnessRecord(UUID.randomUUID(), timestamp, 0, trustLevel))
     }
 
     fun getTrustScore(playerId: UUID): TrustScore {

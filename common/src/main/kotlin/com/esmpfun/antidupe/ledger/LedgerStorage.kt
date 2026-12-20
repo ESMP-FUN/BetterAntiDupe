@@ -38,13 +38,11 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         material: Material,
         quantity: Int,
         metadata: LedgerMetadata
-    ): LedgerEntry = lockFor(player).withLock {
+    ): LedgerEntry {
         try {
-            val tip = readPlayerTip(player)
-            val entry = LedgerEntry.create(player, action, material, quantity, metadata, tip?.lastHash)
-            writeEntry(entry)
-            if (!sharedBackend) balanceCache[player]?.get(material)?.addAndGet(quantity)
-            entry
+            return appendLocked(player) { prevHash ->
+                LedgerEntry.create(player, action, material, quantity, metadata, prevHash)
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -53,6 +51,21 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
             com.esmpfun.antidupe.util.ErrorReporter.report("ledger-write", e)
             throw e
         }
+    }
+
+    /**
+     * Serializes tip reading, entry building, and writing for one player. Shared backends override
+     * this with a cross-process compare-and-swap so concurrent servers cannot fork a chain.
+     */
+    protected open suspend fun appendLocked(
+        player: UUID,
+        build: (prevHash: String?) -> LedgerEntry
+    ): LedgerEntry = lockFor(player).withLock {
+        val tip = readPlayerTip(player)
+        val entry = build(tip?.lastHash)
+        writeEntry(entry)
+        if (!sharedBackend) balanceCache[player]?.get(entry.material)?.addAndGet(entry.quantity)
+        entry
     }
 
     /** Most recent entry across all players. Display only: last write wins, unordered. */

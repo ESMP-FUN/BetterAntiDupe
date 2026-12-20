@@ -129,4 +129,28 @@ class RedisLedgerStorageIntegrationTest {
         writer.appendBuilt(player, LedgerAction.PICKUP, Material.EMERALD, 5, LedgerMetadata())
         assertEquals(15, reader.getBalance(player, Material.EMERALD), "second client served a stale cached balance")
     }
+
+    @Test
+    fun `two servers appending for the same player keep the hash chain intact`() = runBlocking {
+        val serverA = newStore()
+        val serverB = newStore()
+        val player = UUID.randomUUID()
+        val perServer = 12
+
+        coroutineScope {
+            repeat(perServer) {
+                launch(Dispatchers.IO) {
+                    serverA.appendBuilt(player, LedgerAction.PICKUP, Material.DIAMOND, 1, LedgerMetadata())
+                }
+                launch(Dispatchers.IO) {
+                    serverB.appendBuilt(player, LedgerAction.PICKUP, Material.DIAMOND, 1, LedgerMetadata())
+                }
+            }
+        }
+
+        val result = serverA.verifyChainIntegrity(player)
+        assertTrue(result.valid, "chain for $player forked across servers: ${result.error}")
+        assertEquals(perServer * 2, result.entriesVerified)
+        assertEquals(perServer * 2, serverB.getBalance(player, Material.DIAMOND))
+    }
 }

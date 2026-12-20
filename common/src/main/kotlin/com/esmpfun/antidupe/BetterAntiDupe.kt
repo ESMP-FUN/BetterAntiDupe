@@ -248,7 +248,11 @@ class BetterAntiDupe : JavaPlugin() {
             val wasOpen = player.openInventory.type != org.bukkit.event.inventory.InventoryType.CRAFTING
             // One player that cannot be closed from here must not leave the rest open.
             try {
-                player.closeInventory()
+                if (scheduler.isFolia) {
+                    scheduler.runForEntity(player, Runnable { player.closeInventory() })
+                } else {
+                    player.closeInventory()
+                }
                 wasOpen
             } catch (e: Exception) {
                 logger.warning("[DuperPrevention] Could not close ${player.name}'s open menu for shutdown: ${e.message}")

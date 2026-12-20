@@ -45,7 +45,10 @@ class RedisLedgerStorage internal constructor(
         /** Long enough for the snapshot and the marker write; the marker guards every later join. */
         private const val BASELINE_CLAIM_SECONDS = 60L
         private const val SCAN_BATCH = 500L
+        private const val MGET_BATCH = 500
         private const val RECENT_WINDOW_MS = 5 * 60 * 1000L
+        private const val RECENT_TTL_SECONDS = 360L
+        private const val MAX_CAS_RETRIES = 16
 
         suspend fun create(
             host: String, port: Int, password: String?, database: Int,
@@ -101,40 +104,75 @@ class RedisLedgerStorage internal constructor(
      */
     private val txMutex = Mutex()
 
+    override suspend fun appendLocked(
+        player: UUID,
+        build: (prevHash: String?) -> LedgerEntry
+    ): LedgerEntry = txMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val tipKey = "$KEY_PLAYER_TIP$player"
+            val sync = txConnection.sync()
+            repeat(MAX_CAS_RETRIES) {
+                var inMulti = false
+                try {
+                    sync.watch(tipKey)
+                    val tipJson = sync.get(tipKey)
+                    val prevHash = tipJson?.let { JSONObject(it).getString("lastHash") }
+                    val entry = build(prevHash)
+                    sync.multi()
+                    inMulti = true
+                    queueEntry(sync, entry)
+                    val result = sync.exec()
+                    inMulti = false
+                    if (!result.wasDiscarded()) return@withContext entry
+                } catch (e: Exception) {
+                    if (inMulti) try { sync.discard() } catch (_: Exception) {}
+                    try { sync.unwatch() } catch (_: Exception) {}
+                    throw e
+                }
+            }
+            throw IllegalStateException("Concurrent ledger writes for $player exceeded $MAX_CAS_RETRIES retries")
+        }
+    }
+
     override suspend fun writeEntry(entry: LedgerEntry): Unit = txMutex.withLock {
         withContext(Dispatchers.IO) {
-            val entryKey = "$KEY_ENTRY${entry.id}"
-            val playerEntriesKey = "${KEY_PLAYER_ENTRIES}${entry.player}:entries"
-            val playerChainKey = "${KEY_PLAYER_ENTRIES}${entry.player}:chain"
-            val balanceKey = "$KEY_BALANCE${entry.player}:${entry.material.name}"
-            val recentKey = "$KEY_RECENT${entry.player}:${entry.material.name}"
-
-            val tipJson = JSONObject().apply {
-                put("lastEntryId", entry.id.toString())
-                put("lastHash", entry.hash)
-                put("timestamp", entry.timestamp)
-            }.toString()
-
             val sync = txConnection.sync()
             sync.multi()
             try {
-                sync.set(entryKey, entry.toJson())
-                sync.zadd(playerEntriesKey, entry.timestamp.toDouble(), entry.id.toString())
-                // Append-order list for chain verification: the ZSET above ties on same-ms writes.
-                sync.rpush(playerChainKey, entry.id.toString())
-                sync.set("$KEY_PLAYER_TIP${entry.player}", tipJson)
-                sync.set(KEY_GLOBAL_TIP, tipJson)
-                sync.incrby(balanceKey, entry.quantity.toLong())
-                if (countsTowardRate(entry)) {
-                    sync.zadd(recentKey, entry.timestamp.toDouble(), "${entry.quantity}:${entry.id}")
-                    val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
-                    sync.zremrangebyscore(recentKey, Range.create(Double.NEGATIVE_INFINITY, cutoff.toDouble()))
-                }
+                queueEntry(sync, entry)
                 sync.exec()
             } catch (e: Exception) {
                 try { sync.discard() } catch (_: Exception) {}
                 throw e
             }
+        }
+    }
+
+    private fun queueEntry(sync: io.lettuce.core.api.sync.RedisCommands<String, String>, entry: LedgerEntry) {
+        val entryKey = "$KEY_ENTRY${entry.id}"
+        val playerEntriesKey = "${KEY_PLAYER_ENTRIES}${entry.player}:entries"
+        val playerChainKey = "${KEY_PLAYER_ENTRIES}${entry.player}:chain"
+        val balanceKey = "$KEY_BALANCE${entry.player}:${entry.material.name}"
+        val recentKey = "$KEY_RECENT${entry.player}:${entry.material.name}"
+
+        val tipJson = JSONObject().apply {
+            put("lastEntryId", entry.id.toString())
+            put("lastHash", entry.hash)
+            put("timestamp", entry.timestamp)
+        }.toString()
+
+        sync.set(entryKey, entry.toJson())
+        sync.zadd(playerEntriesKey, entry.timestamp.toDouble(), entry.id.toString())
+        // Append-order list for chain verification: the ZSET above ties on same-ms writes.
+        sync.rpush(playerChainKey, entry.id.toString())
+        sync.set("$KEY_PLAYER_TIP${entry.player}", tipJson)
+        sync.set(KEY_GLOBAL_TIP, tipJson)
+        sync.incrby(balanceKey, entry.quantity.toLong())
+        if (countsTowardRate(entry)) {
+            sync.zadd(recentKey, entry.timestamp.toDouble(), "${entry.quantity}:${entry.id}")
+            val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
+            sync.zremrangebyscore(recentKey, Range.create(Double.NEGATIVE_INFINITY, cutoff.toDouble()))
+            sync.expire(recentKey, RECENT_TTL_SECONDS)
         }
     }
 
@@ -170,10 +208,13 @@ class RedisLedgerStorage internal constructor(
         val keys = scanKeys("$KEY_BALANCE$player:*")
         if (keys.isEmpty()) return emptyMap()
         val out = mutableMapOf<Material, Int>()
-        for (key in keys) {
-            val mat = try { Material.valueOf(key.substringAfterLast(":")) } catch (e: IllegalArgumentException) { continue }
-            val bal = redis.get(key)?.toIntOrNull() ?: 0
-            if (bal != 0) out[mat] = bal
+        for (chunk in keys.chunked(MGET_BATCH)) {
+            val values = redis.mget(*chunk.toTypedArray()).toList()
+            for (i in chunk.indices) {
+                val mat = try { Material.valueOf(chunk[i].substringAfterLast(":")) } catch (e: IllegalArgumentException) { continue }
+                val bal = values.getOrNull(i)?.getValueOrElse(null)?.toIntOrNull() ?: 0
+                if (bal != 0) out[mat] = bal
+            }
         }
         return out
     }
@@ -195,7 +236,7 @@ class RedisLedgerStorage internal constructor(
         val key = "${KEY_PLAYER_ENTRIES}$player:entries"
         @Suppress("DEPRECATION")
         val ids = connection.async().zrevrange(key, offset, offset + limit - 1).await()
-        return ids.mapNotNull { getEntry(UUID.fromString(it)) }
+        return fetchEntriesBatched(ids)
     }
 
     override suspend fun pruneRecentWindows() {
@@ -208,7 +249,21 @@ class RedisLedgerStorage internal constructor(
     override suspend fun getPlayerChainOrdered(player: UUID): List<LedgerEntry> {
         val chainKey = "${KEY_PLAYER_ENTRIES}$player:chain"
         val ids = redis.lrange(chainKey, 0, -1).toList()  // insertion order, oldest first
-        return ids.mapNotNull { getEntry(UUID.fromString(it)) }
+        return fetchEntriesBatched(ids)
+    }
+
+    private suspend fun fetchEntriesBatched(ids: List<String>): List<LedgerEntry> {
+        if (ids.isEmpty()) return emptyList()
+        val out = ArrayList<LedgerEntry>(ids.size)
+        for (chunk in ids.chunked(MGET_BATCH)) {
+            val keys = Array(chunk.size) { "$KEY_ENTRY${chunk[it]}" }
+            val values = redis.mget(*keys).toList()
+            for (kv in values) {
+                val json = kv.getValueOrElse(null) ?: continue
+                out.add(LedgerEntry.fromJson(json))
+            }
+        }
+        return out
     }
 
     override suspend fun markEntityPickup(

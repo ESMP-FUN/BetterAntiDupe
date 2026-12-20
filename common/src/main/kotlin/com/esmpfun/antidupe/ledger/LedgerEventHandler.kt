@@ -573,7 +573,7 @@ class LedgerEventHandler(
             }
         })
 
-        if (flagSuspiciousPatterns && witnessManager.othersNearby(player)) {
+        if (flagSuspiciousPatterns) {
             val pattern = witnessManager.hasSuspiciousPattern(player.uniqueId)
             if (pattern.suspicious) {
                 logger.fine("[PoW] Pattern signal for ${player.name}: ${pattern.reason}")
