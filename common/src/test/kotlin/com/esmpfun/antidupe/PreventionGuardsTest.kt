@@ -39,10 +39,10 @@ class PreventionGuardsTest {
 
     @Test
     fun `grace covers a round trip and is capped`() {
-        assertEquals(400L, HiddenMenuGuard.graceMs(0))
-        assertEquals(800L, HiddenMenuGuard.graceMs(200))
-        assertEquals(2500L, HiddenMenuGuard.graceMs(10_000))
-        assertEquals(400L, HiddenMenuGuard.graceMs(-1))
+        assertEquals(1000L, HiddenMenuGuard.graceMs(0))
+        assertEquals(1400L, HiddenMenuGuard.graceMs(200))
+        assertEquals(3000L, HiddenMenuGuard.graceMs(10_000))
+        assertEquals(1000L, HiddenMenuGuard.graceMs(-1))
     }
 
     @Test

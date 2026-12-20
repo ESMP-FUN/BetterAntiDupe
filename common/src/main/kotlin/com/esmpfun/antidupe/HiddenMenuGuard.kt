@@ -213,8 +213,8 @@ class HiddenMenuGuard(
 
         private val GRACE_CLOSE_ACTIONS = setOf("command", "drop", "swap", "edit")
 
-        private const val BASE_GRACE_MS = 400L
-        private const val MAX_GRACE_MS = 2_500L
+        private const val BASE_GRACE_MS = 1_000L
+        private const val MAX_GRACE_MS = 3_000L
         private const val ALERT_EVERY_MS = 30_000L
 
         /**
