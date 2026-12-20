@@ -56,10 +56,12 @@ These change the world, so use a test world or a spot nobody will miss. Each blo
 <summary>Rail and carpet dupers</summary>
 
 1. Place a piston facing sideways, with any solid block in front of it.
-2. Put a rail or a carpet on top of that block.
+2. Put a carpet on top of that block.
 3. Power the piston with a lever.
 
-The piston does not move. Take the rail or carpet away and it pushes normally.
+The piston does not move. Take the carpet away and it pushes normally.
+
+Do the same with a rail instead of the carpet: the piston moves and the rail pops off as one rail, never two.
 
 </details>
 

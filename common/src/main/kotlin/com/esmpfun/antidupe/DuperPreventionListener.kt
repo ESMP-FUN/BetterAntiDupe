@@ -41,14 +41,14 @@ import com.esmpfun.antidupe.platform.PlatformScheduler
  * block and a dropped item. No inventory event fires, so the ledger only ever sees the later
  * pickup surplus; cancelling the piston movement removes the exploit at its root.
  *
- * With TNT dupers allowed the piston has to keep running, so the contraption is left alone and
- * the duplicate rail or carpet is deleted as it drops instead. The rail in a TNT duper is only
- * there to deliver a block update, and duped TNT arrives as an entity rather than a dropped
- * item, so the TNT duper is unaffected while no rail of any kind can be duplicated.
+ * Rails are never stopped that way: the piston keeps running and the duplicate rail is deleted
+ * as it drops instead. With TNT dupers allowed carpets get the same treatment. The rail in a TNT
+ * duper is only there to deliver a block update, and duped TNT arrives as an entity rather than
+ * a dropped item, so the TNT duper is unaffected while no rail of any kind can be duplicated.
  *
- * The cost, documented in config.yml: a piston can no longer move a rail, or a block with a
- * rail or carpet on top (vanilla pops it off, which is the interaction being abused) or a TNT block while that
- * toggle is on, and falling blocks can no longer travel through portals.
+ * The cost, documented in config.yml: while TNT dupers are blocked, a piston can no longer move
+ * a block with a carpet on top (vanilla pops it off, which is the interaction being abused) or a
+ * TNT block, and falling blocks can no longer travel through portals.
  */
 class DuperPreventionListener(
     private val preventRail: Boolean,
@@ -90,10 +90,11 @@ class DuperPreventionListener(
 
     private fun isSlimeLike(m: Material) = m == Material.SLIME_BLOCK || m == Material.HONEY_BLOCK
 
-    // A piston breaks a carpet it pushes and drops it once, which is vanilla. A rail it pushes
-    // moves along and can be the block that fails to survive the trip.
-    private fun pushedRailVector(type: Material): String? =
+    private fun railVector(type: Material): String? =
         if (preventRail && Tag.RAILS.isTagged(type)) "rail duper" else null
+
+    private fun carpetVector(type: Material): String? =
+        if (preventCarpet && isCarpet(type)) "carpet duper" else null
 
     private fun railCarpetVector(type: Material): String? = when {
         preventRail && Tag.RAILS.isTagged(type) -> "rail duper"
@@ -114,29 +115,27 @@ class DuperPreventionListener(
 
     private fun keyOf(world: String, x: Int, y: Int, z: Int) = "$world|$x|$y|$z"
 
-    private inline fun forEachRailCarpet(moved: List<Block>, action: (Block) -> Unit) {
-        if (!preventRail && !preventCarpet) return
+    private inline fun forEachFragile(moved: List<Block>, vector: (Material) -> String?, action: (Block) -> Unit) {
         for (block in moved) {
-            if (pushedRailVector(block.type) != null) action(block)
             val above = block.getRelative(BlockFace.UP)
-            if (railCarpetVector(above.type) != null) action(above)
+            if (vector(above.type) != null) action(above)
             if (isSlimeLike(block.type)) {
                 for (face in slimeDragFaces) {
                     val neighbor = block.getRelative(face)
-                    if (railCarpetVector(neighbor.type) != null) action(neighbor)
+                    if (vector(neighbor.type) != null) action(neighbor)
                 }
             }
         }
     }
 
-    private fun markRailCarpetDrops(moved: List<Block>, headBlock: Block?) {
+    private fun markDrops(moved: List<Block>, headBlock: Block?, vector: (Material) -> String?) {
         if (!preventRail && !preventCarpet) return
         val now = System.currentTimeMillis()
         if (dropSuppressUntil.size > 512) dropSuppressUntil.values.removeIf { it < now }
         val expiry = now + 500
         fun mark(b: Block) { dropSuppressUntil[keyOf(b.world.name, b.x, b.y, b.z)] = expiry }
-        forEachRailCarpet(moved) { mark(it) }
-        if (headBlock != null && railCarpetVector(headBlock.type) != null) mark(headBlock)
+        forEachFragile(moved, vector) { mark(it) }
+        if (headBlock != null && vector(headBlock.type) != null) mark(headBlock)
     }
 
     /** A short reason string when this piston movement matches a duper signature, else null. */
@@ -144,13 +143,12 @@ class DuperPreventionListener(
         for (block in moved) {
             val type = block.type
             if (preventTnt && type == Material.TNT) return "TNT duper" to block
-            pushedRailVector(type)?.let { return it to block }
             val above = block.getRelative(BlockFace.UP)
-            railCarpetVector(above.type)?.let { return it to above }
-            if ((preventRail || preventCarpet) && isSlimeLike(type)) {
+            carpetVector(above.type)?.let { return it to above }
+            if (preventCarpet && isSlimeLike(type)) {
                 for (face in slimeDragFaces) {
                     val neighbor = block.getRelative(face)
-                    railCarpetVector(neighbor.type)?.let { return it to neighbor }
+                    carpetVector(neighbor.type)?.let { return it to neighbor }
                 }
             }
         }
@@ -183,9 +181,10 @@ class DuperPreventionListener(
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onPistonExtend(event: BlockPistonExtendEvent) {
         if (!preventTnt) {
-            markRailCarpetDrops(event.blocks, null)
+            markDrops(event.blocks, null, ::railCarpetVector)
             return
         }
+        markDrops(event.blocks, null, ::railVector)
         val vector = dupeVector(event.blocks) ?: return
         if (ApiEvents.stepAside(protectionFor(vector.first), null, vector.second.location)) return
         event.isCancelled = true
@@ -202,10 +201,11 @@ class DuperPreventionListener(
         val facing = (event.block.blockData as? org.bukkit.block.data.Directional)?.facing ?: event.direction
         val aboveHead = event.block.getRelative(facing).getRelative(BlockFace.UP)
         if (!preventTnt) {
-            markRailCarpetDrops(event.blocks, aboveHead)
+            markDrops(event.blocks, aboveHead, ::railCarpetVector)
             return
         }
-        railCarpetVector(aboveHead.type)?.let { reason ->
+        markDrops(event.blocks, aboveHead, ::railVector)
+        carpetVector(aboveHead.type)?.let { reason ->
             if (ApiEvents.stepAside(protectionFor(reason), null, aboveHead.location)) return
             event.isCancelled = true
             logBlocked(reason, aboveHead)
