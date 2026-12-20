@@ -39,6 +39,8 @@ val paper121 = "1.21.11-R0.1-SNAPSHOT"
 val paper262 = "26.2.build.129-stable"
 val paper264 = (findProperty("paper264Api") as String?) ?: "26.4.build.64-alpha"
 
+val lettuce = "7.9.0.RELEASE"
+
 val paperApi = mapOf(
     ":common" to paper121,
     ":adapter-v1_21" to paper121,
@@ -105,7 +107,9 @@ project(":common") {
         // kotlinx-coroutines-reactive. Lettuce declares it optional, so it is not pulled transitively
         // and must be listed here or the Redis backend dies with NoClassDefFoundError on enable.
         "implementation"("org.jetbrains.kotlinx:kotlinx-coroutines-reactive:1.11.0")
-        "implementation"("io.lettuce:lettuce-core:7.9.0.RELEASE")
+        // The jar carries Lettuce from :redis-libs, already moved under our name with its Netty.
+        "compileOnly"("io.lettuce:lettuce-core:$lettuce")
+        "testImplementation"("io.lettuce:lettuce-core:$lettuce")
         // Every Paper and Spigot server ships sqlite-jdbc, and the plugin class loader asks the server
         // first, so a shaded copy was never loaded. Compiled against the oldest bundled version.
         "compileOnly"("org.xerial:sqlite-jdbc:3.49.1.0")
@@ -114,6 +118,35 @@ project(":common") {
         "implementation"("com.github.darkstarworks.PluginPulse:pluginpulse-core:v0.8.0")
         // Anonymous usage metrics and (opt-in) error reporting, both switchable in config.yml.
         "implementation"("dev.faststats.metrics:bukkit:0.33.0")
+    }
+}
+
+// Lettuce 7 needs Netty 4.2, and 1.21.7 and older servers ship 4.1. Lettuce, Reactor and Netty go
+// in together, moved under our own package, so Redis works on every server and the tag stripper
+// keeps using the server's own Netty. Netty's native transports are left out: they cannot be
+// moved, and Lettuce falls back to plain Java sockets without them.
+project(":redis-libs") {
+    apply(plugin = "java-library")
+    apply(plugin = "com.gradleup.shadow")
+    tasks.withType<JavaCompile>().configureEach { options.release.set(21) }
+    dependencies {
+        "implementation"("io.lettuce:lettuce-core:$lettuce")
+        // Plain classes Netty's SSL code builds on; without them the jar cannot be shrunk.
+        "implementation"(platform("io.netty:netty-bom:4.2.17.Final"))
+        "implementation"("io.netty:netty-tcnative-classes")
+    }
+    tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar") {
+        relocate("io.netty", "com.esmpfun.antidupe.libs.netty")
+        relocate("io.lettuce", "com.esmpfun.antidupe.libs.lettuce")
+        relocate("reactor", "com.esmpfun.antidupe.libs.reactor")
+        // Shared with kotlinx-coroutines-reactive in the main jar, so it keeps its name.
+        exclude("org/reactivestreams/**")
+        exclude("io/netty/channel/epoll/**", "io/netty/channel/kqueue/**", "io/netty/channel/uring/**")
+        exclude("io/netty/incubator/**", "META-INF/native/**")
+        exclude("META-INF/io.netty.versions.properties")
+        exclude("META-INF/maven/**", "META-INF/versions/**", "META-INF/native-image/**", "module-info.class")
+        exclude("META-INF/services/reactor.blockhound.integration.BlockHoundIntegration")
+        mergeServiceFiles()
     }
 }
 
@@ -138,6 +171,7 @@ dependencies {
     implementation(project(":adapter-v1_21"))
     implementation(project(":adapter-v26_2"))
     implementation(project(":adapter-v26_4"))
+    implementation(project(":redis-libs", "shadowRuntimeElements"))
 
     proguardSpigot("org.spigotmc:spigot-api:1.21.11-R0.1-SNAPSHOT") { isTransitive = false }
     proguardLibraries("io.papermc.paper:paper-api:$paper264")
@@ -168,18 +202,13 @@ tasks.shadowJar {
     relocate("dev.faststats", "com.esmpfun.antidupe.libs.faststats")
     // org.json is the classic shaded-jar collision: whichever copy loads first wins for everybody.
     relocate("org.json", "com.esmpfun.antidupe.libs.json")
-    // Only the Redis backend uses these, so another plugin's copy must not decide how ours behaves.
+    // Our Redis code names Lettuce by its own name; :redis-libs ships it already moved.
     relocate("io.lettuce", "com.esmpfun.antidupe.libs.lettuce")
     relocate("reactor", "com.esmpfun.antidupe.libs.reactor")
 
-    // Netty is deliberately NOT relocated. The packet tag stripper works against the server's
-    // own Netty pipeline, so its types have to stay the ones the server loaded. The server
-    // provides Netty and the plugin class loader asks it first, so only the DNS modules
-    // Lettuce needs and the server lacks are ever loaded from this jar.
-    exclude {
-        it.path.startsWith("io/netty/") && !it.path.startsWith("io/netty/resolver/dns/") &&
-            !it.path.startsWith("io/netty/handler/codec/dns/")
-    }
+    // io.netty itself stays the server's: the packet tag stripper works on the server's own
+    // pipeline. Redis brings its own Netty from :redis-libs under a different name.
+    exclude("io/netty/**")
 
     exclude("META-INF/com.android.tools/**")
     exclude("META-INF/proguard/**")
@@ -212,7 +241,7 @@ val proguardJar = tasks.register<ProGuardTask>("proguardJar") {
     // JDK 21's modules: the oldest Java the jar runs on, and JDK 25 ships without jmods.
     val jmods = javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) }
         .map { it.metadata.installationPath.dir("jmods") }
-    listOf("java.base", "java.logging", "java.sql", "java.naming", "java.management", "java.net.http", "jdk.unsupported")
+    listOf("java.base", "java.logging", "java.sql", "java.naming", "java.management", "java.net.http", "jdk.unsupported", "jdk.jfr")
         .forEach { m -> libraryjars(jmods.map { it.file("$m.jmod") }) }
     libraryjars(proguardSpigot)
     libraryjars(proguardLibraries)
