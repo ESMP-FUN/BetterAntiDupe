@@ -65,4 +65,13 @@ class DeliveryAccountingTest {
         assertFalse(DeliveryBaseline.keepWatching(15000, 10000, false, true))
         assertTrue(DeliveryBaseline.keepWatching(20000, 10000, true, false))
     }
+
+    @Test
+    fun `pickup receipt accounts for items merged into the leftover stack before confirmation`() {
+        val receipt = PickupReceipt(offered = 10, remaining = 20)
+        receipt.recordMerge(12)
+        assertEquals(10, receipt.confirmed(after = 32, cancelled = false))
+        assertEquals(6, receipt.confirmed(after = 36, cancelled = false))
+        assertEquals(0, receipt.confirmed(after = 32, cancelled = true))
+    }
 }

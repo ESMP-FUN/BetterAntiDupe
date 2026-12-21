@@ -84,6 +84,8 @@ class WitnessManager(
         }
     }
 
+    class PreparedAttestation(val attestation: WitnessAttestation, internal val record: WitnessRecord)
+
     fun attestAction(
         actor: Player,
         actionId: UUID,
@@ -91,8 +93,22 @@ class WitnessManager(
         location: Location,
         itemDetails: String
     ): WitnessAttestation {
+        val prepared = prepareAttestation(actor, actionId, actionType, location, itemDetails)
+        commitAttestation(actor.uniqueId, prepared)
+        return prepared.attestation
+    }
+
+    /** Captures witness information on the actor's thread without recording it yet. */
+    fun prepareAttestation(
+        actor: Player,
+        actionId: UUID,
+        actionType: LedgerAction,
+        location: Location,
+        itemDetails: String
+    ): PreparedAttestation {
         val witnesses = getNearbyWitnesses(actor, location)
         val witnessIds = witnesses.map { it.uniqueId }
+        val now = System.currentTimeMillis()
 
         val trustLevel = when {
             witnesses.size >= verifiedThreshold -> TrustLevel.VERIFIED
@@ -104,29 +120,32 @@ class WitnessManager(
             actionId = actionId,
             actor = actor.uniqueId,
             witnesses = witnessIds,
-            timestamp = System.currentTimeMillis(),
+            timestamp = now,
             actionType = actionType,
             itemDetails = itemDetails
         )
 
         val record = WitnessRecord(
             actionId = actionId,
-            timestamp = System.currentTimeMillis(),
+            timestamp = now,
             witnessCount = witnesses.size,
             trustLevel = trustLevel
         )
-        historyFor(actor.uniqueId).add(record)
-
-        updateTrustScore(actor.uniqueId, trustLevel)
-
-        return WitnessAttestation(
+        val attestation = WitnessAttestation(
             actionId = actionId,
             actor = actor.uniqueId,
             witnesses = witnessIds,
             trustLevel = trustLevel,
             signature = signature,
-            timestamp = System.currentTimeMillis()
+            timestamp = now
         )
+        return PreparedAttestation(attestation, record)
+    }
+
+    /** Records a previously prepared attestation once the underlying action is confirmed. */
+    fun commitAttestation(actorId: UUID, prepared: PreparedAttestation) {
+        historyFor(actorId).add(prepared.record)
+        updateTrustScore(actorId, prepared.record.trustLevel)
     }
 
     private fun generateSignature(

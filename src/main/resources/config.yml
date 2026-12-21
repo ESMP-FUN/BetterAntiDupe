@@ -259,16 +259,18 @@ detection:
   # to raise an alert.
   sensitivity: 50
 
-# What to do when a hopper, dropper or crafter moves a watched item by itself,
-# with no player touching it. This is how duped goods get washed: drop them in
-# a chest, let a hopper carry them somewhere else, and pick them up looking
-# clean.
+# What to do when a hopper, dropper or hopper minecart moves a watched item by
+# itself, with no player touching it. This is how duped goods get washed: drop
+# them in a chest, let a hopper carry them somewhere else, and pick them up
+# looking clean.
 #   LOG   - write the route into the item's history so you can follow it
-#           afterwards. Nobody is stopped and nothing changes for players.
+#           afterwards (grouped to one entry per minute per destination so
+#           sorting systems do not flood history). Nobody is stopped.
 #   OFF   - ignore machine-moved items completely. Choose this if you run
 #           heavy redstone farms and want the smallest possible overhead.
-#   BLOCK - machines are not allowed to move watched items at all. Hoppers
-#           under a chest of diamond blocks simply will not pick them up.
+#   BLOCK - hoppers, droppers and hopper minecarts are not allowed to move
+#           watched items between containers or pick them up from the ground.
+#           Dispensers ejecting into the world and crafters are not blocked.
 #           This changes how the game plays, so only pick it if you mean it.
 # On Minecraft 26.4 a jukebox with a chest on top plays the music discs in that
 # chest, swapping them in and out by itself. That is allowed in every mode: the
@@ -288,7 +290,8 @@ hopper_tracking: LOG
 leaving_creative_mode: RECORD
 
 # Stop double-click "gather every matching item" from working on watched
-# items. Off by default: players use it constantly and will notice it missing.
+# items inside open containers (sorting inside your own inventory still works).
+# Off by default: players use it constantly and will notice it missing.
 # Only worth turning on if you would rather trade that convenience away.
 block_collect_to_cursor: false
 
@@ -379,10 +382,11 @@ ownership:
   # an orders menu, a crate, a grave or a kit, still carry the mark of
   # whoever had them before, or none at all. They then look the same as the
   # player's own items but will not stack with them.
-  # When this is on, the plugin gives those items the new holder's mark as
-  # they arrive and adds them to that player's record, so a diamond bought
-  # from the auction house stacks with diamonds the player mined.
-  # Items with a faked mark are left alone, so staff still get that alert.
+  # When this is on, the plugin watches menu- and command-based shops, auction
+  # houses, orders boards, crates and graves, gives those items the new holder's
+  # mark as they arrive, and records the plugin or command in /adp ledger
+  # history so a diamond bought from the auction house stacks with diamonds the
+  # player mined. Items with a faked mark are left alone for staff alerts.
   mark_plugin_deliveries: true
 
 

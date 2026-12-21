@@ -39,7 +39,7 @@ Getting alerts about players you trust? Try `30`. Want to hear about the smalles
 
 **Default:** `LOG`
 
-What to do when a hopper, dropper or crafter moves a tracked item by itself. `LOG` records the route, `BLOCK` stops machines moving tracked items at all, `OFF` ignores them. More on [What it blocks and catches](../using-it/what-it-blocks-and-catches.md).
+What to do when a hopper, dropper or hopper minecart moves a tracked item by itself. `LOG` records the route (grouped to one entry per minute per destination), `BLOCK` stops hoppers, droppers and hopper minecarts moving tracked items between containers or picking them up from the ground (dispensers ejecting into the world and crafters are not blocked), and `OFF` ignores them. Jukebox-chest disc swaps are allowed in every mode. More on [What it blocks and catches](../using-it/what-it-blocks-and-catches.md).
 
 </details>
 
@@ -59,7 +59,7 @@ What happens when someone switches out of creative mode. What they carry becomes
 
 **Default:** `false`
 
-With `true`, double-clicking an item in a chest no longer gathers every matching tracked item onto your cursor. Players use that constantly and will notice, so only turn it on if you would rather give it up.
+With `true`, double-clicking an item inside an open chest or other container no longer gathers every matching tracked item onto your cursor. Sorting inside your own inventory still works. Players use double-click gathering constantly and will notice it missing in storage, so only turn it on if you would rather give it up.
 
 </details>
 
@@ -221,7 +221,7 @@ After upgrading, check `/adp marks` now and then. Once hardly any old marks are 
 
 **Default:** `true`
 
-Items players get from other plugins (an auction house, a shop, an orders board, a crate, a grave or a kit) get the new holder's mark as they arrive, and are added to that player's record. They then stack with the player's own items. They also come off the record of whoever had them before.
+Items players get from other plugins (an auction house, a shop, an orders board, a crate, a grave or a kit) get the new holder's mark as they arrive, and are added to that player's record. This works with menu- and command-based shops, auction houses, orders boards, crates and graves, and records the plugin or command in `/adp ledger history`. They then stack with the player's own items, and come off the record of whoever had them before. Faked marks are left alone so staff still get an alert.
 
 * On: a diamond bought from the auction house stacks with diamonds the player mined.
 * Off: items from other plugins keep the mark they arrived with, and will not stack with the player's own.

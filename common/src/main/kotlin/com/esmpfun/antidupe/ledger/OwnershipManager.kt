@@ -91,6 +91,7 @@ class OwnershipManager(
         )
 
         internal fun transmuteSourceNames(materialName: String): List<String> = when {
+            materialName == "ENCHANTED_BOOK" -> listOf("BOOK")
             materialName.startsWith("NETHERITE_") && materialName.removePrefix("NETHERITE_") in SMITHED_GEAR ->
                 listOf("DIAMOND_" + materialName.removePrefix("NETHERITE_"))
             else -> emptyList()
@@ -190,6 +191,19 @@ class OwnershipManager(
     }
 
     fun getOwner(item: ItemStack): UUID? = readMark(item).trusted
+
+    /** True when [item] carries no mark or a trusted mark belonging to someone other than [owner]. */
+    fun isClaimable(item: ItemStack, owner: UUID): Boolean {
+        val mark = readMark(item)
+        return mark.state == MarkState.NONE || (mark.trusted != null && mark.trusted != owner)
+    }
+
+    /** Reports a forged mark without mutating or overwriting the item. */
+    internal fun reportForged(actor: UUID, mark: Mark, item: ItemStack) {
+        if (signer != null && mark.state == MarkState.FORGED && mark.claimed != null) {
+            onForgedMark?.invoke(actor, mark.claimed, item.clone())
+        }
+    }
 
     /** Only a signed input and its verified, inherited mark qualify for this transition. */
     internal fun recoloredBox(matrix: Array<out ItemStack?>, result: ItemStack): ItemStack? {

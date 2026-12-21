@@ -192,7 +192,7 @@ class ChainOfCustody private constructor(
     suspend fun start() {
         if (started) return
         started = true
-        plugin.server.pluginManager.registerEvents(eventHandler, plugin)
+        eventHandler.registerCoreListeners()
         eventHandler.registerPaperOnlyListeners()
         eventHandler.registerHopperListener()
         eventHandler.registerCollectBlocker()
@@ -459,6 +459,7 @@ class ChainOfCustody private constructor(
                     eventHandler.pruneAuthorizedDrops()
                     eventHandler.pruneHopperTrail()
                     reconciliationEngine.pruneMaintenance()
+                    deliveries?.pruneMaintenance()
                     // Decays transient heat only; the earned suspicion floor is untouched.
                     reconciliationEngine.decaySuspicion()
                     logger.fine("[CoC] Maintenance completed")

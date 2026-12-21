@@ -1,6 +1,7 @@
 package com.esmpfun.antidupe.ledger
 
 import org.bukkit.Material
+import java.util.UUID
 
 /**
  * How many of one material a player holds, split by mark: their own, someone else's trusted mark,
@@ -84,11 +85,106 @@ internal object BaselineHeals {
 
 /** Server event stacks have already been reduced to the amount that fits. */
 internal class PickupReceipt(val offered: Int, val remaining: Int) {
+    private val mergedIn = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun recordMerge(amount: Int) {
+        if (amount > 0) mergedIn.addAndGet(amount)
+    }
+
     fun confirmed(after: Int, cancelled: Boolean): Int =
-        if (cancelled) 0 else (offered + remaining - after).coerceIn(0, offered)
+        if (cancelled) 0 else (offered + remaining + mergedIn.get() - after).coerceIn(0, offered)
 
     // A later collector can finish the same entity before this pickup settles.
     fun finalPickup(survived: Boolean): Boolean = remaining == 0 && !survived
+}
+
+/** Deterministic ceiling planning for WorldStock settlement updates. */
+internal object WorldStockSettlement {
+    data class Plan(
+        val out: Map<Pair<UUID, Material>, Int>,
+        val back: Map<Pair<UUID, Material>, Int>
+    )
+
+    fun plan(
+        actor: UUID,
+        before: Map<Pair<UUID, Material>, Int>,
+        after: Map<Pair<UUID, Material>, Int>,
+        adjust: Map<Pair<UUID, Material>, Int>,
+        ceiling: Map<Material, Int>?
+    ): Plan {
+        val out = HashMap<Pair<UUID, Material>, Int>()
+        val back = HashMap<Pair<UUID, Material>, Int>()
+        for (key in before.keys + after.keys + adjust.keys) {
+            val d = (after[key] ?: 0) - (before[key] ?: 0) - (adjust[key] ?: 0)
+            if (d < 0) out[key] = -d else if (d > 0) back[key] = d
+        }
+        if (ceiling != null) {
+            val byMaterial = back.keys.groupBy { it.second }
+            for ((material, keys) in byMaterial) {
+                var room = (ceiling[material] ?: 0).coerceAtLeast(0)
+                val ordered = keys.sortedWith(
+                    compareBy<Pair<UUID, Material>> { it.first == actor }.thenBy { it.first.toString() }
+                )
+                for (key in ordered) {
+                    val taken = minOf(back.getValue(key), room)
+                    if (taken <= 0) back.remove(key) else back[key] = taken
+                    room -= taken
+                }
+            }
+        }
+        return Plan(out, back)
+    }
+}
+
+/** Splits creative middle-drag copies between container slots and player inventory slots. */
+internal object CreativeDragAccounting {
+    data class Copies(val topCopies: Int, val bottomCopies: Int)
+
+    fun compute(topAdded: Int, bottomAdded: Int, cursorUsed: Int): Copies {
+        val safeTop = maxOf(0, topAdded)
+        val safeBottom = maxOf(0, bottomAdded)
+        val total = maxOf(0, safeTop + safeBottom - cursorUsed)
+        val top = minOf(safeTop, total)
+        val bottom = maxOf(0, total - top)
+        return Copies(top, bottom)
+    }
+}
+
+/** Pure policy helpers for PluginDeliveries watch lifetime and baseline handling. */
+internal object DeliveryWatchPolicy {
+    const val WATCH_MS = 10_000L
+    const val COMMAND_WATCH_MS = 4_000L
+    const val HOOKED_WATCH_MS = 3_000L
+    const val IDLE_BACKOFF_AFTER_MS = 2_000L
+
+    val NON_DELIVERY_COMMANDS = setOf(
+        "help", "?", "msg", "tell", "w", "whisper", "r", "reply", "me", "say",
+        "list", "who", "tps", "mspt", "ping", "version", "ver", "plugins", "pl",
+        "seed", "spawn", "home", "sethome", "tpa", "tpaccept", "tpdeny", "back",
+        "warp", "bal", "balance", "money", "pay", "adp", "antidupe", "betterantidupe"
+    )
+
+    fun <K> mergeBaselineUpward(existing: Map<K, Int>, current: Map<K, Int>): Map<K, Int> {
+        val out = HashMap<K, Int>(existing.size + current.size)
+        for (key in existing.keys + current.keys) {
+            out[key] = maxOf(existing[key] ?: 0, current[key] ?: 0)
+        }
+        return out
+    }
+
+    fun isUnboundedActive(now: Long, unboundedUntil: Long): Boolean = now < unboundedUntil
+}
+
+/** Sideways faces perpendicular to a shelf's facing direction. */
+internal object ShelfLinkage {
+    fun sidewaysFaces(facing: org.bukkit.block.BlockFace): Pair<org.bukkit.block.BlockFace, org.bukkit.block.BlockFace>? =
+        when (facing) {
+            org.bukkit.block.BlockFace.NORTH, org.bukkit.block.BlockFace.SOUTH ->
+                org.bukkit.block.BlockFace.EAST to org.bukkit.block.BlockFace.WEST
+            org.bukkit.block.BlockFace.EAST, org.bukkit.block.BlockFace.WEST ->
+                org.bukkit.block.BlockFace.NORTH to org.bukkit.block.BlockFace.SOUTH
+            else -> null
+        }
 }
 
 /** The identity key includes the original owner and metadata. Keep the material cap too,

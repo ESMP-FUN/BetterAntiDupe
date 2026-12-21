@@ -9,6 +9,7 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **More things a player can do after leaving the server are blocked:** firing bows, crossbows and tridents, hitting mobs, enchanting, eating and drinking, and editing signs. Staff get an alert that names what was tried.
 - **Smaller permissions for helpers.** `antidupe.ledger` is split into `antidupe.ledger.view` (look things up), `antidupe.ledger.manage` (reconcile, remove, confirm, clear and accept) and `antidupe.ledger.tp` (the clickable stash teleports). `/adp update` has its own `antidupe.admin.update`. Anyone who already has `antidupe.ledger` or `antidupe.admin` keeps everything they had.
 - **Two settings for owner marks.** `ownership.accept_v1_marks` decides whether marks in the older, shorter format still count. `ownership.flag_unknown_keys_as_forged` is for servers that share items with no other server: it reports marks signed with a key the server does not know as fakes.
+- **More world item sources are recognized.** Loot from Trial Spawners and Vaults, fishing catches, piglin bartering, entity drops, dispenser ejections, piston-broken shulker boxes and dragon eggs, jukebox disc ejections, and thrown or picked up tridents are now followed cleanly. Spigot servers also track beacon payments when closing a beacon.
 
 ### Changed
 - **A clear warning when item tracking could not start.** The console used to say the plugin started fine anyway. It now shows a warning banner instead.
@@ -20,6 +21,9 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **Giving or taking away `antidupe.tag.view` takes effect within about 10 seconds,** with no relogging needed.
 - **Faster item checks.** Items without extra data are skipped straight away, and each item is read once instead of several times.
 - **Clearer settings and docs** about which settings need a restart, Creative mode, and other plugins that change items on their way to players.
+- **Double-click gather blocking only applies inside open containers,** so players can still double-click to sort their own inventory.
+- **Hopper history entries include the source container** and no longer pause player balance checks. Moving hopper minecarts are tracked per minecart rather than per block coordinate, and jukebox-chest disc swaps are allowed in every mode.
+- **Faster inventory scans** when moving items in chests, stations, and plugin menus. Idle plugin menus are checked less often.
 
 ### Fixed
 - **On Redis, a balance above about 2.1 billion read as zero.**
@@ -41,6 +45,14 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **The mark-signing key file** is created readable by the server owner only, and broken lines in it are reported with their line number instead of being skipped.
 - **Hidden marks were missed in some packets on 26.3 and newer,** and sending items to players is safer on newer Java versions and during `/reload`.
 - **Sulfur cube problems on newer or unsupported server builds** are now reported once instead of silently turning the check off.
+- **Leaving the server or dying in the same moment as clicking a container or station** now settles the pending move first, so items are not left unmarked on disk or counted off the record twice.
+- **Fake marks are never overwritten** when taking items from containers, picking up dropped items, or leaving Creative mode.
+- **Enchanting a signed book into an enchanted book** no longer triggers a fake-mark warning, and lapis used while enchanting is counted when tracked.
+- **Items that merge on the ground** keep track of both thrown and dropped counts so partial pickups and mixed stacks settle accurately.
+- **Death drops with Curse of Vanishing or grave plugins** are taken off the player's record cleanly, and loot placed inside chests no longer counts as a loose ground drop.
+- **Item frames, pots, lecterns, shelves, and placed entities** handle Creative mode, sneaking, unpowered neighbor shelves, hoppers under pots, TNT or projectile breaks, and non-stored entity items accurately.
+- **Commands unrelated to item deliveries** (such as `/help` or `/msg`) no longer extend plugin delivery watches, and split or multi-grave deliveries from shop and grave plugins keep accurate counts.
+- **Full-inventory crafting and station clicks** keep stacking cleanly when the cursor already holds an unmarked or differently marked stack, and nested tracked outputs are counted.
 
 ## [4.11.0] - 2026-12-21
 

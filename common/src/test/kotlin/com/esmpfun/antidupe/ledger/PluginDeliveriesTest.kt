@@ -1,0 +1,285 @@
+package com.esmpfun.antidupe.ledger
+
+import com.esmpfun.antidupe.platform.PlatformScheduler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.bukkit.GameMode
+import org.bukkit.Location
+import org.bukkit.Material
+import org.bukkit.NamespacedKey
+import org.bukkit.Server
+import org.bukkit.World
+import org.bukkit.entity.Entity
+import org.bukkit.entity.Player
+import org.bukkit.event.inventory.InventoryType
+import org.bukkit.event.player.PlayerCommandPreprocessEvent
+import org.bukkit.inventory.Inventory
+import org.bukkit.inventory.InventoryView
+import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.PlayerInventory
+import org.bukkit.inventory.meta.BundleMeta
+import org.bukkit.inventory.meta.ItemMeta
+import org.bukkit.persistence.PersistentDataContainer
+import org.bukkit.persistence.PersistentDataType
+import org.bukkit.plugin.Plugin
+import java.lang.reflect.Proxy
+import java.util.UUID
+import java.util.logging.Logger
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class PluginDeliveriesTest {
+
+    private companion object {
+        inline fun <reified T> proxy(crossinline call: (String, Array<out Any?>) -> Any?): T =
+            Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { self, m, args ->
+                when (m.name) {
+                    "equals" -> self === args?.firstOrNull()
+                    "hashCode" -> System.identityHashCode(self)
+                    "toString" -> "${T::class.java.simpleName}Proxy"
+                    else -> call(m.name, args ?: emptyArray())
+                }
+            } as T
+    }
+
+    private class FakeStack(
+        private val mat: Material,
+        private var count: Int = 1,
+        private val maxStack: Int = 64,
+        val tags: MutableMap<NamespacedKey, String> = mutableMapOf(),
+        var bundleItems: MutableList<ItemStack>? = null,
+    ) : ItemStack() {
+        override fun getType(): Material = mat
+        override fun getAmount(): Int = count
+        override fun setAmount(amount: Int) { count = amount }
+        override fun getMaxStackSize(): Int = maxStack
+        override fun hasItemMeta(): Boolean = tags.isNotEmpty() || bundleItems != null
+        override fun clone(): FakeStack = FakeStack(mat, count, maxStack, tags.toMutableMap(), bundleItems?.map { it.clone() }?.toMutableList())
+        override fun isSimilar(stack: ItemStack?): Boolean = stack is FakeStack && stack.mat == mat && stack.tags == tags
+        override fun equals(other: Any?): Boolean = other is FakeStack && other.mat == mat && other.count == count && other.tags == tags && other.bundleItems == bundleItems
+        override fun hashCode(): Int = 31 * (31 * mat.hashCode() + count) + tags.hashCode()
+        override fun getItemMeta(): ItemMeta {
+            val data = tags.toMutableMap()
+            var bundle = bundleItems?.map { it.clone() }?.toMutableList()
+            val pdc = proxy<PersistentDataContainer> { m, a ->
+                when (m) {
+                    "get" -> data[a[0] as NamespacedKey]
+                    "set" -> { data[a[0] as NamespacedKey] = a[2] as String; null }
+                    "remove" -> { data.remove(a[0] as NamespacedKey); null }
+                    "getKeys" -> data.keys
+                    "has" -> data.containsKey(a[0] as NamespacedKey)
+                    else -> null
+                }
+            }
+            return if (bundle != null) {
+                proxy<BundleMeta> { m, a ->
+                    when (m) {
+                        "getPersistentDataContainer" -> pdc
+                        "getItems" -> bundle!!.toList()
+                        "setItems" -> {
+                            @Suppress("UNCHECKED_CAST")
+                            bundle = (a[0] as List<ItemStack>).map { it.clone() }.toMutableList()
+                            null
+                        }
+                        else -> null
+                    }
+                }
+            } else {
+                proxy { m, _ -> if (m == "getPersistentDataContainer") pdc else null }
+            }
+        }
+        override fun setItemMeta(meta: ItemMeta?): Boolean {
+            tags.clear()
+            meta?.persistentDataContainer?.let { pdc ->
+                for (k in pdc.keys) pdc.get(k, PersistentDataType.STRING)?.let { tags[k] = it }
+            }
+            if (meta is BundleMeta) bundleItems = meta.items.map { it.clone() }.toMutableList()
+            return true
+        }
+    }
+
+    private class ManualBackend : PlatformScheduler.Backend {
+        override val isFolia: Boolean = false
+        override val platformName: String = "Paper"
+        val pendingLater = mutableListOf<Runnable>()
+        override fun ownsMainThread(): Boolean = true
+        override fun ownsEntity(entity: Entity): Boolean = true
+        override fun ownsLocation(location: Location): Boolean = true
+        override fun scheduleMain(plugin: Plugin, task: Runnable) { task.run() }
+        override fun scheduleEntity(plugin: Plugin, entity: Entity, task: Runnable, onRetired: Runnable?): Boolean {
+            task.run()
+            return true
+        }
+        override fun scheduleEntityLater(plugin: Plugin, entity: Entity, delayTicks: Long, task: Runnable, onRetired: Runnable?): Boolean {
+            pendingLater.add(task)
+            return true
+        }
+        override fun scheduleLocation(plugin: Plugin, location: Location, task: Runnable) { task.run() }
+        override fun scheduleLocationLater(plugin: Plugin, location: Location, delayTicks: Long, task: Runnable) {}
+        override fun scheduleAsync(plugin: Plugin, task: Runnable) { task.run() }
+        fun runNext() {
+            if (pendingLater.isNotEmpty()) pendingLater.removeAt(0).run()
+        }
+    }
+
+    @Test
+    fun `non-delivery commands are ignored and cannot start or extend a watch`() {
+        val logger = Logger.getAnonymousLogger()
+        val server = proxy<Server> { m, _ -> if (m == "getOnlinePlayers") emptyList<Player>() else null }
+        val plugin = proxy<Plugin> { m, _ ->
+            when (m) {
+                "isEnabled" -> true
+                "getLogger" -> logger
+                "getServer" -> server
+                else -> null
+            }
+        }
+        val world = proxy<World> { m, _ -> if (m == "getName") "world" else null }
+        val loc = Location(world, 0.0, 64.0, 0.0)
+        val backend = ManualBackend()
+        val scheduler = PlatformScheduler(plugin, backend, logger)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val storage = MemoryLedgerStorage(logger)
+            val ownership = OwnershipManager(plugin, primaryKey = NamespacedKey("betterantidupe", "adp_owner"))
+            val deliveries = PluginDeliveries(plugin, storage, ownership, setOf(Material.DIAMOND_BLOCK), SettleTracker(), scope, scheduler, logger, null)
+            val emptyTop = proxy<Inventory> { m, _ ->
+                when (m) {
+                    "getType" -> InventoryType.CRAFTING
+                    "getSize" -> 5
+                    "getItem" -> null
+                    "getContents" -> arrayOfNulls<ItemStack>(5)
+                    else -> null
+                }
+            }
+            val view = proxy<InventoryView> { m, _ -> if (m == "getTopInventory") emptyTop else null }
+            val inv = proxy<PlayerInventory> { m, _ ->
+                when (m) {
+                    "getSize" -> 41
+                    "getContents" -> arrayOfNulls<ItemStack>(41)
+                    "getStorageContents" -> arrayOfNulls<ItemStack>(36)
+                    else -> null
+                }
+            }
+            val player = proxy<Player> { m, _ ->
+                when (m) {
+                    "getUniqueId" -> UUID.randomUUID()
+                    "getName" -> "Alice"
+                    "getGameMode" -> GameMode.SURVIVAL
+                    "isOnline" -> true
+                    "getServer" -> server
+                    "getLocation" -> loc
+                    "getInventory" -> inv
+                    "getOpenInventory" -> view
+                    "getItemOnCursor" -> FakeStack(Material.AIR, 0)
+                    else -> null
+                }
+            }
+
+            deliveries.onCommand(PlayerCommandPreprocessEvent(player, "/help"))
+            deliveries.onCommand(PlayerCommandPreprocessEvent(player, "/msg Bob hi"))
+            deliveries.onCommand(PlayerCommandPreprocessEvent(player, "/adp status"))
+            assertTrue(backend.pendingLater.isEmpty())
+
+            deliveries.onCommand(PlayerCommandPreprocessEvent(player, "/ah"))
+            assertEquals(1, backend.pendingLater.size)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `DeliveryWatchPolicy merges baselines upward and isolates unbounded window`() {
+        val merged = DeliveryWatchPolicy.mergeBaselineUpward(
+            mapOf("a" to 2, "b" to 5),
+            mapOf("a" to 4, "b" to 3, "c" to 1),
+        )
+        assertEquals(mapOf("a" to 4, "b" to 5, "c" to 1), merged)
+        assertTrue(DeliveryWatchPolicy.isUnboundedActive(1000L, 1001L))
+        assertFalse(DeliveryWatchPolicy.isUnboundedActive(1001L, 1001L))
+    }
+
+    @Test
+    fun `oversized split claim updates the split slot and accounts nested items`() {
+        val logger = Logger.getAnonymousLogger()
+        val server = proxy<Server> { m, _ -> if (m == "getOnlinePlayers") emptyList<Player>() else null }
+        val plugin = proxy<Plugin> { m, _ ->
+            when (m) {
+                "isEnabled" -> true
+                "getLogger" -> logger
+                "getServer" -> server
+                else -> null
+            }
+        }
+        val world = proxy<World> { m, _ -> if (m == "getName") "world" else null }
+        val loc = Location(world, 0.0, 64.0, 0.0)
+        val backend = ManualBackend()
+        val scheduler = PlatformScheduler(plugin, backend, logger)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val storage = MemoryLedgerStorage(logger)
+            val ownership = OwnershipManager(plugin, primaryKey = NamespacedKey("betterantidupe", "adp_owner"))
+            val deliveries = PluginDeliveries(plugin, storage, ownership, setOf(Material.DIAMOND_BLOCK), SettleTracker(), scope, scheduler, logger, null)
+            val alice = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(36)
+            val existingOwn = FakeStack(Material.DIAMOND_BLOCK, 10)
+            ownership.setOwner(existingOwn, alice)
+            slots[0] = existingOwn
+            val unmarked = FakeStack(Material.DIAMOND_BLOCK, 5)
+            slots[1] = unmarked
+
+            val emptyTop = proxy<Inventory> { m, _ ->
+                when (m) {
+                    "getType" -> InventoryType.CRAFTING
+                    "getSize" -> 5
+                    "getItem" -> null
+                    "getContents" -> arrayOfNulls<ItemStack>(5)
+                    else -> null
+                }
+            }
+            val view = proxy<InventoryView> { m, _ -> if (m == "getTopInventory") emptyTop else null }
+            val inv = proxy<PlayerInventory> { m, a ->
+                when (m) {
+                    "getSize" -> slots.size
+                    "getContents" -> slots
+                    "getStorageContents" -> slots
+                    "getItem" -> slots[a[0] as Int]
+                    "setItem" -> { slots[a[0] as Int] = a[1] as ItemStack?; null }
+                    "firstEmpty" -> slots.indexOfFirst { it == null || it.type.isAir }
+                    else -> null
+                }
+            }
+            val player = proxy<Player> { m, _ ->
+                when (m) {
+                    "getUniqueId" -> alice
+                    "getName" -> "Alice"
+                    "getGameMode" -> GameMode.SURVIVAL
+                    "isOnline" -> true
+                    "getServer" -> server
+                    "getLocation" -> loc
+                    "getInventory" -> inv
+                    "getOpenInventory" -> view
+                    "getItemOnCursor" -> FakeStack(Material.AIR, 0)
+                    else -> null
+                }
+            }
+            // Start /ah watch with 10 own + 5 unmarked -> then add 2 more unmarked so allowed = 2.
+            deliveries.onCommand(PlayerCommandPreprocessEvent(player, "/ah"))
+            slots[1] = FakeStack(Material.DIAMOND_BLOCK, 7)
+            backend.runNext()
+
+            // Remainder (5) stays unmarked in slot 1; split (2) was claimed and merged into slot 0 (10 -> 12).
+            assertEquals(12, slots[0]?.amount)
+            assertEquals(alice, ownership.getOwner(slots[0]!!))
+            assertEquals(5, slots[1]?.amount)
+            assertEquals(null, ownership.getOwner(slots[1]!!))
+            assertEquals(null, slots[2])
+        } finally {
+            scope.cancel()
+        }
+    }
+}

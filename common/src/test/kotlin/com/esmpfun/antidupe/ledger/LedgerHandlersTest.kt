@@ -1,0 +1,686 @@
+package com.esmpfun.antidupe.ledger
+
+import com.esmpfun.antidupe.platform.PlatformScheduler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.bukkit.GameMode
+import org.bukkit.Location
+import org.bukkit.Material
+import org.bukkit.NamespacedKey
+import org.bukkit.Server
+import org.bukkit.World
+import org.bukkit.block.Block
+import org.bukkit.block.BlockFace
+import org.bukkit.block.BlockState
+import org.bukkit.block.Jukebox
+import org.bukkit.block.data.Directional
+import org.bukkit.block.data.Powerable
+import org.bukkit.enchantments.Enchantment
+import org.bukkit.entity.Entity
+import org.bukkit.entity.EntityType
+import org.bukkit.entity.Item
+import org.bukkit.entity.ItemFrame
+import org.bukkit.entity.Player
+import org.bukkit.entity.Projectile
+import org.bukkit.entity.TNTPrimed
+import org.bukkit.event.block.Action
+import org.bukkit.event.block.BlockDropItemEvent
+import org.bukkit.event.entity.EntityDamageByEntityEvent
+import org.bukkit.event.entity.EntityDamageEvent
+import org.bukkit.event.entity.EntityPlaceEvent
+import org.bukkit.event.entity.PlayerDeathEvent
+import org.bukkit.event.hanging.HangingBreakEvent
+import org.bukkit.event.inventory.CraftItemEvent
+import org.bukkit.event.inventory.InventoryAction
+import org.bukkit.event.inventory.InventoryClickEvent
+import org.bukkit.event.inventory.InventoryMoveItemEvent
+import org.bukkit.event.inventory.InventoryType
+import org.bukkit.event.player.PlayerInteractEvent
+import org.bukkit.event.player.PlayerItemConsumeEvent
+import org.bukkit.event.player.PlayerQuitEvent
+import org.bukkit.event.world.LootGenerateEvent
+import org.bukkit.inventory.CraftingInventory
+import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.Inventory
+import org.bukkit.inventory.InventoryHolder
+import org.bukkit.inventory.InventoryView
+import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.PlayerInventory
+import org.bukkit.inventory.Recipe
+import org.bukkit.inventory.meta.ItemMeta
+import org.bukkit.loot.LootContext
+import org.bukkit.loot.LootTable
+import org.bukkit.persistence.PersistentDataContainer
+import org.bukkit.persistence.PersistentDataType
+import org.bukkit.plugin.Plugin
+import java.lang.reflect.Proxy
+import java.util.UUID
+import java.util.logging.Logger
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class LedgerHandlersTest {
+
+    private companion object {
+        inline fun <reified T> proxy(crossinline call: (String, Array<out Any?>) -> Any?): T =
+            Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { self, m, args ->
+                when (m.name) {
+                    "equals" -> self === args?.firstOrNull()
+                    "hashCode" -> System.identityHashCode(self)
+                    "toString" -> "${T::class.java.simpleName}Proxy"
+                    else -> call(m.name, args ?: emptyArray())
+                }
+            } as T
+    }
+
+    private class FakeStack(
+        private val mat: Material,
+        private var count: Int = 1,
+        private val maxStack: Int = 64,
+        val tags: MutableMap<NamespacedKey, String> = mutableMapOf(),
+        val enchants: MutableMap<Enchantment, Int> = mutableMapOf(),
+    ) : ItemStack() {
+        override fun getType(): Material = mat
+        override fun getAmount(): Int = count
+        override fun setAmount(amount: Int) { count = amount }
+        override fun getMaxStackSize(): Int = maxStack
+        override fun hasItemMeta(): Boolean = tags.isNotEmpty() || enchants.isNotEmpty()
+        override fun clone(): FakeStack = FakeStack(mat, count, maxStack, tags.toMutableMap(), enchants.toMutableMap())
+        override fun isSimilar(stack: ItemStack?): Boolean = stack is FakeStack && stack.mat == mat && stack.tags == tags
+        override fun getItemMeta(): ItemMeta {
+            val data = tags.toMutableMap()
+            val enc = enchants.toMutableMap()
+            val pdc = proxy<PersistentDataContainer> { m, a ->
+                when (m) {
+                    "get" -> data[a[0] as NamespacedKey]
+                    "set" -> { data[a[0] as NamespacedKey] = a[2] as String; null }
+                    "remove" -> { data.remove(a[0] as NamespacedKey); null }
+                    "getKeys" -> data.keys
+                    "has" -> data.containsKey(a[0] as NamespacedKey)
+                    else -> null
+                }
+            }
+            return proxy { m, _ ->
+                when (m) {
+                    "getPersistentDataContainer" -> pdc
+                    "getEnchants" -> enc
+                    else -> null
+                }
+            }
+        }
+        override fun setItemMeta(meta: ItemMeta?): Boolean {
+            tags.clear()
+            meta?.persistentDataContainer?.let { pdc ->
+                for (k in pdc.keys) pdc.get(k, PersistentDataType.STRING)?.let { tags[k] = it }
+            }
+            return true
+        }
+    }
+
+    private class ManualBackend : PlatformScheduler.Backend {
+        override val isFolia: Boolean = false
+        override val platformName: String = "Paper"
+        val pendingLater = mutableListOf<Runnable>()
+        override fun ownsMainThread(): Boolean = true
+        override fun ownsEntity(entity: Entity): Boolean = true
+        override fun ownsLocation(location: Location): Boolean = true
+        override fun scheduleMain(plugin: Plugin, task: Runnable) { task.run() }
+        override fun scheduleEntity(plugin: Plugin, entity: Entity, task: Runnable, onRetired: Runnable?): Boolean {
+            task.run()
+            return true
+        }
+        override fun scheduleEntityLater(plugin: Plugin, entity: Entity, delayTicks: Long, task: Runnable, onRetired: Runnable?): Boolean {
+            pendingLater.add(task)
+            return true
+        }
+        override fun scheduleLocation(plugin: Plugin, location: Location, task: Runnable) { task.run() }
+        override fun scheduleLocationLater(plugin: Plugin, location: Location, delayTicks: Long, task: Runnable) {
+            pendingLater.add(task)
+        }
+        override fun scheduleAsync(plugin: Plugin, task: Runnable) { task.run() }
+        fun runAllLater() {
+            val copy = pendingLater.toList()
+            pendingLater.clear()
+            copy.forEach { it.run() }
+        }
+    }
+
+    private class Harness(tracked: Set<Material> = setOf(Material.DIAMOND_BLOCK, Material.NETHERITE_INGOT, Material.ENCHANTED_GOLDEN_APPLE, Material.BOOK, Material.ENCHANTED_BOOK, Material.LAPIS_LAZULI, Material.ARMOR_STAND)) {
+        val logger = Logger.getAnonymousLogger()
+        val server = proxy<Server> { _, _ -> null }
+        val plugin = proxy<Plugin> { m, _ ->
+            when (m) {
+                "isEnabled" -> true
+                "getLogger" -> logger
+                "getServer" -> server
+                else -> null
+            }
+        }
+        val world = proxy<World> { m, _ ->
+            when (m) {
+                "getName" -> "world"
+                "getFullTime" -> 100L
+                else -> null
+            }
+        }
+        val loc = Location(world, 10.0, 64.0, 10.0)
+        val backend = ManualBackend()
+        val scheduler = PlatformScheduler(plugin, backend, logger)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val storage = MemoryLedgerStorage(logger)
+        val signer = MarkSigner(listOf(ByteArray(32) { (it + 3).toByte() }))
+        val ownerKey = NamespacedKey("betterantidupe", "adp_owner")
+        val ownership = OwnershipManager(plugin, primaryKey = ownerKey, signer = signer, acceptUnsigned = false)
+        val witness = WitnessManager(plugin, onlinePlayerCount = { 1 })
+        val settle = SettleTracker()
+        val deficits = mutableListOf<Triple<UUID, Material, Int>>()
+        val worldStock = WorldStock(storage, { 1 }, logger) { _, owner, mat, deficit, _ ->
+            deficits.add(Triple(owner, mat, deficit))
+        }.also { it.ready = true }
+        val suspicion = SuspicionManager(50)
+        val engine = ReconciliationEngine(plugin, storage, ownership, tracked, emptyMap(), logger, scope, scheduler, suspicion, 0L, emptyMap(), 1, settle)
+        val forgedEvents = mutableListOf<UUID>()
+        val core = LedgerFlowCore(
+            plugin, storage, ownership, engine, witness, tracked, logger, scope, scheduler,
+            reconcileOnPickup = false, reconcileOnInventoryClose = false, flagSuspiciousPatterns = false,
+            hopperMode = LedgerEventHandler.HopperMode.LOG, blockCollectToCursor = true,
+            settle = settle, worldStock = worldStock,
+        )
+        val containerStation = ContainerStationListener(core)
+        val hopperAutomation = HopperAutomationListener(core)
+        val dropsAndPickups = DropsAndPickupsListener(core)
+        val worldAndEntity = WorldAndEntityListener(core)
+
+        init {
+            ownership.onForgedMark = { _, claimed, _ -> forgedEvents.add(claimed) }
+        }
+
+        fun close() = scope.cancel()
+
+        fun fakePlayer(id: UUID, name: String, slots: Array<ItemStack?> = arrayOfNulls(41), mode: GameMode = GameMode.SURVIVAL): Pair<Player, PlayerInventory> {
+            var cursor: ItemStack = FakeStack(Material.AIR, 0)
+            val emptyTop = proxy<Inventory> { m, _ ->
+                when (m) {
+                    "getType" -> InventoryType.CRAFTING
+                    "getSize" -> 5
+                    "getItem" -> null
+                    "getContents" -> arrayOfNulls<ItemStack>(5)
+                    else -> null
+                }
+            }
+            val view = proxy<InventoryView> { m, _ -> if (m == "getTopInventory") emptyTop else null }
+            val inv = proxy<PlayerInventory> { m, a ->
+                when (m) {
+                    "getSize" -> slots.size
+                    "getContents" -> slots
+                    "getStorageContents" -> slots.copyOfRange(0, minOf(36, slots.size))
+                    "getItem" -> {
+                        val arg = a.firstOrNull()
+                        when (arg) {
+                            is Int -> slots.getOrNull(arg)
+                            EquipmentSlot.HAND -> slots[0]
+                            EquipmentSlot.OFF_HAND -> slots.getOrNull(40)
+                            else -> null
+                        }
+                    }
+                    "setItem" -> { slots[a[0] as Int] = a[1] as ItemStack?; null }
+                    "firstEmpty" -> slots.indexOfFirst { it == null || it.type.isAir }
+                    "getItemInMainHand" -> slots[0] ?: FakeStack(Material.AIR, 0)
+                    "getItemInOffHand" -> slots.getOrNull(40) ?: FakeStack(Material.AIR, 0)
+                    else -> null
+                }
+            }
+            val player = proxy<Player> { m, a ->
+                when (m) {
+                    "getUniqueId" -> id
+                    "getName" -> name
+                    "getGameMode" -> mode
+                    "isOnline" -> true
+                    "isSneaking" -> false
+                    "getWorld" -> world
+                    "getLocation" -> loc
+                    "getInventory" -> inv
+                    "getOpenInventory" -> view
+                    "getItemOnCursor" -> cursor
+                    "setItemOnCursor" -> { cursor = (a[0] as? ItemStack) ?: FakeStack(Material.AIR, 0); null }
+                    "hasPermission" -> false
+                    else -> null
+                }
+            }
+            return player to inv
+        }
+    }
+
+    @Test
+    fun `retagTaken preserves forged marks and splits oversized cursor`() {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val victim = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            val sigKey = OwnershipKeys.signatureKeyFor(h.ownerKey)
+            val forged = FakeStack(Material.DIAMOND_BLOCK, 2, tags = mutableMapOf(h.ownerKey to victim.toString(), sigKey to "bad:sig"))
+            slots[0] = forged
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            player.setItemOnCursor(FakeStack(Material.DIAMOND_BLOCK, 5))
+
+            val res = h.core.retagTaken(player, Material.DIAMOND_BLOCK, 3)
+            assertEquals(3, res.retagged)
+            assertEquals(2, player.itemOnCursor.amount)
+            assertNull(h.ownership.getOwner(player.itemOnCursor))
+            val split = slots[1]
+            assertNotNull(split)
+            assertEquals(3, split.amount)
+            assertEquals(alice, h.ownership.getOwner(split))
+            // Forged stack in slot 0 is visited next, reported, and left intact.
+            player.setItemOnCursor(FakeStack(Material.AIR, 0))
+            val res2 = h.core.retagTaken(player, Material.DIAMOND_BLOCK, 2)
+            assertEquals(0, res2.retagged)
+            assertEquals(OwnershipManager.MarkState.FORGED, h.ownership.readMark(forged).state)
+            assertEquals(listOf(victim), h.forgedEvents)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onQuitSettle flushes pending side diff before disconnect`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            h.core.scheduleSideDiff(player, setOf(Material.DIAMOND_BLOCK), "SHELF", h.loc, mapOf(Material.DIAMOND_BLOCK to 4), isEntity = false)
+            slots[0] = FakeStack(Material.DIAMOND_BLOCK, 2)
+
+            h.dropsAndPickups.onQuitSettle(PlayerQuitEvent(player, null as String?))
+            assertEquals(alice, h.ownership.getOwner(slots[0]!!))
+            assertEquals(2, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+            assertTrue(h.core.pendingSides.isEmpty())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onLootGenerate skips container loot and authorizes ground loot with table key`() {
+        val h = Harness()
+        try {
+            val table = proxy<LootTable> { m, _ -> if (m == "getKey") NamespacedKey.minecraft("chests/bastion_treasure") else null }
+            val ctx = LootContext.Builder(h.loc).build()
+            val holder = proxy<InventoryHolder> { _, _ -> null }
+            val containerEvent = LootGenerateEvent(h.world, null, holder, table, ctx, mutableListOf<ItemStack>(FakeStack(Material.DIAMOND_BLOCK, 4)), false)
+            h.dropsAndPickups.onLootGenerate(containerEvent)
+            assertEquals(0, h.core.dropRegistry.chunkCount())
+
+            val entity = proxy<Entity> { m, _ -> if (m == "getLocation") h.loc else null }
+            val groundEvent = LootGenerateEvent(h.world, entity, null, table, ctx, mutableListOf<ItemStack>(FakeStack(Material.DIAMOND_BLOCK, 4)), false)
+            h.dropsAndPickups.onLootGenerate(groundEvent)
+            val match = h.core.dropRegistry.matchPickup(Material.DIAMOND_BLOCK, 4, h.loc)
+            assertNotNull(match)
+            assertEquals(0, match.excess)
+            assertEquals(listOf("LOOT_TABLE:chests/bastion_treasure"), match.sourceContexts)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onConsume skips creative mode and records window loss in survival`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val (creative, _) = h.fakePlayer(alice, "Alice", mode = GameMode.CREATIVE)
+            val apple = FakeStack(Material.ENCHANTED_GOLDEN_APPLE, 1)
+            h.ownership.setOwner(apple, alice)
+            h.dropsAndPickups.onConsume(PlayerItemConsumeEvent(creative, apple, EquipmentSlot.HAND))
+            assertEquals(0, h.storage.getBalance(alice, Material.ENCHANTED_GOLDEN_APPLE))
+
+            val (survival, _) = h.fakePlayer(alice, "Alice", mode = GameMode.SURVIVAL)
+            val window = LedgerFlowCore.SideWindow()
+            h.core.openWindow(alice, window)
+            h.dropsAndPickups.onConsume(PlayerItemConsumeEvent(survival, apple, EquipmentSlot.HAND))
+            assertEquals(-1, h.storage.getBalance(alice, Material.ENCHANTED_GOLDEN_APPLE))
+            assertEquals(-1, window.adjust[Material.ENCHANTED_GOLDEN_APPLE]?.own)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onCraft skips pre-tagging when cursor holds unmarked matching stack`() {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val unmarkedCursor = FakeStack(Material.DIAMOND_BLOCK, 2)
+            val result = FakeStack(Material.DIAMOND_BLOCK, 1)
+            var slotItem: ItemStack? = result
+            val inv = proxy<CraftingInventory> { m, a ->
+                when (m) {
+                    "getType" -> InventoryType.WORKBENCH
+                    "getSize" -> 10
+                    "getMatrix" -> arrayOfNulls<ItemStack>(9)
+                    "getResult" -> result
+                    "getItem" -> slotItem
+                    "setItem" -> { slotItem = a.getOrNull(1) as? ItemStack; null }
+                    else -> null
+                }
+            }
+            val view = proxy<InventoryView> { m, a ->
+                when (m) {
+                    "getTopInventory" -> inv
+                    "getPlayer" -> player
+                    "getType" -> InventoryType.WORKBENCH
+                    "getCursor" -> unmarkedCursor
+                    "getInventory" -> inv
+                    "getItem" -> slotItem
+                    "setItem" -> { slotItem = a.getOrNull(1) as? ItemStack; null }
+                    "convertSlot" -> 0
+                    else -> null
+                }
+            }
+            val recipe = proxy<Recipe> { m, _ -> if (m == "getResult") result else null }
+            val event = CraftItemEvent(recipe, view, InventoryType.SlotType.RESULT, 0, org.bukkit.event.inventory.ClickType.LEFT, InventoryAction.PICKUP_ALL)
+            event.currentItem = result
+            h.containerStation.onCraft(event)
+            // Must stay unmarked so clicking onto the unmarked cursor stacks properly.
+            assertNull(h.ownership.getOwner(slotItem!!))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `HopperLogListener does not touch SettleTracker and HopperBlockListener exempts jukebox`() {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val stack = FakeStack(Material.DIAMOND_BLOCK, 1)
+            h.ownership.setOwner(stack, alice)
+            val chest = proxy<Inventory> { m, _ ->
+                when (m) {
+                    "getType" -> InventoryType.CHEST
+                    "getLocation" -> h.loc
+                    "getHolder" -> null
+                    else -> null
+                }
+            }
+            val hopper = proxy<Inventory> { m, _ ->
+                when (m) {
+                    "getType" -> InventoryType.HOPPER
+                    "getLocation" -> h.loc
+                    "getHolder" -> null
+                    else -> null
+                }
+            }
+            val jukebox = proxy<Inventory> { m, _ ->
+                when (m) {
+                    "getType" -> InventoryType.JUKEBOX
+                    "getLocation" -> h.loc
+                    "getHolder" -> null
+                    else -> null
+                }
+            }
+
+            val beforeVersion = h.settle.version(alice)
+            val logListener = h.hopperAutomation.createModeListener()!!
+            val logMethod = logListener.javaClass.getMethod("onMove", InventoryMoveItemEvent::class.java)
+            logMethod.invoke(logListener, InventoryMoveItemEvent(chest, stack, hopper, true))
+            assertEquals(beforeVersion, h.settle.version(alice))
+            assertFalse(h.settle.isSettling(alice))
+
+            val blockCore = LedgerFlowCore(
+                h.plugin, h.storage, h.ownership, h.engine, h.witness, setOf(Material.DIAMOND_BLOCK),
+                h.logger, h.scope, h.scheduler, false, false, false,
+                LedgerEventHandler.HopperMode.BLOCK, false, h.settle, h.worldStock,
+            )
+            val blockListener = HopperAutomationListener(blockCore).createModeListener()!!
+            val blockMethod = blockListener.javaClass.getMethod("onMove", InventoryMoveItemEvent::class.java)
+            val jukeboxEvent = InventoryMoveItemEvent(chest, stack, jukebox, true)
+            blockMethod.invoke(blockListener, jukeboxEvent)
+            assertFalse(jukeboxEvent.isCancelled)
+            val hopperEvent = InventoryMoveItemEvent(chest, stack, hopper, true)
+            blockMethod.invoke(blockListener, hopperEvent)
+            assertTrue(hopperEvent.isCancelled)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onBlockDropItem skips forged mark without authorizing MINE`() {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val victim = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val sigKey = OwnershipKeys.signatureKeyFor(h.ownerKey)
+            val forged = FakeStack(Material.DIAMOND_BLOCK, 1, tags = mutableMapOf(h.ownerKey to victim.toString(), sigKey to "bad:sig"))
+            val itemEntity = proxy<Item> { m, _ ->
+                when (m) {
+                    "getItemStack" -> forged
+                    "getLocation" -> h.loc
+                    else -> null
+                }
+            }
+            val blockState = proxy<BlockState> { m, _ -> if (m == "getType") Material.DECORATED_POT else null }
+            val block = proxy<Block> { m, _ ->
+                when (m) {
+                    "getLocation" -> h.loc
+                    "getType" -> Material.DECORATED_POT
+                    else -> null
+                }
+            }
+            h.dropsAndPickups.onBlockDropItem(BlockDropItemEvent(block, blockState, player, mutableListOf(itemEntity)))
+            assertEquals(OwnershipManager.MarkState.FORGED, h.ownership.readMark(forged).state)
+            assertEquals(0, h.core.dropRegistry.chunkCount())
+            assertEquals(listOf(victim), h.forgedEvents)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onEntityPlace checks event hand only and does not inflate WorldStock`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            val stand = FakeStack(Material.ARMOR_STAND, 1)
+            h.ownership.setOwner(stand, alice)
+            slots[0] = stand
+            slots[40] = FakeStack(Material.DIAMOND_BLOCK, 1)
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            val entity = proxy<Entity> { m, _ ->
+                when (m) {
+                    "getType" -> EntityType.ARMOR_STAND
+                    "getLocation" -> h.loc
+                    else -> null
+                }
+            }
+            val block = proxy<Block> { m, _ -> if (m == "getLocation") h.loc else null }
+            h.worldAndEntity.onEntityPlace(EntityPlaceEvent(entity, player, block, BlockFace.UP, EquipmentSlot.HAND))
+            slots[0] = null
+            h.backend.runAllLater()
+            assertEquals(-1, h.storage.getBalance(alice, Material.ARMOR_STAND))
+            assertEquals(0, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+            assertEquals(0, h.storage.adjustWorldStock(alice, Material.ARMOR_STAND, 0))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onFrameDamageByPlayer draws down in creative and resolves TNT source`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val item = FakeStack(Material.DIAMOND_BLOCK, 1)
+            h.ownership.setOwner(item, alice)
+            h.worldStock.out(mapOf((alice to Material.DIAMOND_BLOCK) to 1))
+            val frame = proxy<ItemFrame> { m, _ ->
+                when (m) {
+                    "getUniqueId" -> UUID.randomUUID()
+                    "isFixed" -> false
+                    "getItem" -> item
+                    "getLocation" -> h.loc
+                    else -> null
+                }
+            }
+            val (creative, _) = h.fakePlayer(alice, "Alice", mode = GameMode.CREATIVE)
+            val dmgSource = proxy<org.bukkit.damage.DamageSource> { _, _ -> null }
+            val creativeHit = EntityDamageByEntityEvent(creative, frame, EntityDamageEvent.DamageCause.ENTITY_ATTACK, dmgSource, 1.0)
+            h.worldAndEntity.onFrameDamageByPlayer(creativeHit)
+            assertEquals(0, h.core.dropRegistry.chunkCount())
+            assertEquals(0, h.storage.adjustWorldStock(alice, Material.DIAMOND_BLOCK, 0))
+
+            val (shooter, _) = h.fakePlayer(alice, "Alice")
+            val tnt = proxy<TNTPrimed> { m, _ -> if (m == "getSource") shooter else null }
+            val proj = proxy<Projectile> { m, _ -> if (m == "getShooter") shooter else null }
+            assertEquals(alice, InventoryFlowHelper.resolveSourcePlayer(tnt))
+            assertEquals(alice, InventoryFlowHelper.resolveSourcePlayer(proj))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onShelfInteract authorizes jukebox disc ejection and skips sneak-place`() {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val disc = FakeStack(Material.DIAMOND_BLOCK, 1)
+            val jukeboxState = proxy<Jukebox> { m, _ ->
+                when (m) {
+                    "hasRecord" -> true
+                    "getRecord" -> disc
+                    else -> null
+                }
+            }
+            val block = proxy<Block> { m, _ ->
+                when (m) {
+                    "getType" -> Material.JUKEBOX
+                    "getState" -> jukeboxState
+                    "getLocation" -> h.loc
+                    else -> null
+                }
+            }
+            val event = PlayerInteractEvent(player, Action.RIGHT_CLICK_BLOCK, null, block, BlockFace.UP, EquipmentSlot.HAND)
+            h.worldAndEntity.onShelfInteract(event)
+            val match = h.core.dropRegistry.matchPickup(Material.DIAMOND_BLOCK, 1, h.loc)
+            assertNotNull(match)
+            assertEquals(listOf("JUKEBOX_EJECT"), match.sourceContexts)
+
+            val sneaking = proxy<Player> { m, _ ->
+                when (m) {
+                    "getUniqueId" -> alice
+                    "getGameMode" -> GameMode.SURVIVAL
+                    "isSneaking" -> true
+                    "getInventory" -> player.inventory
+                    else -> null
+                }
+            }
+            player.inventory.setItem(0, FakeStack(Material.DIAMOND_BLOCK, 1))
+            val sneakEvent = PlayerInteractEvent(sneaking, Action.RIGHT_CLICK_BLOCK, null, block, BlockFace.UP, EquipmentSlot.HAND)
+            h.worldAndEntity.onShelfInteract(sneakEvent)
+            assertNull(h.core.dropRegistry.matchPickup(Material.DIAMOND_BLOCK, 1, h.loc))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onPlayerDeath debits grave-cleared drops and keeps keepInventory non-empty drops`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            val box = FakeStack(Material.DIAMOND_BLOCK, 3)
+            h.ownership.setOwner(box, alice)
+            slots[0] = box
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            val drops = mutableListOf<ItemStack>(box)
+            val event = PlayerDeathEvent(player, proxy { _, _ -> null }, drops, 0, "")
+            h.dropsAndPickups.onPlayerDeathPre(event)
+            // Grave plugin clears event.drops before MONITOR runs.
+            drops.clear()
+            h.dropsAndPickups.onPlayerDeath(event)
+            assertEquals(-3, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+            assertEquals(3, h.storage.adjustWorldStock(alice, Material.DIAMOND_BLOCK, 0))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onFrameBreak prefers live frame item over stale cache`() {
+        val h = Harness()
+        try {
+            val frame = proxy<ItemFrame> { m, _ ->
+                when (m) {
+                    "getUniqueId" -> UUID.randomUUID()
+                    "getItem" -> FakeStack(Material.NETHERITE_INGOT, 1)
+                    "getLocation" -> h.loc
+                    else -> null
+                }
+            }
+            h.worldAndEntity.onFrameBreak(HangingBreakEvent(frame, HangingBreakEvent.RemoveCause.PHYSICS))
+            val match = h.core.dropRegistry.matchPickup(Material.NETHERITE_INGOT, 1, h.loc)
+            assertNotNull(match)
+            assertEquals(0, match.excess)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onShelfInteract ignores unpowered neighbor shelves`() {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val shelfInv = proxy<Inventory> { m, _ -> if (m == "getContents") arrayOf<ItemStack?>(FakeStack(Material.DIAMOND_BLOCK, 2)) else null }
+            val shelfHolder = Proxy.newProxyInstance(
+                InventoryHolder::class.java.classLoader,
+                arrayOf(BlockState::class.java, InventoryHolder::class.java),
+            ) { _, m, _ -> if (m.name == "getInventory") shelfInv else null } as BlockState
+            val neighborData = proxy<Powerable> { m, _ -> if (m == "isPowered") false else null }
+            val neighbor = proxy<Block> { m, _ ->
+                when (m) {
+                    "getType" -> Material.OAK_SHELF
+                    "getBlockData" -> neighborData
+                    "getState" -> shelfHolder
+                    "getLocation" -> h.loc
+                    else -> null
+                }
+            }
+            val mainData = proxy<Directional> { m, _ -> if (m == "getFacing") BlockFace.NORTH else null }
+            val mainBlock = proxy<Block> { m, a ->
+                when (m) {
+                    "getType" -> Material.OAK_SHELF
+                    "getBlockData" -> mainData
+                    "getState" -> shelfHolder
+                    "getLocation" -> h.loc
+                    "getRelative" -> neighbor
+                    else -> null
+                }
+            }
+            h.worldAndEntity.onShelfInteract(PlayerInteractEvent(player, Action.RIGHT_CLICK_BLOCK, null, mainBlock, BlockFace.NORTH, EquipmentSlot.HAND))
+            val pending = h.core.pendingSides[alice]
+            assertNotNull(pending)
+            // Only the clicked shelf's 2 items are counted, not the unpowered neighbor.
+            assertEquals(2, pending.ceiling[Material.DIAMOND_BLOCK])
+        } finally {
+            h.close()
+        }
+    }
+}

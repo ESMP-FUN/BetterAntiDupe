@@ -31,6 +31,9 @@ class PlatformScheduler internal constructor(
     /** True when the calling thread owns [entity] (always the main thread outside Folia). */
     fun isOwnedByCurrentRegion(entity: Entity): Boolean = backend.ownsEntity(entity)
 
+    /** True when the calling thread owns [location] (always the main thread outside Folia). */
+    fun isOwnedByCurrentRegion(location: Location): Boolean = backend.ownsLocation(location)
+
     internal interface Backend {
         val isFolia: Boolean
         val platformName: String
