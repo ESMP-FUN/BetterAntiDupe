@@ -48,4 +48,12 @@ class StationSettlementTest {
         val move = SideAccounting.settle(MarkCounts(), MarkCounts(unmarked = 25), ceiling = ceiling)
         assertEquals(SideMovement(credit = 10, debit = 0, retag = 10), move)
     }
+
+    @Test
+    fun `full-inventory shift-craft or partial pickup caps credit to actually retagged count`() {
+        val move = StationAccounting.settle(MarkCounts(), MarkCounts(unmarked = 8), MarkCounts.ZERO)
+        assertEquals(SideMovement(credit = 8, debit = 0, retag = 8), move)
+        assertEquals(0, SideAccounting.creditAfterRetag(move, retagged = 0))
+        assertEquals(3, SideAccounting.creditAfterRetag(move, retagged = 3))
+    }
 }

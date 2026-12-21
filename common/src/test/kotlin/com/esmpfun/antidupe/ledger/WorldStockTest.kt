@@ -125,4 +125,49 @@ class WorldStockTest {
         assertEquals(0, ws.drawDown(alice, block, 4))
         assertEquals(-2, storage.adjustWorldStock(alice, block, 0))
     }
+
+    @Test
+    fun `serial queue keeps rapid out and back operations ordered with zero false alerts`() = runBlocking {
+        val alerts = mutableListOf<Alert>()
+        val logger = Logger.getAnonymousLogger()
+        val backing = MemoryLedgerStorage(logger)
+        val delayedStorage = object : LedgerStorage(logger) {
+            override fun close() = backing.close()
+            override suspend fun readPlayerTip(player: UUID): ChainTip? = throw UnsupportedOperationException()
+            override suspend fun getTip(): ChainTip? = backing.getTip()
+            override suspend fun getTrackedPlayers(): Set<UUID> = backing.getTrackedPlayers()
+            override suspend fun writeEntry(entry: LedgerEntry) = throw UnsupportedOperationException()
+            override suspend fun getEntry(id: UUID): LedgerEntry? = backing.getEntry(id)
+            override suspend fun readBalanceFromStorage(player: UUID, material: Material): Int = throw UnsupportedOperationException()
+            override suspend fun getAllBalances(player: UUID): Map<Material, Int> = backing.getAllBalances(player)
+            override suspend fun getRecentAcquisitions(player: UUID, material: Material, windowMs: Long): Int =
+                backing.getRecentAcquisitions(player, material, windowMs)
+            override suspend fun getPlayerEntries(player: UUID, limit: Long, offset: Long): List<LedgerEntry> =
+                backing.getPlayerEntries(player, limit, offset)
+            override suspend fun pruneRecentWindows() = backing.pruneRecentWindows()
+            override suspend fun markEntityPickup(entityUuid: UUID, playerUuid: UUID, material: Material, amount: Int): PreviousPickup? =
+                backing.markEntityPickup(entityUuid, playerUuid, material, amount)
+            override suspend fun getEntityPickup(entityUuid: UUID): PreviousPickup? = backing.getEntityPickup(entityUuid)
+            override suspend fun prunePickupHistory(olderThanMs: Long) = backing.prunePickupHistory(olderThanMs)
+            override suspend fun getPlayerChainOrdered(player: UUID): List<LedgerEntry> = throw UnsupportedOperationException()
+            override suspend fun setWorldStock(owner: UUID, material: Material, value: Int) =
+                backing.setWorldStock(owner, material, value)
+            override suspend fun adjustWorldStock(owner: UUID, material: Material, delta: Int): Int {
+                if (delta > 0) kotlinx.coroutines.delay(1)
+                return backing.adjustWorldStock(owner, material, delta)
+            }
+        }
+        val ws = stock(delayedStorage, alerts, threshold = 1)
+        val queue = SerialQueue(this)
+        repeat(100) {
+            queue.enqueue { ws.out(mapOf((alice to block) to 2)) }
+            queue.enqueue { ws.back(bob, mapOf((alice to block) to 2), "world 0, 64, 0") }
+        }
+        // Enqueue a sentinel to ensure all previous tasks finished.
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        queue.enqueue { done.complete(Unit) }
+        done.await()
+        assertEquals(0, alerts.size)
+        assertEquals(0, backing.adjustWorldStock(alice, block, 0))
+    }
 }

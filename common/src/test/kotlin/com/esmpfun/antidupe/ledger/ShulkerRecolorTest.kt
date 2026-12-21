@@ -17,6 +17,7 @@ class ShulkerRecolorTest {
     // Only the mark fields are editable. The payload models data carried by the computed result.
     private class Box(val material: Material, val payload: String = "", val tags: MutableMap<NamespacedKey, String> = mutableMapOf()) : ItemStack() {
         override fun getType() = material
+        override fun hasItemMeta(): Boolean = tags.isNotEmpty()
         override fun clone() = Box(material, payload, tags.toMutableMap())
         override fun getItemMeta(): ItemMeta {
             val data = tags.toMutableMap()

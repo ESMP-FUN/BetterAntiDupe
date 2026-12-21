@@ -26,6 +26,7 @@ alerts:
     hidden-menu: "MENÚ_OCULTO"
     reverted-placement: "COLOCACIÓN_BLOQUEADA"
     forged-mark: "MARCA_FALSIFICADA"
+    disconnect-action: "ACCIÓN_TRAS_DESCONEXIÓN"
   balance-discrepancy: "Tiene {actual}, pero el registro muestra {expected} (exceso: {excess})"
   entity-dupe: "Dupe por carga de chunk / recogida simultánea: UUID de entidad reutilizado {seconds}s después de la recogida original"
   drop-excess: "{excess} {material} recogido(s) por encima de lo que produjeron las fuentes cercanas ({source})"
@@ -46,7 +47,25 @@ alerts:
     sneak: "agacharse"
     sprint: "correr"
     edit: "editar un libro o un cartel"
-  reverted-placement: "Una colocación bloqueada en {where} habría copiado un {material} y su contenido ({count} objeto(s) en total). Las copias se eliminaron y el {material} conserva su contenido."
+  reverted-placement: "Una colocación bloqueada en {where} habría copiado un {material} y su contenido ({count} copia(s) eliminada(s), {returned} devuelto(s)). El {material} conserva su contenido."
+  reverted-placement-world: "Un cambio de mundo bloqueado en {where} (como la reaparición del Dragón del End) habría copiado un {material} y su contenido ({count} copia(s) eliminada(s), {returned} devuelto(s)). El {material} conserva su contenido."
+  disconnect-action: "Intentó {action} después de salir del servidor. Su juego mantuvo la conexión abierta tras el guardado, que es como funciona el dupe del fardo. La acción se detuvo."
+  disconnect-actions:
+    use: "usar un objeto o bloque"
+    drop: "soltar un objeto"
+    swap: "cambiar de mano"
+    inventory: "usar un menú de inventario"
+    command: "ejecutar un comando"
+    place: "colocar un bloque"
+    break: "romper un bloque"
+    bucket: "usar un cubo"
+    armor-stand: "usar un soporte de armadura"
+    lectern: "coger un libro de un atril"
+    edit: "editar un libro o un cartel"
+    projectile: "lanzar un proyectil"
+    attack: "golpear una entidad"
+    enchant: "encantar un objeto"
+    consume: "consumir un objeto"
   forged-mark: "{amount} {material} con una marca de dueño falsa que dice pertenecer a {owner}. Ese tipo de marca se crea fuera del juego normal, por ejemplo en modo creativo o con un editor de objetos. El objeto cuenta como no marcado."
   test: "Esta es una alerta de prueba. No pasó nada y nadie está bajo sospecha."
   buttons:
@@ -233,6 +252,7 @@ commands:
   reload:
     done: "&aSe recargaron mensajes, alertas y ajustes de retirada."
     restart-needed: "&eEstos cambios solo tienen efecto tras reiniciar: &f{settings}"
+    shadow-overrides-delete: "&eEl modo observación sigue activo, así que auto_delete_dupes se ignora y no se retirará nada."
     failed: "&cError al recargar: {error}. Revisa la consola."
 
   fixstacks:

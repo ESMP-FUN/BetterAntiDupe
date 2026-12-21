@@ -41,6 +41,7 @@ alerts:
     hidden-menu: "HIDDEN_MENU"
     reverted-placement: "REVERTED_PLACEMENT"
     forged-mark: "FORGED_MARK"
+    disconnect-action: "DISCONNECT_ACTION"
   balance-discrepancy: "Has {actual} but ledger shows {expected} (excess: {excess})"
   entity-dupe: "Chunk-load / drop-race dupe: entity-UUID re-used {seconds}s after original pickup"
   drop-excess: "{excess} {material} picked up beyond nearby source output ({source})"
@@ -71,7 +72,25 @@ alerts:
     edit: "edit a book or sign"
   # A plugin blocked a placement that had already spilled a chest's contents (the last eye of
   # ender over a chest in an end portal is the known case). Can happen to an innocent player.
-  reverted-placement: "A blocked placement at {where} would have copied a {material} and its contents ({count} item(s) in all). The copies were removed and the {material} keeps its contents."
+  reverted-placement: "A blocked placement at {where} would have copied a {material} and its contents ({count} copied item(s) removed, {returned} returned). The {material} keeps its contents."
+  reverted-placement-world: "A blocked world change at {where} (such as an Ender Dragon respawn) would have copied a {material} and its contents ({count} copied item(s) removed, {returned} returned). The {material} keeps its contents."
+  disconnect-action: "Tried to {action} after leaving the server. Their game held the connection open past the save, which is how the bundle dupe works. The action was stopped."
+  disconnect-actions:
+    use: "use an item or block"
+    drop: "drop an item"
+    swap: "swap hands"
+    inventory: "use an inventory menu"
+    command: "run a command"
+    place: "place a block"
+    break: "break a block"
+    bucket: "use a bucket"
+    armor-stand: "interact with an armor stand"
+    lectern: "take a lectern book"
+    edit: "edit a book or sign"
+    projectile: "release a projectile"
+    attack: "hit an entity"
+    enchant: "enchant an item"
+    consume: "consume an item"
   # Someone holds an item whose owner mark was faked: made in creative mode, with an item editor or a
   # command, never by normal play. The item counts as unmarked. {owner} is who the fake mark names.
   forged-mark: "{amount} {material} with a fake owner mark claiming to belong to {owner}. Marks like that are made outside normal play, for example in creative mode or with an item editor. The item counts as unmarked."
@@ -262,6 +281,7 @@ commands:
   reload:
     done: "&aReloaded messages, alerts and removal settings."
     restart-needed: "&eThese changes only take effect after a restart: &f{settings}"
+    shadow-overrides-delete: "&eShadow mode is still on, so auto_delete_dupes is ignored and nothing will be removed."
     failed: "&cReload failed: {error}. Check the console."
 
   fixstacks:

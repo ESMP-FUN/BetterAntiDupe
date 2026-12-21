@@ -17,15 +17,22 @@ import org.bukkit.event.server.PluginDisableEvent
 internal class ShutdownInventories(private val plugin: BetterAntiDupe) : Listener {
     @EventHandler(priority = EventPriority.LOWEST)
     fun onQuit(event: PlayerQuitEvent) {
-        if (Bukkit.isStopping()) close(listOf(event.player))
+        if (Bukkit.isStopping()) {
+            plugin.getChainOfCustody()?.beginShutdown()
+            close(listOf(event.player))
+        }
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     fun onDisable(event: PluginDisableEvent) {
-        if (event.plugin === plugin) close(plugin.server.onlinePlayers.toList())
+        if (event.plugin === plugin) {
+            plugin.getChainOfCustody()?.beginShutdown()
+            close(plugin.server.onlinePlayers.toList())
+        }
     }
 
     fun close(players: Collection<Player>) {
+        plugin.getChainOfCustody()?.beginShutdown()
         if (!plugin.config.getBoolean("prevent-shutdown-dupers", true)) return
         for (player in players) {
             closeSafely(
@@ -45,8 +52,10 @@ internal class ShutdownInventories(private val plugin: BetterAntiDupe) : Listene
     companion object {
         internal fun closeSafely(
             ownsPlayer: () -> Boolean, enabled: () -> Boolean, schedule: (Runnable) -> Unit,
-            close: () -> Unit, failed: (Exception) -> Unit
+            close: () -> Unit, failed: (Exception) -> Unit,
+            beforeClose: () -> Unit = {}
         ) {
+            beforeClose()
             val task = Runnable {
                 try { close() } catch (e: Exception) { failed(e) }
             }

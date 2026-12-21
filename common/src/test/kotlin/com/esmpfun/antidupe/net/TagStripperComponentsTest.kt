@@ -1,0 +1,158 @@
+package com.esmpfun.antidupe.net
+
+import org.bukkit.NamespacedKey
+import java.lang.reflect.InvocationTargetException
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class TagStripperComponentsTest {
+
+    @Test
+    fun `TagKeyPolicy normalizes keys, rejects own namespace from whitelist, and unwraps causes`() {
+        val policy = TagKeyPolicy.create(
+            namespace = "BetterAntiDupe",
+            keys = listOf("adp_owner", "CustomNS:Mark_Sig"),
+            stripAll = true,
+            whitelistNamespaces = listOf("itemsadder", "betterantidupe", "CUSTOMNS", "  ")
+        )
+        assertEquals(setOf("betterantidupe", "customns"), policy.protectedNamespaces)
+        assertEquals(setOf("betterantidupe", "customns"), policy.rejectedWhitelistEntries)
+        assertEquals(setOf("itemsadder"), policy.whitelist)
+        assertTrue(policy.matchesKeyName("betterantidupe:adp_owner", strict = false))
+        assertFalse(policy.matchesKeyName("itemsadder:id", strict = false))
+        assertFalse(policy.matchesKeyName("itemsadder:id", strict = true))
+        assertTrue(policy.matchesKeyName("otherplugin:data", strict = true))
+        assertTrue(policy.matchesKey(NamespacedKey("betterantidupe", "adp_owner"), strict = true))
+
+        val wrapped = InvocationTargetException(IllegalStateException("inner boom"))
+        assertEquals("IllegalStateException: inner boom", describeCause(wrapped))
+        assertEquals("IllegalStateException", describeCause(InvocationTargetException(IllegalStateException())))
+    }
+
+    private class FakeCompound(val map: MutableMap<String, Any?> = LinkedHashMap()) {
+        fun deepCopy(): FakeCompound = FakeCompound(map.entries.associateTo(LinkedHashMap()) { (k, v) ->
+            k to when (v) {
+                is FakeCompound -> v.deepCopy()
+                is FakeList -> v.deepCopy()
+                else -> v
+            }
+        })
+    }
+
+    private class FakeList(val items: MutableList<Any?> = ArrayList()) {
+        fun deepCopy(): FakeList = FakeList(items.map { v ->
+            when (v) {
+                is FakeCompound -> v.deepCopy()
+                is FakeList -> v.deepCopy()
+                else -> v
+            }
+        }.toMutableList())
+    }
+
+    private fun nbtStripper() = NbtTreeStripper(
+        isCompound = { it is FakeCompound },
+        isList = { it is FakeList },
+        compoundEntries = { (it as FakeCompound).map },
+        listEntries = { (it as FakeList).items },
+        deepCopy = { (it as FakeCompound).deepCopy() },
+        maxDepth = 8
+    )
+
+    @Test
+    fun `NbtTreeStripper guards non-compound PublicBukkitValues, cleans empty custom_data, and keeps original immutable`() {
+        val stripper = nbtStripper()
+        val nonCompound = FakeCompound(mutableMapOf("PublicBukkitValues" to "not-a-compound"))
+        assertNull(stripper.strippedCopy(nonCompound) { it == "antidupepro:adp_owner" })
+
+        val customData = FakeCompound(mutableMapOf(
+            "PublicBukkitValues" to FakeCompound(mutableMapOf("antidupepro:adp_owner" to "uuid"))
+        ))
+        val root = FakeCompound(mutableMapOf("minecraft:custom_data" to customData))
+        val stripped = assertNotNull(stripper.strippedCopy(root) { it == "antidupepro:adp_owner" }) as FakeCompound
+
+        // Empty custom_data compound is removed from the copy.
+        assertFalse(stripped.map.containsKey("minecraft:custom_data"))
+        // Original tag is completely untouched.
+        assertTrue(root.map.containsKey("minecraft:custom_data"))
+        val origValues = (customData.map["PublicBukkitValues"] as FakeCompound).map
+        assertEquals("uuid", origValues["antidupepro:adp_owner"])
+    }
+
+    private class FakeItem(val id: String, val marked: Boolean)
+    private class FakeBundlePacket(val packets: Iterable<Any?>) {
+        fun subPackets(): Iterable<Any?> = packets
+    }
+    private class NarrowCtorPacket(items: ArrayList<FakeItem>) {
+        val items: List<FakeItem> = items
+    }
+    private class FakeTagPacket(val tag: FakeCompound)
+
+    private class FakeChunkPacket(val data: ClientboundLevelChunkPacketData)
+    private class ClientboundLevelChunkPacketData(val infos: MutableList<BlockEntityInfo?>) {
+        class BlockEntityInfo(val id: Int, val tag: FakeCompound)
+    }
+
+    @Test
+    fun `PacketGraphRewriter handles nested bundles, narrow ctors, lazy copy and chunk final fields`() {
+        val errors = mutableListOf<String>()
+        val unknowns = mutableListOf<String>()
+        val rewriter = PacketGraphRewriter(
+            nmsItemClass = FakeItem::class.java,
+            compoundTagClass = FakeCompound::class.java,
+            targetPackets = setOf("NarrowCtorPacket"),
+            tagPackets = setOf("FakeTagPacket", "FakeChunkPacket"),
+            unstrippedUnlessStrict = emptySet(),
+            stripAll = false,
+            stripItem = { obj ->
+                val item = obj as FakeItem
+                if (item.marked) FakeItem(item.id, marked = false) else null
+            },
+            stripTag = { obj ->
+                val c = obj as FakeCompound
+                if (c.map.containsKey("mark")) FakeCompound(LinkedHashMap(c.map).apply { remove("mark") }) else null
+            },
+            looksItemBearing = { it.simpleName == "UnknownItemBearing" },
+            onPacketError = { kind, name, cause -> errors += "$kind:$name:${cause.message}" },
+            onUnknownItemPacket = { unknowns += it },
+            onRebuildFailed = { errors += "rebuild:$it" }
+        )
+
+        // Unchanged list returns the exact original packet instance.
+        val cleanListPacket = NarrowCtorPacket(arrayListOf(FakeItem("a", false)))
+        assertSame(cleanListPacket, rewriter.rewriteOutgoing(cleanListPacket))
+
+        // Narrow constructor parameter (ArrayList vs declared List) rebuilds cleanly.
+        val dirtyListPacket = NarrowCtorPacket(arrayListOf(FakeItem("a", true)))
+        val rebuiltList = rewriter.rewriteOutgoing(dirtyListPacket) as NarrowCtorPacket
+        assertTrue(rebuiltList !== dirtyListPacket)
+        assertFalse(rebuiltList.items[0].marked)
+        assertTrue(dirtyListPacket.items[0].marked)
+
+        // Nested ClientboundBundlePacket parity (using exact route name).
+        val tagPacket = FakeTagPacket(FakeCompound(mutableMapOf("mark" to true, "keep" to 1)))
+        val innerBundle = FakeBundlePacket(listOf(tagPacket))
+        val rebuiltBundle = rewriter.rewriteBundle(innerBundle, 0) as FakeBundlePacket
+        val rebuiltTag = rebuiltBundle.subPackets().single() as FakeTagPacket
+        assertFalse(rebuiltTag.tag.map.containsKey("mark"))
+        assertEquals(1, rebuiltTag.tag.map["keep"])
+        assertTrue(tagPacket.tag.map.containsKey("mark"))
+
+        // Chunk BlockEntityInfo reconstruction replaces list element without mutating original final field.
+        val originalInfo = ClientboundLevelChunkPacketData.BlockEntityInfo(1, FakeCompound(mutableMapOf("mark" to true)))
+        val secondInfo = ClientboundLevelChunkPacketData.BlockEntityInfo(2, FakeCompound(mutableMapOf("mark" to true)))
+        val chunkData = ClientboundLevelChunkPacketData(mutableListOf(originalInfo, secondInfo))
+        rewriter.rewriteChunkData(chunkData, FakeCompound::class.java)
+        val newFirst = chunkData.infos[0] as ClientboundLevelChunkPacketData.BlockEntityInfo
+        val newSecond = chunkData.infos[1] as ClientboundLevelChunkPacketData.BlockEntityInfo
+        assertTrue(newFirst !== originalInfo)
+        assertTrue(originalInfo.tag.map.containsKey("mark"))
+        assertFalse(newFirst.tag.map.containsKey("mark"))
+        assertFalse(newSecond.tag.map.containsKey("mark"))
+        assertTrue(errors.isEmpty())
+    }
+}

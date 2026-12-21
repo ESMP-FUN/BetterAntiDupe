@@ -26,6 +26,7 @@ alerts:
     hidden-menu: "MENU_OCULTO"
     reverted-placement: "COLOCAÇÃO_BLOQUEADA"
     forged-mark: "MARCA_FALSIFICADA"
+    disconnect-action: "AÇÃO_APÓS_DESCONEXÃO"
   balance-discrepancy: "Tem {actual}, mas o registro mostra {expected} (excesso: {excess})"
   entity-dupe: "Dupe de carregamento de chunk / coleta simultânea: UUID da entidade reutilizado {seconds}s após a coleta original"
   drop-excess: "{excess} {material} coletado(s) além do que as fontes próximas produziram ({source})"
@@ -46,7 +47,25 @@ alerts:
     sneak: "agachar"
     sprint: "correr"
     edit: "editar um livro ou placa"
-  reverted-placement: "Uma colocação bloqueada em {where} teria copiado um {material} e seu conteúdo ({count} item(ns) no total). As cópias foram removidas e o {material} manteve seu conteúdo."
+  reverted-placement: "Uma colocação bloqueada em {where} teria copiado um {material} e seu conteúdo ({count} cópia(s) removida(s), {returned} devolvido(s)). O {material} manteve seu conteúdo."
+  reverted-placement-world: "Uma alteração de mundo bloqueada em {where} (como o renascimento do Dragão do Fim) teria copiado um {material} e seu conteúdo ({count} cópia(s) removida(s), {returned} devolvido(s)). O {material} manteve seu conteúdo."
+  disconnect-action: "Tentou {action} depois de sair do servidor. O jogo manteve a conexão aberta após o salvamento, que é como o dupe da trouxa funciona. A ação foi bloqueada."
+  disconnect-actions:
+    use: "usar um item ou bloco"
+    drop: "largar um item"
+    swap: "trocar de mão"
+    inventory: "usar um menu de inventário"
+    command: "executar um comando"
+    place: "colocar um bloco"
+    break: "quebrar um bloco"
+    bucket: "usar um balde"
+    armor-stand: "usar um suporte de armadura"
+    lectern: "pegar um livro de um atril"
+    edit: "editar um livro ou placa"
+    projectile: "lançar um projétil"
+    attack: "atacar uma entidade"
+    enchant: "encantar um item"
+    consume: "consumir um item"
   forged-mark: "{amount} {material} com marca de dono falsa dizendo pertencer a {owner}. Marcas assim são criadas fora do jogo normal, como no modo criativo ou com editor de itens. O item conta como sem marca."
   test: "Este é um alerta de teste. Nada aconteceu e ninguém está sob suspeita."
   buttons:
@@ -233,6 +252,7 @@ commands:
   reload:
     done: "&aMensagens, alertas e opções de remoção recarregados."
     restart-needed: "&eEstas alterações só valem após reiniciar: &f{settings}"
+    shadow-overrides-delete: "&eO modo observação ainda está ativo, então auto_delete_dupes é ignorado e nada será removido."
     failed: "&cFalha ao recarregar: {error}. Veja o console."
 
   fixstacks:

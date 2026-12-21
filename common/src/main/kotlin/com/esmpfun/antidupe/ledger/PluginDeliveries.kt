@@ -105,12 +105,13 @@ class PluginDeliveries(
     private fun countClaimable(player: Player): Map<ItemStack, Int> {
         val owner = player.uniqueId
         val counts = HashMap<ItemStack, Int>()
+        val budget = OwnershipManager.ScanBudget(OwnershipManager.MAX_INVENTORY_STACKS)
         fun add(stack: ItemStack?) {
             if (stack == null || stack.type.isAir) return
             if (stack.type in trackedMaterials && isClaimable(stack, owner)) {
                 counts.merge(identity(stack), stack.amount, Int::plus)
             }
-            if (mightHoldItems(stack.type)) collectClaimableNested(stack, owner, counts, 0)
+            if (mightHoldItems(stack)) collectClaimableNested(stack, owner, counts, 0, budget, stack.amount.coerceAtLeast(1))
         }
         player.inventory.contents.forEach { add(it) }
         ownershipManager.heldOutsideInventory(player).forEach { add(it) }
@@ -118,19 +119,40 @@ class PluginDeliveries(
     }
 
     private fun collectClaimableNested(
-        holder: ItemStack, owner: UUID, counts: MutableMap<ItemStack, Int>, depth: Int
+        holder: ItemStack,
+        owner: UUID,
+        counts: MutableMap<ItemStack, Int>,
+        depth: Int,
+        budget: OwnershipManager.ScanBudget = OwnershipManager.ScanBudget(),
+        multiplier: Int = 1
     ) {
-        if (depth >= 10) return
+        if (depth + 1 >= OwnershipManager.MAX_RECURSION_DEPTH || !budget.tryConsume()) return
         val meta = holder.itemMeta ?: return
         fun visit(inner: ItemStack?) {
             if (inner == null || inner.type.isAir) return
             if (inner.type in trackedMaterials && isClaimable(inner, owner)) {
-                counts.merge(identity(inner), inner.amount, Int::plus)
+                counts.merge(identity(inner), OwnershipManager.safeMultiply(inner.amount, multiplier), Int::plus)
             }
-            if (mightHoldItems(inner.type)) collectClaimableNested(inner, owner, counts, depth + 1)
+            if (mightHoldItems(inner)) {
+                collectClaimableNested(
+                    inner,
+                    owner,
+                    counts,
+                    depth + 1,
+                    budget,
+                    OwnershipManager.safeMultiply(multiplier, inner.amount.coerceAtLeast(1))
+                )
+            }
         }
         if (meta is org.bukkit.inventory.meta.BlockStateMeta && meta.hasBlockState()) {
-            (meta.blockState as? Container)?.inventory?.contents?.forEach { visit(it) }
+            when (val state = runCatching { meta.blockState }.getOrNull()) {
+                is org.bukkit.inventory.BlockInventoryHolder ->
+                    runCatching { state.inventory.contents }.getOrNull()?.forEach { visit(it) }
+                is org.bukkit.block.Campfire ->
+                    for (slot in 0 until state.size) visit(state.getItem(slot))
+                is org.bukkit.block.BrushableBlock ->
+                    visit(runCatching { state.item }.getOrNull())
+            }
         }
         if (meta is org.bukkit.inventory.meta.BundleMeta) meta.items.forEach { visit(it) }
         SulfurCubeAccess.absorbedItem(holder)?.let { visit(it) }
@@ -313,7 +335,7 @@ class PluginDeliveries(
         slot: Int
     ): Boolean {
         if (stack.type.isAir) return false
-        val holder = mightHoldItems(stack.type)
+        val holder = mightHoldItems(stack)
         val topClaimable = stack.type in trackedMaterials && isClaimable(stack, owner)
         if (!topClaimable && !holder) return false
 
@@ -348,8 +370,9 @@ class PluginDeliveries(
         }
         // Faked marks are left for the forged-mark check, packed inside or not.
         if (holder) {
+            val copies = stack.amount.coerceAtLeast(1)
             val nested = ownershipManager.retagNested(stack, owner, ::isTracked, claimable = {
-                isClaimable(it, owner) && (budget == null || budget.reserve(identity(it), it.type, it.amount))
+                isClaimable(it, owner) && (budget == null || budget.reserve(identity(it), it.type, OwnershipManager.safeMultiply(it.amount, copies)))
             })
             if (nested.changed) changed = true
         }
@@ -404,6 +427,13 @@ class PluginDeliveries(
     private fun mightHoldItems(type: Material): Boolean =
         type.name.endsWith("SHULKER_BOX") || type.name.endsWith("BUNDLE") ||
             type == SulfurCubeAccess.bucketMaterial
+
+    private fun mightHoldItems(stack: ItemStack): Boolean {
+        if (mightHoldItems(stack.type)) return true
+        if (!stack.hasItemMeta()) return false
+        val meta = stack.itemMeta ?: return false
+        return meta is org.bukkit.inventory.meta.BlockStateMeta && meta.hasBlockState()
+    }
 
     /**
      * A menu made by a plugin rather than a real chest, barrel, ender chest or storage entity.

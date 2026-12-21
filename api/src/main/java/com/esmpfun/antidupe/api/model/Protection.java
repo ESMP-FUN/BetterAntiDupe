@@ -15,5 +15,9 @@ public enum Protection {
     /** An action sent while the player's game hid a menu the server still had open. */
     HIDDEN_MENU,
     /** Items dropped by a placement another plugin then blocked. */
-    REVERTED_PLACEMENT
+    REVERTED_PLACEMENT,
+    /** An action sent after the player was already saved and removed from the server. */
+    DISCONNECT,
+    /** Liquid flowing into disarmed tripwire to duplicate string. */
+    STRING_DUPER
 }

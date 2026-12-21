@@ -93,7 +93,7 @@ class RedisLedgerStorage internal constructor(
     }
 
     override suspend fun adjustWorldStock(owner: UUID, material: Material, delta: Int): Int =
-        (redis.hincrby(KEY_WORLD_STOCK + owner, material.name, delta.toLong()) ?: 0L).toInt()
+        clampToInt(redis.hincrby(KEY_WORLD_STOCK + owner, material.name, delta.toLong()) ?: 0L)
 
     override suspend fun setWorldStock(owner: UUID, material: Material, value: Int) {
         redis.hset(KEY_WORLD_STOCK + owner, material.name, value.toString())
@@ -226,7 +226,7 @@ class RedisLedgerStorage internal constructor(
     }
 
     override suspend fun readBalanceFromStorage(player: UUID, material: Material): Int {
-        return redis.get("$KEY_BALANCE$player:${material.name}")?.toIntOrNull() ?: 0
+        return redis.get("$KEY_BALANCE$player:${material.name}")?.toLongOrNull()?.let(::clampToInt) ?: 0
     }
 
     override suspend fun getAllBalances(player: UUID): Map<Material, Int> {
@@ -245,7 +245,7 @@ class RedisLedgerStorage internal constructor(
             val values = redis.mget(*chunk.toTypedArray()).toList()
             for (i in chunk.indices) {
                 val mat = try { Material.valueOf(chunk[i].substringAfterLast(":")) } catch (e: IllegalArgumentException) { continue }
-                val bal = values.getOrNull(i)?.getValueOrElse(null)?.toIntOrNull() ?: 0
+                val bal = values.getOrNull(i)?.getValueOrElse(null)?.toLongOrNull()?.let(::clampToInt) ?: 0
                 if (bal != 0) out[mat] = bal
             }
         }
@@ -335,4 +335,7 @@ class RedisLedgerStorage internal constructor(
         } while (!cursor.isFinished)
         return out
     }
+
+    /** Redis keeps 64-bit counts; a value past the Int range must cap, not read as zero. */
+    private fun clampToInt(value: Long): Int = value.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
 }

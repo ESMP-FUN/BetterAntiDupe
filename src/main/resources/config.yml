@@ -181,6 +181,11 @@ redis:
 prevent-rail-dupers: true
 prevent-carpet-dupers: true
 
+# Stops water or lava from breaking disarmed tripwire in the Minecraft
+# 1.21-1.21.1 string duper. Harmless on 1.21.2 and newer, where the game
+# already fixed it.
+prevent-string-dupers: true
+
 # Sand, gravel, concrete powder and dragon eggs are not allowed to fall
 # through a portal, which is the end-portal sand duper family. Pistons pushing
 # sand are deliberately left alone, so flying machines and normal farms work.
@@ -298,6 +303,14 @@ block_collect_to_cursor: false
 # shows hidden item data cannot see it. Someone testing with two accounts then
 # cannot tell whether an item is marked or who it belongs to. The server keeps
 # the mark either way, so detection works exactly the same.
+# Restart the server after changing this setting (or the two below).
+# Players with antidupe.tag.view see the mark directly; changes to that
+# permission apply within a few seconds without relogging. Avoid granting the
+# wildcard antidupe.* in LuckPerms, because it also grants antidupe.tag.view.
+# ViaVersion works out of the box. Plugins that edit items in packet listeners
+# closer to the network encoder (such as ProtocolLib or PacketEvents) run after
+# hiding, and chat hover items from InteractiveChat or death messages are not
+# stripped.
 # Turn this off only if you need to see the mark on a client while debugging.
 hide_tag_from_clients: true
 
@@ -305,7 +318,9 @@ hide_tag_from_clients: true
 # way to the client, not just this plugin's mark.
 # Off by default, because it also blanks data other things rely on. Texture
 # packs that change an item's look by its data, and client mods that sort or
-# price items, will see those items as plain.
+# price items, will see those items as plain. Strict mode pauses automatically
+# for players in Creative mode so their client cannot overwrite server-side
+# data from other plugins.
 strip_all_custom_data: false
 
 # Names to leave alone in strict mode, so those plugins keep working on the
@@ -346,6 +361,19 @@ ownership:
   #            they change hands. Switch to this a few weeks after upgrading,
   #            once /adp marks shows hardly any old marks being signed.
   unsigned_marks: AUTO
+
+  # Older marks created before material binding used a shorter signature format.
+  #   AUTO   - follows mark-signing.key (off on brand-new servers, on for
+  #            servers upgrading from an older version).
+  #   ACCEPT - always accept the older format and upgrade it as players carry
+  #            those items.
+  #   IGNORE - reject the older format outright.
+  accept_v1_marks: AUTO
+
+  # Marks with a valid shape but an unknown key ID normally count as coming
+  # from another server (for example through an inventory sync plugin). Turn
+  # this on for standalone single-server setups to flag them as fake instead.
+  flag_unknown_keys_as_forged: false
 
   # Items players get from other plugins, such as an auction house, a shop,
   # an orders menu, a crate, a grave or a kit, still carry the mark of

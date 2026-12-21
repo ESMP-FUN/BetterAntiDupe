@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.bukkit.Bukkit
@@ -18,6 +19,7 @@ import org.bukkit.configuration.file.FileConfiguration
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
+import java.util.logging.Filter
 import java.util.logging.Level
 
 class BetterAntiDupe : JavaPlugin() {
@@ -31,13 +33,6 @@ class BetterAntiDupe : JavaPlugin() {
         /** A crash rolls player data back past what the ledger saw, which can raise these by itself. */
         private val CRASH_SENSITIVE_ALERTS = setOf("alerts.entity-dupe", "alerts.world-stock", "alerts.balance-discrepancy", "alerts.washed-surplus")
 
-        /** Settings `/adp reload` applies on the spot; any other changed key needs a restart. */
-        private val LIVE_KEYS = listOf(
-            "language", "notifications", "shadow_mode", "auto_delete_dupes", "enforcement",
-            "on_confirm_command", "detection.on_confirm_command", "console_log_level", "leaving_creative_mode",
-            "prevent-shutdown-dupers", "setup"
-        )
-
         /** Shared alert formatter for in-game staff chat and external channels (Discord, Telegram, Slack). */
         internal fun formatAlertLine(
             alert: com.esmpfun.antidupe.ledger.DupeAlert,
@@ -49,6 +44,12 @@ class BetterAntiDupe : JavaPlugin() {
                     val actionId = alert.placeholders["action"]
                     if (actionId != null) {
                         alert.placeholders + ("action" to Messages.msgFor(recipient, "alerts.hidden-menu-actions.$actionId"))
+                    } else alert.placeholders
+                }
+                alert.messageKey == "alerts.disconnect-action" -> {
+                    val actionId = alert.placeholders["action"]
+                    if (actionId != null) {
+                        alert.placeholders + ("action" to Messages.msgFor(recipient, "alerts.disconnect-actions.$actionId"))
                     } else alert.placeholders
                 }
                 alert.messageKey == "alerts.drop-excess" && alert.placeholders["source"] == "UNKNOWN_SOURCE" ->
@@ -83,29 +84,44 @@ class BetterAntiDupe : JavaPlugin() {
     lateinit var scheduler: PlatformScheduler
         private set
 
-    private var chainOfCustody: ChainOfCustody? = null
+    @Volatile private var chainOfCustody: ChainOfCustody? = null
     private var metrics: com.esmpfun.antidupe.metrics.MetricsService? = null
-    private var trackedMaterialCount = 0
+    @Volatile private var trackedMaterialCount = 0
+    @Volatile private var liveLanguage = "en"
+    @Volatile private var liveShadowMode = true
+    @Volatile private var liveAutoDelete = false
+    @Volatile private var liveTagStripperStatus = "disabled"
     private var tagStripper: com.esmpfun.antidupe.net.TagStripAdapter? = null
     private var ownershipKeys: com.esmpfun.antidupe.ledger.OwnershipKeys? = null
+    private var bootConfigSnapshot: BootConfigSnapshot? = null
+    private var shutdownTracker: UncleanShutdownTracker? = null
+    private var shutdownInventories: ShutdownInventories? = null
+    private var pluginPulseStarted = false
     private lateinit var adpCommand: AdpCommand
     @Volatile private var notifier: AlertNotifier? = null
     @Volatile private var enforcement: com.esmpfun.antidupe.enforce.EnforcementService? = null
-    private var uncleanStartAt = 0L
 
     override fun onEnable() {
-        migrateLegacyDataFolder()
         @Suppress("DEPRECATION")
         logger.info("=== BetterAntiDupe v${description.version} ===")
-        logger.info("Initializing Chain of Custody...")
-        checkUncleanShutdown()
 
-        if (!dataFolderUsable()) {
-            logger.severe("BetterAntiDupe cannot save anything into its own folder, so it cannot start.")
-            logger.severe("The folder is: ${dataFolder.absolutePath}")
-            logger.severe("Your host has made it read-only, or the disk is full. Fix that and start the server again.")
+        if (!LegacyFolderMigration.migrate(dataFolder, logger)) {
             server.pluginManager.disablePlugin(this)
             return
+        }
+
+        val folderError = checkDataFolderUsable(dataFolder)
+        if (folderError != null) {
+            logger.severe("BetterAntiDupe cannot save anything into its own folder, so it cannot start.")
+            logger.severe("The folder is: ${dataFolder.absolutePath}")
+            logger.severe("Reason: $folderError")
+            logger.severe("Your host may have made the folder read-only, or the disk may be full. Fix that and start the server again.")
+            server.pluginManager.disablePlugin(this)
+            return
+        }
+
+        shutdownTracker = UncleanShutdownTracker(dataFolder, logger, CRASH_NOTE_MINUTES).also {
+            it.checkOnStartup()
         }
 
         try {
@@ -115,22 +131,46 @@ class BetterAntiDupe : JavaPlugin() {
                     com.esmpfun.antidupe.util.ErrorReporter.handler("background-task")
             )
             scheduler = PlatformScheduler(this)
-            logger.info("✓ Scheduler initialized (${if (scheduler.isFolia) "Folia" else "Bukkit"} mode)")
+            logger.info("✓ Scheduler ready (${scheduler.platformName} mode)")
             com.esmpfun.antidupe.ledger.SulfurCubeAccess.install(
-                com.esmpfun.antidupe.adapter.ServerAdapters.pick(logger)
+                com.esmpfun.antidupe.adapter.ServerAdapters.pick(logger),
+                logger
             )
 
             saveDefaultConfig()
-            Messages.init(this, config.getString("language", "en") ?: "en")
+            refreshLiveSettings()
+            Messages.init(this, liveLanguage)
             materialsConfig = loadMaterialsConfig()
+            bootConfigSnapshot = BootConfigSnapshot(restartOnlySnapshot(config), readMaterialsText(dataFolder))
             applyLogLevel()
             validateConfiguration()
             logger.info("✓ Configuration loaded")
 
-            // Started before the risky init below so a crash in Chain of Custody or the tag
-            // stripper still gets reported. The tracked-material count is not known yet, hence
-            // the supplier.
-            metrics = com.esmpfun.antidupe.metrics.MetricsService.start(this) { trackedMaterialCount }
+            // Started before the risky init below so a crash in item tracking or the tag
+            // stripper still gets reported. Suppliers keep values current after /adp reload.
+            metrics = com.esmpfun.antidupe.metrics.MetricsService.start(
+                plugin = this,
+                trackedMaterialCount = { trackedMaterialCount },
+                language = { liveLanguage },
+                shadowMode = { liveShadowMode },
+                autoDelete = { liveAutoDelete },
+                tagStripperStatus = { liveTagStripperStatus }
+            )
+
+            // Created before item tracking so duper-machine guards and /adp test alert still
+            // deliver notifications even if item tracking fails to start.
+            notifier = AlertNotifier(config.getConfigurationSection("notifications"), pluginScope, logger)
+
+            // Resolved before item tracking so tag concealment always hides the configured keys
+            // even if storage fails to open.
+            ownershipKeys = com.esmpfun.antidupe.ledger.OwnershipKeys.resolve(this, logger).also { keys ->
+                if (keys.primary.toString() != "${name.lowercase()}:adp_owner") {
+                    logger.info(
+                        "✓ Ownership tag key: ${keys.primary}" +
+                            if (keys.legacy.isNotEmpty()) " (legacy: ${keys.legacy.joinToString()})" else ""
+                    )
+                }
+            }
 
             adpCommand = AdpCommand(this, pluginScope, scheduler)
             adpCommand.onReload = ::reloadSettings
@@ -152,13 +192,24 @@ class BetterAntiDupe : JavaPlugin() {
             registerJoinBaseline()
             initializeTagStripper()
             registerDuperPrevention()
-            if (scheduler.isFolia) server.pluginManager.registerEvents(ShutdownInventories(this), this)
+            shutdownInventories = ShutdownInventories(this)
+            if (scheduler.isFolia) server.pluginManager.registerEvents(shutdownInventories!!, this)
 
             // Update checking. Its own settings live in pluginpulse.yml; an `update:` block in
             // config.yml overrides the mode and interval.
             io.github.darkstarworks.pluginpulse.PluginPulse.bootstrap(this)
+            pluginPulseStarted = true
 
-            logger.info("=== BetterAntiDupe enabled successfully ===")
+            shutdownTracker?.markStarted()
+
+            if (chainOfCustody != null) {
+                logger.info("=== BetterAntiDupe enabled successfully ===")
+            } else {
+                logger.warning(
+                    "=== BetterAntiDupe started in DEGRADED MODE: item tracking is OFF (see error above)." +
+                        " Only machine-dupe blockers are running. ==="
+                )
+            }
         } catch (e: Exception) {
             logger.log(Level.SEVERE, "Failed to initialize BetterAntiDupe", e)
             metrics?.report("plugin-enable", e)
@@ -172,7 +223,7 @@ class BetterAntiDupe : JavaPlugin() {
         api?.recordGrant(player, material, amount, source)
     }
 
-    private var api: com.esmpfun.antidupe.integration.ApiImplementation? = null
+    @Volatile private var api: com.esmpfun.antidupe.integration.ApiImplementation? = null
 
     /** Registered even when tracking failed, so other plugins can see isTracking() is false. */
     private fun registerApi() {
@@ -184,39 +235,70 @@ class BetterAntiDupe : JavaPlugin() {
         )
     }
 
+    private fun runDisableStep(step: String, action: () -> Unit) {
+        try {
+            action()
+        } catch (e: Exception) {
+            logger.log(Level.WARNING, "Error during shutdown ($step): ${e.message}", e)
+        }
+    }
+
     override fun onDisable() {
         logger.info("=== BetterAntiDupe shutting down ===")
-        try {
-            chainOfCustody?.beginShutdown()
-            // A failed menu read must never prevent the ledger drain and storage shutdown.
-            if (::scheduler.isInitialized && !scheduler.isFolia) {
-                try {
-                    ShutdownInventories(this).close(server.onlinePlayers.toList())
-                } catch (e: Exception) {
-                    logger.warning("Could not close all inventories for shutdown: ${e.message}")
-                }
+        runDisableStep("begin shutdown") { chainOfCustody?.beginShutdown() }
+        // A failed menu read must never prevent the ledger drain and storage shutdown.
+        if (::scheduler.isInitialized && !scheduler.isFolia) {
+            runDisableStep("close inventories") {
+                shutdownInventories?.close(server.onlinePlayers.toList())
             }
+        }
+        runDisableStep("unregister API") {
             server.servicesManager.unregisterAll(this)
             api = null
+        }
+        runDisableStep("metrics shutdown") {
             metrics?.shutdown()
             metrics = null
-            io.github.darkstarworks.pluginpulse.PluginPulse.shutdown(this)
-            tagStripper?.let { s -> server.onlinePlayers.forEach { s.eject(it) } }
+        }
+        if (pluginPulseStarted) {
+            runDisableStep("update checker shutdown") {
+                io.github.darkstarworks.pluginpulse.PluginPulse.shutdown(this)
+                pluginPulseStarted = false
+            }
+        }
+        runDisableStep("tag stripper eject") {
+            tagStripper?.let { s ->
+                s.close()
+                server.onlinePlayers.forEach { player ->
+                    try {
+                        s.eject(player)
+                    } catch (e: Exception) {
+                        logger.warning("Could not remove tag handler for ${player.name}: ${e.message}")
+                    }
+                }
+            }
             tagStripper = null
-            // Order matters: ledger writes run as coroutines, so stop the endless background
-            // loops, let the outstanding writes finish, and only then close storage. Closing
-            // first loses every in-flight append, in the exact window the shutdown-duper
-            // protection exists to cover.
-            chainOfCustody?.stopBackgroundJobs()
-            timerScope.cancel()
-            drainPendingWork()
+        }
+        // Order matters: ledger writes run as coroutines, so stop the endless background
+        // loops, let the outstanding writes finish, and only then close storage. Closing
+        // first loses every in-flight append, in the exact window the shutdown-duper
+        // protection exists to cover.
+        runDisableStep("stop background jobs") { chainOfCustody?.stopBackgroundJobs() }
+        runDisableStep("cancel timers") { timerScope.cancel() }
+        runDisableStep("drain pending writes") { drainPendingWork() }
+        runDisableStep("item tracking shutdown") {
             chainOfCustody?.shutdown()
             chainOfCustody = null
-            if (::pluginScope.isInitialized) pluginScope.cancel()
-            runningMarker().delete()
-        } catch (e: Exception) {
-            logger.warning("Error during shutdown: ${e.message}")
         }
+        runDisableStep("cancel worker scope") {
+            if (::pluginScope.isInitialized) pluginScope.cancel()
+        }
+        runDisableStep("notifier close") {
+            notifier?.close()
+            notifier = null
+        }
+        runDisableStep("remove running marker") { shutdownTracker?.cleanupOnShutdown() }
+        logger.filter = null
         com.esmpfun.antidupe.util.ErrorReporter.shutdown()
         logger.info("=== BetterAntiDupe disabled ===")
     }
@@ -228,7 +310,7 @@ class BetterAntiDupe : JavaPlugin() {
         if (pending.isEmpty()) return
         val finished = runBlocking {
             kotlinx.coroutines.withTimeoutOrNull(SHUTDOWN_DRAIN_MS) {
-                pending.forEach { it.join() }
+                pending.joinAll()
                 true
             }
         }
@@ -273,26 +355,18 @@ class BetterAntiDupe : JavaPlugin() {
         return YamlConfiguration.loadConfiguration(file)
     }
 
-    private fun validateConfiguration() {
-        val mats = materialsConfig
+    private fun refreshLiveSettings() {
+        liveLanguage = config.getString("language", "en") ?: "en"
+        liveShadowMode = config.getBoolean("shadow_mode", true)
+        liveAutoDelete = config.getBoolean("auto_delete_dupes", false)
+    }
 
-        val redisPort = config.getInt("redis.port", 6379)
-        if (redisPort < 1 || redisPort > 65535) {
-            logger.warning("Invalid redis.port ($redisPort), using default 6379")
-            config.set("redis.port", 6379)
-        }
+    private fun configuredLogLevel(): String =
+        (config.getString("console_log_level", "INFO") ?: "INFO").uppercase()
 
-        val trackedMaterials = mats.getStringList("tracked_materials")
-        if (trackedMaterials.isEmpty()) {
-            logger.warning("No tracked_materials configured! Using defaults.")
-            mats.set("tracked_materials", listOf(
-                "DIAMOND_BLOCK", "NETHERITE_INGOT", "NETHERITE_BLOCK", "BEACON",
-                "ENCHANTED_GOLDEN_APPLE", "SHULKER_BOX", "ELYTRA", "NETHER_STAR"
-            ))
-        }
-
-        val shadow = config.getBoolean("shadow_mode", true)
-        val autoDelete = config.getBoolean("auto_delete_dupes", false)
+    private fun logEnforcementMode() {
+        val shadow = liveShadowMode
+        val autoDelete = liveAutoDelete
         when {
             shadow && autoDelete -> logger.warning(
                 "SHADOW MODE is on, so auto_delete_dupes is being ignored; nothing will be removed." +
@@ -307,15 +381,31 @@ class BetterAntiDupe : JavaPlugin() {
         }
     }
 
+    private fun validateConfiguration() {
+        val report = validateStartupConfig(config, materialsConfig)
+        report.warnings.forEach { logger.warning(it) }
+        if (materialsConfig.getStringList("tracked_materials").isEmpty()) {
+            materialsConfig.set("tracked_materials", DEFAULT_TRACKED_MATERIALS)
+        }
+        logEnforcementMode()
+    }
+
     private fun initializeChainOfCustody() {
+        logger.info("Starting item tracking...")
+        var createdStorage: LedgerStorage? = null
+        var createdCoc: ChainOfCustody? = null
         try {
-            val configuredMaterials = materialsConfig.getStringList("tracked_materials")
+            var configuredMaterials = materialsConfig.getStringList("tracked_materials")
                 .mapNotNull { name ->
                     try { Material.valueOf(name.uppercase()) }
                     catch (e: IllegalArgumentException) {
                         logger.warning("Invalid material in tracked_materials: $name"); null
                     }
                 }
+            if (configuredMaterials.isEmpty()) {
+                logger.warning("No valid materials remained in tracked_materials; falling back to the default list.")
+                configuredMaterials = DEFAULT_TRACKED_MATERIALS.map { Material.valueOf(it) }
+            }
             // Every dyed variant is tracked as well, not just SHULKER_BOX. materials.yml says so;
             // they are the primary laundering vector and must never fall out of the ledger.
             val allShulkerBoxes = Material.values().filter {
@@ -337,14 +427,16 @@ class BetterAntiDupe : JavaPlugin() {
                 }
             }
 
-            val witnessRadius = config.getDouble("ledger.witness.radius", 48.0)
-            val verifiedThreshold = config.getInt("ledger.witness.verified_threshold", 3)
-            val suspiciousSoloRatio = config.getDouble("ledger.witness.suspicious_solo_ratio", 0.8)
-            val reconciliationCooldownMs = config.getLong("ledger.reconciliation.cooldown_ms", 5000L)
+            val rawRadius = config.getDouble("ledger.witness.radius", 48.0)
+            val witnessRadius = if (rawRadius > 0.0 && rawRadius.isFinite()) rawRadius else 48.0
+            val verifiedThreshold = config.getInt("ledger.witness.verified_threshold", 3).coerceAtLeast(1)
+            val rawSoloRatio = config.getDouble("ledger.witness.suspicious_solo_ratio", 0.8)
+            val suspiciousSoloRatio = if (rawSoloRatio.isFinite()) rawSoloRatio.coerceIn(0.0, 1.0) else 0.8
+            val reconciliationCooldownMs = config.getLong("ledger.reconciliation.cooldown_ms", 5000L).coerceAtLeast(0L)
             val reconcileOnPickup = config.getBoolean("ledger.reconciliation.on_pickup", true)
             val reconcileOnClose = config.getBoolean("ledger.reconciliation.on_inventory_close", true)
-            val sweepIntervalMinutes = config.getInt("ledger.reconciliation.interval_minutes", 15)
-            val sweepStaggerMs = config.getLong("ledger.reconciliation.stagger_ms", 250L)
+            val sweepIntervalMinutes = config.getInt("ledger.reconciliation.interval_minutes", 15).coerceAtLeast(0)
+            val sweepStaggerMs = config.getLong("ledger.reconciliation.stagger_ms", 250L).coerceAtLeast(0L)
             val flagPatterns = config.getBoolean("ledger.witness.flag_suspicious_patterns", true)
             val hopperMode = parseHopperMode()
             val blockCollect = config.getBoolean("block_collect_to_cursor", false)
@@ -354,26 +446,25 @@ class BetterAntiDupe : JavaPlugin() {
             materialsConfig.getConfigurationSection("alert_thresholds")?.let { section ->
                 section.getKeys(false).forEach { key ->
                     if (key.equals("default", ignoreCase = true)) {
-                        defaultAlertThreshold = section.getInt(key, 5)
+                        defaultAlertThreshold = section.getInt(key, 5).coerceAtLeast(1)
                     } else {
-                        try { alertThresholds[Material.valueOf(key.uppercase())] = section.getInt(key) }
-                        catch (e: IllegalArgumentException) { logger.warning("Invalid material in alert_thresholds: $key") }
+                        try {
+                            alertThresholds[Material.valueOf(key.uppercase())] = section.getInt(key).coerceAtLeast(1)
+                        } catch (e: IllegalArgumentException) {
+                            logger.warning("Invalid material in alert_thresholds: $key")
+                        }
                     }
                 }
             }
 
-            // Detection and the client-side stripper must agree on this key, so resolve the
-            // configured one once, here.
-            val keys = com.esmpfun.antidupe.ledger.OwnershipKeys.resolve(this, logger)
-            ownershipKeys = keys
-            if (keys.primary.toString() != "${name.lowercase()}:adp_owner") {
-                logger.info("✓ Ownership tag key: ${keys.primary}" +
-                    if (keys.legacy.isNotEmpty()) " (legacy: ${keys.legacy.joinToString()})" else "")
+            val keys = ownershipKeys ?: com.esmpfun.antidupe.ledger.OwnershipKeys.resolve(this, logger).also {
+                ownershipKeys = it
             }
 
-            runBlocking {
+            val coc = runBlocking {
                 val ledgerStorage = LedgerStorage.create(this@BetterAntiDupe)
-                chainOfCustody = ChainOfCustody.initialize(
+                createdStorage = ledgerStorage
+                ChainOfCustody.initialize(
                     plugin = this@BetterAntiDupe,
                     scope = pluginScope,
                     scheduler = scheduler,
@@ -386,7 +477,7 @@ class BetterAntiDupe : JavaPlugin() {
                     reconciliationCooldownMs = reconciliationCooldownMs,
                     alertThresholds = alertThresholds,
                     defaultAlertThreshold = defaultAlertThreshold,
-                    sensitivity = config.getInt("detection.sensitivity", 50),
+                    sensitivity = config.getInt("detection.sensitivity", 50).coerceIn(1, 100),
                     logger = logger,
                     ownershipKeys = keys,
                     reconcileOnPickup = reconcileOnPickup,
@@ -398,36 +489,44 @@ class BetterAntiDupe : JavaPlugin() {
                     sweepStaggerMs = sweepStaggerMs,
                     signedMarks = config.getBoolean("ownership.signed_marks", true),
                     unsignedMarks = config.getString("ownership.unsigned_marks", "AUTO") ?: "AUTO",
-                    markPluginDeliveries = config.getBoolean("ownership.mark_plugin_deliveries", true)
+                    acceptV1Marks = config.getString("ownership.accept_v1_marks", "AUTO") ?: "AUTO",
+                    flagUnknownKeysAsForged = config.getBoolean("ownership.flag_unknown_keys_as_forged", false),
+                    markPluginDeliveries = config.getBoolean("ownership.mark_plugin_deliveries", true),
+                    startImmediately = false
                 )
             }
+            createdCoc = coc
 
-            notifier = AlertNotifier(config.getConfigurationSection("notifications"), pluginScope, logger)
-            val coc = chainOfCustody ?: throw IllegalStateException("Chain of Custody was not created")
-            val enforcement = com.esmpfun.antidupe.enforce.EnforcementService(
+            val service = com.esmpfun.antidupe.enforce.EnforcementService(
                 settings = enforcementSettings(),
                 ownershipManager = coc.ownershipManager,
                 scheduler = scheduler,
                 scope = pluginScope,
                 logger = logger,
-                backupDir = java.io.File(dataFolder, "removed-items")
+                backupDir = File(dataFolder, "removed-items")
             )
-            enforcement.setChainOfCustody(coc)
-            this.enforcement = enforcement
-            adpCommand.setEnforcement(enforcement)
+            service.setChainOfCustody(coc)
+            this.enforcement = service
+            adpCommand.setEnforcement(service)
+            coc.onDupeAlert { dispatchAlert(it) }
+            adpCommand.setChainOfCustody(coc)
+            coc.reconciliationEngine.healLogLevel = Level.FINE
+            coc.reconciliationEngine.alertOnLeavingCreative = alertOnLeavingCreative()
 
-            chainOfCustody?.onDupeAlert { dispatchAlert(it) }
+            runBlocking { coc.start() }
+            chainOfCustody = coc
 
-            chainOfCustody?.let {
-                adpCommand.setChainOfCustody(it)
-                it.reconciliationEngine.healLogLevel = healLogLevelFor()
-                it.reconciliationEngine.alertOnLeavingCreative = alertOnLeavingCreative()
-            }
-
-            logger.info("✓ Chain of Custody initialized")
-            logger.info("  Tracking ${trackedMaterials.size} materials, ${tmarLimits.size} TMAR limits")
+            logger.info("✓ Item tracking ready")
+            logger.info("  Watching ${trackedMaterials.size} item types (${tmarLimits.size} with per-minute earn-rate limits)")
         } catch (e: Exception) {
-            logger.log(Level.SEVERE, "Failed to initialize Chain of Custody", e)
+            try {
+                if (createdCoc != null) createdCoc.shutdown() else createdStorage?.close()
+            } catch (cleanupError: Exception) {
+                logger.log(Level.FINE, "Could not clean up partial item-tracking startup", cleanupError)
+            }
+            chainOfCustody = null
+            enforcement = null
+            logger.log(Level.SEVERE, "Failed to start item tracking", e)
             logger.severe("Item tracking is off for this run: nothing is being recorded and no dupe alerts will fire.")
             logger.severe("The protections that block duping machines are unaffected and still running.")
             logger.severe("The reason is in the lines above. Fix it and restart to get tracking back.")
@@ -471,11 +570,12 @@ class BetterAntiDupe : JavaPlugin() {
      */
     private fun broadcastAlert(alert: com.esmpfun.antidupe.ledger.DupeAlert) {
         val name = alert.playerName
+        val worldOrigin = alert.player == java.util.UUID(0L, 0L)
         Bukkit.getOnlinePlayers()
             .filter { it.hasPermission("antidupe.alerts") }
             .forEach { player ->
                 val message = formatAlertLine(alert, player)
-                if (player.hasPermission("antidupe.ledger")) {
+                if (!worldOrigin && player.hasPermission("antidupe.ledger.view")) {
                     val withButtons = com.esmpfun.antidupe.util.Chat.line()
                         .text(message).text(" ")
                         .clickRunCommand(Messages.msgFor(player, "alerts.buttons.history"), "/adp ledger history $name",
@@ -526,68 +626,35 @@ class BetterAntiDupe : JavaPlugin() {
      * changed settings that only take effect after a restart.
      */
     fun reloadSettings(): List<String> {
-        val before = restartOnlySnapshot()
-        val materials = File(dataFolder, "materials.yml")
-        val materialsBefore = if (materials.exists()) materials.readText() else null
-
+        validateYamlFile(File(dataFolder, "config.yml"))
         reloadConfig()
-        Messages.init(this, config.getString("language", "en") ?: "en")
+        refreshLiveSettings()
+        Messages.init(this, liveLanguage)
         applyLogLevel()
+        val oldNotifier = notifier
         notifier = AlertNotifier(config.getConfigurationSection("notifications"), pluginScope, logger)
+        oldNotifier?.close()
         enforcement?.settings = enforcementSettings()
-        chainOfCustody?.reconciliationEngine?.healLogLevel = healLogLevelFor()
+        chainOfCustody?.reconciliationEngine?.healLogLevel = Level.FINE
         chainOfCustody?.reconciliationEngine?.alertOnLeavingCreative = alertOnLeavingCreative()
 
-        val after = restartOnlySnapshot()
-        val changed = (before.keys + after.keys).filter { before[it] != after[it] }.toMutableList()
-        val materialsAfter = if (materials.exists()) materials.readText() else null
-        if (materialsAfter != materialsBefore) changed += "materials.yml"
-        logger.info("Reloaded settings" +
-            if (changed.isNotEmpty()) "; restart needed for: ${changed.joinToString()}" else "")
+        val liveValidation = validateLiveConfig(config)
+        liveValidation.warnings.forEach { logger.warning(it) }
+        logEnforcementMode()
+
+        val changed = bootConfigSnapshot?.diff(config, readMaterialsText(dataFolder)).orEmpty()
+        if (changed.isNotEmpty()) {
+            logger.warning(
+                "Reloaded settings. Stop and restart the server for these changes to take effect: " +
+                    changed.joinToString(", ")
+            )
+        } else {
+            logger.info("Reloaded settings")
+        }
         return changed
     }
 
-    private fun restartOnlySnapshot(): Map<String, String> =
-        config.getValues(true)
-            .filterValues { it !is org.bukkit.configuration.ConfigurationSection }
-            .filterKeys { key -> LIVE_KEYS.none { key == it || key.startsWith("$it.") } }
-            .mapValues { it.value.toString() }
-
-    /**
-     * Config, messages, the markers and the database all live here, and an unwritable folder
-     * otherwise surfaces as whichever of them happens to be touched first.
-     */
-    private fun dataFolderUsable(): Boolean = try {
-        dataFolder.mkdirs()
-        val probe = File(dataFolder, ".write-test")
-        probe.writeText("")
-        probe.delete()
-        true
-    } catch (e: Exception) {
-        false
-    }
-
-    private fun runningMarker() = File(dataFolder, "server-running")
-
-    /** The marker is deleted on a clean stop, so finding it at startup means the last run crashed. */
-    private fun checkUncleanShutdown() {
-        try {
-            dataFolder.mkdirs()
-            val marker = runningMarker()
-            if (marker.exists()) {
-                uncleanStartAt = System.currentTimeMillis()
-                logger.warning("The server did not shut down cleanly last time. For the next " +
-                    "$CRASH_NOTE_MINUTES minutes, alerts a crash can cause by itself are marked as possibly " +
-                    "caused by that, and nothing is taken away from players because of them.")
-            }
-            marker.writeText("Present while the server runs. Still here at startup means the last stop was not clean.")
-        } catch (e: Exception) {
-            logger.warning("Could not write the running marker: ${e.message}")
-        }
-    }
-
-    private fun recentlyCrashed(): Boolean =
-        uncleanStartAt > 0 && System.currentTimeMillis() - uncleanStartAt < CRASH_NOTE_MINUTES * 60_000L
+    private fun recentlyCrashed(): Boolean = shutdownTracker?.recentlyCrashed() == true
 
     /** Covers droppers and the crafter too, not only hoppers. */
     private fun parseHopperMode(): com.esmpfun.antidupe.ledger.LedgerEventHandler.HopperMode {
@@ -619,10 +686,10 @@ class BetterAntiDupe : JavaPlugin() {
             com.esmpfun.antidupe.ledger.Severity.HIGH
         }
         return com.esmpfun.antidupe.enforce.EnforcementService.Settings(
-            shadowMode = config.getBoolean("shadow_mode", true),
-            autoDelete = config.getBoolean("auto_delete_dupes", false),
+            shadowMode = liveShadowMode,
+            autoDelete = liveAutoDelete,
             minSeverity = minSeverity,
-            maxItemsPerAction = config.getInt("enforcement.max_items_per_action", 0),
+            maxItemsPerAction = config.getInt("enforcement.max_items_per_action", 0).coerceAtLeast(0),
             notifyPlayer = config.getBoolean("enforcement.notify_player", true),
             takeFromBoxes = config.getBoolean("enforcement.take_from_boxes", true)
         )
@@ -633,26 +700,29 @@ class BetterAntiDupe : JavaPlugin() {
         val carpet = config.getBoolean("prevent-carpet-dupers", true)
         val gravity = config.getBoolean("prevent-gravity-dupers", true)
         val tnt = config.getBoolean("prevent-tnt-dupers", true)
+        val stringDuper = config.getBoolean("prevent-string-dupers", true)
         val desync = config.getBoolean("prevent-container-desync-dupers", true)
         val hiddenMenu = config.getBoolean("prevent-hidden-menu-dupers", true)
         val reverted = config.getBoolean("prevent-reverted-placement-dupers", true)
         val disconnect = config.getBoolean("prevent-disconnect-dupers", true)
         val pistonDuping = reportPaperDupeSettings(rail, carpet, gravity, tnt)
-        if (rail || carpet || gravity || tnt || desync) {
-            server.pluginManager.registerEvents(
-                DuperPreventionListener(rail, carpet, gravity, tnt, desync, scheduler, logger, pistonDuping), this
-            )
+        if (rail || carpet || gravity || tnt || desync || stringDuper) {
+            val listener = DuperPreventionListener(rail, carpet, gravity, tnt, desync, scheduler, logger, pistonDuping, stringDuper)
+            server.pluginManager.registerEvents(listener, this)
+            listener.registerPaperListeners(this)
+            listener.seedOpenContainers(server.onlinePlayers)
         }
-        if (hiddenMenu) server.pluginManager.registerEvents(HiddenMenuGuard(logger, ::dispatchAlert), this)
+        if (hiddenMenu) server.pluginManager.registerEvents(HiddenMenuGuard(logger, ::dispatchAlert, scheduler), this)
         if (reverted) {
             val guard = RevertedPlacementGuard(scheduler, logger, ::dispatchAlert)
             server.pluginManager.registerEvents(guard, this)
             guard.registerPaperListeners(this)
         }
-        if (disconnect) server.pluginManager.registerEvents(DisconnectGuard(logger), this)
+        if (disconnect) server.pluginManager.registerEvents(DisconnectGuard(logger, ::dispatchAlert), this)
         val active = listOfNotNull(
             "rail".takeIf { rail }, "carpet".takeIf { carpet },
             "gravity".takeIf { gravity }, "tnt".takeIf { tnt },
+            "string".takeIf { stringDuper },
             "container-desync".takeIf { desync }, "hidden-menu".takeIf { hiddenMenu },
             "reverted-placement".takeIf { reverted }, "disconnect".takeIf { disconnect }
         )
@@ -673,27 +743,44 @@ class BetterAntiDupe : JavaPlugin() {
         val paper = try {
             YamlConfiguration.loadConfiguration(file)
         } catch (e: Exception) {
+            logger.log(Level.FINE, "Could not read config/paper-global.yml: ${e.message}", e)
             return !isPaper
         }
         fun on(key: String) = paper.getBoolean("unsupported-settings.$key", false)
-        val lines = mutableListOf<String>()
+        val infoLines = mutableListOf<String>()
+        val warnLines = mutableListOf<String>()
         if (on("allow-piston-duplication")) {
             val blocked = listOfNotNull("TNT".takeIf { tnt }, "rail".takeIf { rail }, "carpet".takeIf { carpet })
-            lines += "allow-piston-duplication is on, so TNT, rail and carpet duping machines work in vanilla. " +
-                if (blocked.isEmpty()) "Better Anti-Dupe blocks none of them, so all three work."
-                else "Better Anti-Dupe still blocks the ${blocked.joinToString(", ")} ones; turn its prevent- settings off for any you want to allow."
+            if (blocked.isEmpty()) {
+                warnLines += "allow-piston-duplication is on in config/paper-global.yml and BetterAntiDupe is not blocking TNT, rail, or carpet dupers." +
+                    " Set unsupported-settings.allow-piston-duplication: false in config/paper-global.yml (and restart), or turn prevent-tnt-dupers," +
+                    " prevent-rail-dupers, and prevent-carpet-dupers back on in config.yml."
+            } else {
+                val msg = "allow-piston-duplication is on in config/paper-global.yml. BetterAntiDupe still blocks the ${blocked.joinToString(", ")} ones;" +
+                    " turn its prevent- settings off for any you want to allow."
+                if (blocked.size == 3) infoLines += msg else warnLines += msg
+            }
         }
         if (on("allow-unsafe-end-portal-teleportation")) {
-            lines += "allow-unsafe-end-portal-teleportation is on, which lets sand and gravel be duplicated through end portals. " +
-                if (gravity) "Better Anti-Dupe still blocks that (prevent-gravity-dupers)." else "Better Anti-Dupe does not block it."
+            if (gravity) {
+                infoLines += "allow-unsafe-end-portal-teleportation is on in config/paper-global.yml, which lets sand and gravel be duplicated through end portals." +
+                    " BetterAntiDupe still blocks that (prevent-gravity-dupers)."
+            } else {
+                warnLines += "allow-unsafe-end-portal-teleportation is on in config/paper-global.yml and prevent-gravity-dupers is off." +
+                    " Set unsupported-settings.allow-unsafe-end-portal-teleportation: false in config/paper-global.yml (and restart), or enable prevent-gravity-dupers."
+            }
         }
         if (on("skip-tripwire-hook-placement-validation")) {
-            lines += "skip-tripwire-hook-placement-validation is on, so tripwire hook duping machines work. " +
-                "That setting does nothing else, so Better Anti-Dupe leaves them working. Turn it off in Paper's file to stop them."
+            warnLines += "skip-tripwire-hook-placement-validation is on in config/paper-global.yml, so tripwire hook duping machines work." +
+                " BetterAntiDupe leaves them working. Set unsupported-settings.skip-tripwire-hook-placement-validation: false in config/paper-global.yml and restart to stop them."
         }
-        if (lines.isNotEmpty()) {
+        if (infoLines.isNotEmpty()) {
             logger.info("Paper has some duplication glitches switched back on in config/paper-global.yml:")
-            lines.forEach { logger.info("  - $it") }
+            infoLines.forEach { logger.info("  - $it") }
+        }
+        if (warnLines.isNotEmpty()) {
+            logger.warning("Unprotected duplication settings found in config/paper-global.yml:")
+            warnLines.forEach { logger.warning("  - $it") }
         }
         return !isPaper || on("allow-piston-duplication")
     }
@@ -703,7 +790,11 @@ class BetterAntiDupe : JavaPlugin() {
      * feature cleanly instead of breaking the plugin.
      */
     private fun initializeTagStripper() {
-        if (!config.getBoolean("hide_tag_from_clients", true)) return
+        if (!config.getBoolean("hide_tag_from_clients", true)) {
+            liveTagStripperStatus = "disabled"
+            return
+        }
+        val serverVersion = server.version
         try {
             // Resolved in initializeChainOfCustody, which must have run first. Legacy keys from
             // a rename are concealed too, so un-migrated items don't leak.
@@ -718,30 +809,101 @@ class BetterAntiDupe : JavaPlugin() {
                     if (whitelist.isNotEmpty()) " (except: ${whitelist.joinToString()})" else "")
             }
 
-            // null means this server build is unsupported, so the feature simply stays off.
-            val stripper = com.esmpfun.antidupe.net.TagStripAdapters.load(
-                this, logger, namespace, qualified, stripAll, whitelist
-            ) ?: return
+            val stripper = when (val result = com.esmpfun.antidupe.net.TagStripAdapters.load(
+                logger, serverVersion, namespace, qualified, stripAll, whitelist
+            )) {
+                is com.esmpfun.antidupe.net.TagStripLoadResult.Active -> {
+                    liveTagStripperStatus = "active"
+                    result.adapter
+                }
+                is com.esmpfun.antidupe.net.TagStripLoadResult.Degraded -> {
+                    liveTagStripperStatus = "degraded"
+                    logger.warning(
+                        "Client-side tag hiding started in DEGRADED mode on $serverVersion." +
+                            " Dupe detection and item tracking still work normally."
+                    )
+                    result.reasons.forEach { logger.warning("  - $it") }
+                    metrics?.report("tag-stripper-degraded", IllegalStateException(result.reasons.joinToString("; ")))
+                    result.adapter
+                }
+                is com.esmpfun.antidupe.net.TagStripLoadResult.Unsupported -> {
+                    liveTagStripperStatus = "unsupported"
+                    logger.warning(
+                        "Could not hide tracking tags from game clients on $serverVersion." +
+                            " Dupe detection still works normally." +
+                            " Details: ${com.esmpfun.antidupe.net.describeCause(result.cause)}"
+                    )
+                    logger.log(Level.FINE, "Tag stripper unavailable", result.cause)
+                    metrics?.report("tag-stripper-init", result.cause)
+                    return
+                }
+            }
             tagStripper = stripper
 
-            // Exempt players are simply never injected. Evaluated at join, so a permission
-            // change only applies on their next login.
-            fun injectUnlessExempt(player: org.bukkit.entity.Player) {
-                if (!player.hasPermission("antidupe.tag.view")) stripper.inject(player)
+            fun syncPlayerState(player: org.bukkit.entity.Player) {
+                stripper.setExempt(player, player.hasPermission("antidupe.tag.view"))
+                stripper.setCreative(player, player.gameMode == org.bukkit.GameMode.CREATIVE)
+            }
+
+            fun injectAndSync(player: org.bukkit.entity.Player) {
+                syncPlayerState(player)
+                stripper.inject(player)
             }
 
             server.pluginManager.registerEvents(object : org.bukkit.event.Listener {
-                @org.bukkit.event.EventHandler
-                fun onJoin(event: org.bukkit.event.player.PlayerJoinEvent) = injectUnlessExempt(event.player)
+                @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.LOWEST)
+                fun onJoin(event: org.bukkit.event.player.PlayerJoinEvent) {
+                    val player = event.player
+                    injectAndSync(player)
+                    // Refresh once on the next tick in case a permission plugin finishes loading late.
+                    scheduler.runForEntityLater(player, 1L, Runnable {
+                        if (player.isOnline) syncPlayerState(player)
+                    })
+                }
+
+                @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR)
+                fun onChangedWorld(event: org.bukkit.event.player.PlayerChangedWorldEvent) {
+                    syncPlayerState(event.player)
+                }
+
+                @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.MONITOR, ignoreCancelled = true)
+                fun onGameMode(event: org.bukkit.event.player.PlayerGameModeChangeEvent) {
+                    stripper.setCreative(event.player, event.newGameMode == org.bukkit.GameMode.CREATIVE)
+                    stripper.setExempt(event.player, event.player.hasPermission("antidupe.tag.view"))
+                }
+
                 @org.bukkit.event.EventHandler
                 fun onQuit(event: org.bukkit.event.player.PlayerQuitEvent) = stripper.eject(event.player)
             }, this)
 
+            // Periodically refresh antidupe.tag.view without touching Bukkit from Netty.
+            timerScope.launch {
+                while (true) {
+                    kotlinx.coroutines.delay(10_000L)
+                    if (!isEnabled || tagStripper !== stripper) break
+                    scheduler.runMain(Runnable {
+                        for (player in server.onlinePlayers.toList()) {
+                            scheduler.runForEntity(player, Runnable {
+                                if (player.isOnline) syncPlayerState(player)
+                            })
+                        }
+                    })
+                }
+            }
+
             // Players already online across a /reload.
-            server.onlinePlayers.forEach { injectUnlessExempt(it) }
-            logger.info("✓ Client-side tag concealment enabled (hide_tag_from_clients)")
+            server.onlinePlayers.forEach { injectAndSync(it) }
+            if (liveTagStripperStatus == "active") {
+                logger.info("✓ Client-side tag concealment enabled (hide_tag_from_clients)")
+            }
         } catch (e: Throwable) {
-            logger.log(Level.WARNING, "Tag stripper unavailable on this server build - feature disabled", e)
+            liveTagStripperStatus = "unsupported"
+            logger.warning(
+                "Could not hide tracking tags from game clients on $serverVersion." +
+                    " Dupe detection still works normally." +
+                    " Details: ${com.esmpfun.antidupe.net.describeCause(e)}"
+            )
+            logger.log(Level.FINE, "Tag stripper initialization failed", e)
             metrics?.report("tag-stripper-init", e)
             tagStripper = null
         }
@@ -749,7 +911,7 @@ class BetterAntiDupe : JavaPlugin() {
 
     /** CRITICAL and ERROR both land on SEVERE; java.util.logging has no separate tier. */
     private fun applyLogLevel() {
-        val configured = (config.getString("console_log_level", "INFO") ?: "INFO").uppercase()
+        val configured = configuredLogLevel()
         val level = when (configured) {
             "CRITICAL", "ERROR" -> Level.SEVERE
             "WARNING" -> Level.WARNING
@@ -758,12 +920,17 @@ class BetterAntiDupe : JavaPlugin() {
             else -> { logger.warning("Unknown console_log_level '$configured', using INFO"); Level.INFO }
         }
         logger.level = level
-    }
-
-    /** The self-heal "re-baselined" line is verbose by nature; show it only at DEBUG. */
-    private fun healLogLevelFor(): Level {
-        val configured = (config.getString("console_log_level", "INFO") ?: "INFO").uppercase()
-        return if (configured == "DEBUG") Level.INFO else Level.FINE
+        // Standard Paper and Spigot Log4j2 console appenders hide FINE records at INFO, so
+        // promote them while DEBUG is selected so debug output actually appears.
+        logger.filter = if (configured == "DEBUG") {
+            Filter { record ->
+                if (record.level.intValue() < Level.INFO.intValue()) {
+                    record.level = Level.INFO
+                    record.message = "[DEBUG] ${record.message}"
+                }
+                true
+            }
+        } else null
     }
 
     /**
@@ -803,22 +970,5 @@ class BetterAntiDupe : JavaPlugin() {
                 }
             }
         }, this)
-    }
-
-    /** One-time migration from the pre-4.0 plugin name (plugins/AntiDupePro/). */
-    private fun migrateLegacyDataFolder() {
-        try {
-            if (dataFolder.exists()) return
-            val legacy = java.io.File(dataFolder.parentFile, "AntiDupePro")
-            if (!legacy.isDirectory) return
-            logger.info("Migrating data from plugins/AntiDupePro/ to plugins/${dataFolder.name}/ ...")
-            legacy.walkTopDown().forEach { src ->
-                val dest = java.io.File(dataFolder, src.relativeTo(legacy).path)
-                if (src.isDirectory) dest.mkdirs() else src.copyTo(dest, overwrite = false)
-            }
-            logger.info("Migration complete - the old folder was kept as a backup.")
-        } catch (e: Exception) {
-            logger.severe("Legacy data-folder migration failed: ${e.message} - migrate manually and restart.")
-        }
     }
 }

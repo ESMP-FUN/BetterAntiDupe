@@ -231,13 +231,18 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                 "REDIS" -> {
                     val host = plugin.config.getString("redis.host", "localhost") ?: "localhost"
                     val port = plugin.config.getInt("redis.port", 6379)
+                    if (port !in 1..65535) {
+                        logger.severe("[Ledger] Invalid redis.port ($port) in config.yml. Must be between 1 and 65535.")
+                        logger.severe("[Ledger] The plugin will not fall back to a default port or local file.")
+                        throw IllegalArgumentException("Invalid redis.port ($port): must be between 1 and 65535")
+                    }
                     val pw = plugin.config.getString("redis.password", "")
                     // Older configs carry both keys, but only ledger.redis_database was ever
                     // read, so it must keep winning or those servers silently change database.
-                    val db = if (plugin.config.contains("ledger.redis_database"))
+                    val db = (if (plugin.config.contains("ledger.redis_database"))
                         plugin.config.getInt("ledger.redis_database", 1)
-                    else plugin.config.getInt("redis.database", 1)
-                    val timeout = plugin.config.getLong("redis.timeout", 10L)
+                    else plugin.config.getInt("redis.database", 1)).coerceAtLeast(0)
+                    val timeout = plugin.config.getLong("redis.timeout", 10L).coerceAtLeast(1L)
                     try {
                         RedisLedgerStorage.create(
                             host, port, pw, db, timeout, logger,
@@ -254,8 +259,9 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                 "MEMORY" -> MemoryLedgerStorage(logger)
                 "SQLITE" -> createSqlite(plugin, logger)
                 else -> {
-                    logger.warning("Unknown storage.backend '$backend', falling back to SQLITE")
-                    createSqlite(plugin, logger)
+                    logger.severe("[Ledger] Unknown storage.backend '$backend' in config.yml. Valid values are SQLITE, REDIS, or MEMORY.")
+                    logger.severe("[Ledger] Refusing to fall back to SQLITE automatically. Fix storage.backend and restart.")
+                    throw IllegalArgumentException("Unknown storage.backend '$backend'")
                 }
             }
         }

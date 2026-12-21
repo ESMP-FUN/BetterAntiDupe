@@ -34,4 +34,21 @@ class ShutdownInventoriesTest {
         }
         assertEquals(listOf("failed", "failed", "closed"), results)
     }
+
+    @Test
+    fun `beginShutdown runs before closing or scheduling player menus`() {
+        val order = mutableListOf<String>()
+        ShutdownInventories.closeSafely(
+            ownsPlayer = { false },
+            enabled = { true },
+            schedule = { task ->
+                order.add("schedule")
+                task.run()
+            },
+            close = { order.add("close") },
+            failed = { throw it },
+            beforeClose = { order.add("beginShutdown") }
+        )
+        assertEquals(listOf("beginShutdown", "schedule", "close"), order)
+    }
 }

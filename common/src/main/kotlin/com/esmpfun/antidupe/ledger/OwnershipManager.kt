@@ -1,12 +1,18 @@
 package com.esmpfun.antidupe.ledger
 
+import com.esmpfun.antidupe.KeyedThrottle
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
-import org.bukkit.block.Container
+import org.bukkit.block.BrushableBlock
+import org.bukkit.block.Campfire
 import org.bukkit.entity.Player
+import org.bukkit.inventory.BlockInventoryHolder
+import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.meta.BlockStateMeta
 import org.bukkit.inventory.meta.BundleMeta
+import org.bukkit.inventory.meta.ItemMeta
+import org.bukkit.persistence.PersistentDataContainer
 import org.bukkit.persistence.PersistentDataType
 import org.bukkit.plugin.Plugin
 import java.util.UUID
@@ -27,8 +33,38 @@ class OwnershipManager(
     private val acceptUnsigned: Boolean = true,
 ) {
 
-    private companion object {
-        private const val MAX_RECURSION_DEPTH = 10
+    internal class ScanBudget(val limit: Int = MAX_CONTAINER_STACKS) {
+        var visited: Int = 0
+            private set
+        var truncated: Boolean = false
+            private set
+
+        fun tryConsume(): Boolean {
+            if (visited >= limit) {
+                truncated = true
+                return false
+            }
+            visited++
+            return true
+        }
+    }
+
+    data class PlayerDeepSnapshot(
+        val ownedCounts: Map<Material, Int>,
+        val foreignItems: List<ForeignItem>,
+        val forged: List<ForgedMark>
+    )
+
+    companion object {
+        internal const val MAX_RECURSION_DEPTH = 10
+        internal const val MAX_CONTAINER_STACKS = 4_096
+        internal const val MAX_INVENTORY_STACKS = 16_384
+
+        internal fun safeMultiply(a: Int, b: Int): Int {
+            if (a <= 0 || b <= 0) return 0
+            val product = a.toLong() * b.toLong()
+            return if (product > Int.MAX_VALUE) Int.MAX_VALUE else product.toInt()
+        }
 
         /** Input slots of menus that hand their items back on close; result slots are only a preview. */
         private val PERSONAL_INPUT_SLOTS by lazy { mapOf(
@@ -49,8 +85,16 @@ class OwnershipManager(
         private val transmuteFamilies = ConcurrentHashMap<Material, List<Material>>()
         // Only gear: a diamond block is not upgraded into a netherite block.
         private val SMITHED_GEAR = setOf(
-            "SWORD", "PICKAXE", "AXE", "SHOVEL", "HOE", "SPEAR", "HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS"
+            "SWORD", "PICKAXE", "AXE", "SHOVEL", "HOE", "SPEAR",
+            "HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS",
+            "HORSE_ARMOR", "NAUTILUS_ARMOR"
         )
+
+        internal fun transmuteSourceNames(materialName: String): List<String> = when {
+            materialName.startsWith("NETHERITE_") && materialName.removePrefix("NETHERITE_") in SMITHED_GEAR ->
+                listOf("DIAMOND_" + materialName.removePrefix("NETHERITE_"))
+            else -> emptyList()
+        }
 
         internal fun transmuteSources(material: Material): List<Material> = transmuteFamilies.computeIfAbsent(material) { m ->
             fun family(suffix: String) = Material.values().filter {
@@ -59,9 +103,7 @@ class OwnershipManager(
             when {
                 m.name.endsWith("SHULKER_BOX") -> family("SHULKER_BOX")
                 m.name.endsWith("BUNDLE") -> family("BUNDLE")
-                m.name.startsWith("NETHERITE_") && m.name.substringAfterLast('_') in SMITHED_GEAR ->
-                    listOfNotNull(Material.getMaterial("DIAMOND_" + m.name.removePrefix("NETHERITE_")))
-                else -> emptyList()
+                else -> transmuteSourceNames(m.name).mapNotNull { Material.getMaterial(it) }
             }
         }
     }
@@ -78,6 +120,16 @@ class OwnershipManager(
 
     private val ownerSigKey = OwnershipKeys.signatureKeyFor(ownerKey)
     private val legacySigKeys = legacyOwnerKeys.map { OwnershipKeys.signatureKeyFor(it) }
+    private val allOwnedKeys = listOf(ownerKey, ownerSigKey) + legacyOwnerKeys + legacySigKeys
+    private val truncationThrottle = KeyedThrottle(60_000L)
+
+    private fun noteTruncation(budget: ScanBudget, where: String) {
+        if (!budget.truncated) return
+        if (!truncationThrottle.allow(where)) return
+        runCatching { plugin.logger }.getOrNull()?.warning(
+            "[Marks] Stopped scanning a deeply packed container during $where after reaching the safety limit of ${budget.limit} items."
+        )
+    }
 
     val signing: Boolean get() = signer != null
     val signingKeyId: String? get() = signer?.currentKeyId
@@ -95,11 +147,12 @@ class OwnershipManager(
     val forgedReported = java.util.concurrent.atomic.AtomicLong()
 
     fun readMark(item: ItemStack): Mark {
+        if (item.type.isAir || !item.hasItemMeta()) return NO_MARK
         val meta = item.itemMeta ?: return NO_MARK
         return readMark(meta.persistentDataContainer, item.type)
     }
 
-    private fun readMark(pdc: org.bukkit.persistence.PersistentDataContainer, material: Material): Mark {
+    private fun readMark(pdc: PersistentDataContainer, material: Material): Mark {
         var raw = pdc.get(ownerKey, PersistentDataType.STRING)
         var sigKey = ownerSigKey
         if (raw == null) {
@@ -127,6 +180,7 @@ class OwnershipManager(
     // Dyeing or washing a shulker box or bundle, and the netherite upgrade, change the item's type
     // but keep its data, signature included. Such a mark is real and gets signed again.
     private fun transmuted(signer: MarkSigner, owner: UUID, material: Material, signature: String): Mark? {
+        if (!signer.hasMatchingKeyId(signature)) return null
         for (from in transmuteSources(material)) {
             if (signer.verify(owner, from, signature) == MarkSigner.Verdict.VALID) {
                 return Mark(MarkState.SIGNED, owner, owner, outdated = true)
@@ -166,7 +220,7 @@ class OwnershipManager(
         item.itemMeta = meta
     }
 
-    private fun writeMark(pdc: org.bukkit.persistence.PersistentDataContainer, owner: UUID, material: Material) {
+    private fun writeMark(pdc: PersistentDataContainer, owner: UUID, material: Material) {
         pdc.set(ownerKey, PersistentDataType.STRING, owner.toString())
         val signer = signer
         if (signer != null) pdc.set(ownerSigKey, PersistentDataType.STRING, signer.sign(owner, material))
@@ -176,33 +230,281 @@ class OwnershipManager(
     }
 
     fun clearOwner(item: ItemStack) {
+        if (item.type.isAir || !item.hasItemMeta()) return
         val meta = item.itemMeta ?: return
         val pdc = meta.persistentDataContainer
-        pdc.remove(ownerKey)
-        pdc.remove(ownerSigKey)
-        for (legacy in legacyOwnerKeys) pdc.remove(legacy)
-        for (legacy in legacySigKeys) pdc.remove(legacy)
-        item.itemMeta = meta
+        if (clearOwnerFromPdc(pdc)) item.itemMeta = meta
+    }
+
+    private fun clearOwnerFromPdc(pdc: PersistentDataContainer): Boolean {
+        var removed = false
+        for (key in allOwnedKeys) {
+            if (pdc.has(key, PersistentDataType.STRING)) {
+                pdc.remove(key)
+                removed = true
+            }
+        }
+        return removed
+    }
+
+    private fun metaOf(stack: ItemStack): ItemMeta? =
+        if (stack.hasItemMeta()) stack.itemMeta else null
+
+    /** Iterates every item stored inside a BlockStateMeta (containers, pots, shelves, campfires, brushable blocks). */
+    private fun forEachBlockStateItem(meta: BlockStateMeta, visitor: (ItemStack) -> Unit) {
+        if (!meta.hasBlockState()) return
+        val state = runCatching { meta.blockState }.getOrNull() ?: return
+        when (state) {
+            is BlockInventoryHolder -> {
+                val contents = runCatching { state.inventory.contents }.getOrNull() ?: return
+                for (inner in contents) if (inner != null && !inner.type.isAir) visitor(inner)
+            }
+            is Campfire -> {
+                for (slot in 0 until state.size) {
+                    val inner = state.getItem(slot) ?: continue
+                    if (!inner.type.isAir) visitor(inner)
+                }
+            }
+            is BrushableBlock -> {
+                // Spigot allows getItem() to return null, while Paper marks it non-null.
+                val inner = runCatching { state.item }.getOrNull()
+                if (inner != null && !inner.type.isAir) visitor(inner)
+            }
+        }
+    }
+
+    /** Mutates items inside a BlockStateMeta, writing the block state back only when [transform] reports a change. */
+    private fun mutateBlockStateItems(meta: BlockStateMeta, transform: (ItemStack) -> Boolean): Boolean {
+        if (!meta.hasBlockState()) return false
+        val state = runCatching { meta.blockState }.getOrNull() ?: return false
+        var stateChanged = false
+        when (state) {
+            is BlockInventoryHolder -> {
+                val inv = runCatching { state.inventory }.getOrNull() ?: return false
+                for (slot in 0 until inv.size) {
+                    val inner = inv.getItem(slot) ?: continue
+                    if (inner.type.isAir) continue
+                    if (transform(inner)) {
+                        inv.setItem(slot, if (inner.amount > 0) inner else null)
+                        stateChanged = true
+                    }
+                }
+            }
+            is Campfire -> {
+                for (slot in 0 until state.size) {
+                    val inner = state.getItem(slot) ?: continue
+                    if (inner.type.isAir) continue
+                    if (transform(inner)) {
+                        state.setItem(slot, if (inner.amount > 0) inner else null)
+                        stateChanged = true
+                    }
+                }
+            }
+            is BrushableBlock -> {
+                // Spigot allows getItem() to return null, while Paper marks it non-null.
+                val inner = runCatching { state.item }.getOrNull() ?: return false
+                if (!inner.type.isAir && transform(inner)) {
+                    state.setItem(if (inner.amount > 0) inner else null)
+                    stateChanged = true
+                }
+            }
+        }
+        if (stateChanged) meta.blockState = state
+        return stateChanged
     }
 
     /**
-     * Gives [player] the mark on every unmarked stack of a [tracked] material they carry, then
-     * signs their own old marks, so stacks that differ only in marking merge again. Stacks marked
-     * to someone else are left alone. Returns how many items were marked, by material, so the
-     * caller can credit them. Player's thread only.
+     * Unified read-only walker over [stack] and all nested containers up to [MAX_RECURSION_DEPTH]
+     * (root is depth 0, children are depths 1..9). Fetches ItemMeta at most once per stack and
+     * skips meta lookup on plain items while still inspecting sulfur cube buckets.
      */
-    fun claimUnmarked(player: Player, tracked: (Material) -> Boolean): Map<Material, Int> {
+    private fun walkStackReadOnly(
+        stack: ItemStack?,
+        depth: Int,
+        budget: ScanBudget,
+        multiplier: Int = 1,
+        shouldStop: () -> Boolean = { false },
+        visitor: (stack: ItemStack, meta: ItemMeta?, multiplier: Int) -> Unit
+    ) {
+        if (stack == null || stack.type.isAir || depth >= MAX_RECURSION_DEPTH || shouldStop() || !budget.tryConsume()) return
+        val meta = metaOf(stack)
+        visitor(stack, meta, multiplier)
+        if (depth + 1 >= MAX_RECURSION_DEPTH || shouldStop()) return
+        if (meta == null && stack.type != SulfurCubeAccess.bucketMaterial) return
+        walkChildrenReadOnly(stack, meta, depth + 1, budget, safeMultiply(multiplier, stack.amount.coerceAtLeast(1)), shouldStop, visitor)
+    }
+
+    private fun walkChildrenReadOnly(
+        holder: ItemStack,
+        meta: ItemMeta?,
+        childDepth: Int,
+        budget: ScanBudget,
+        childMultiplier: Int,
+        shouldStop: () -> Boolean,
+        visitor: (stack: ItemStack, meta: ItemMeta?, multiplier: Int) -> Unit
+    ) {
+        if (childDepth >= MAX_RECURSION_DEPTH || shouldStop()) return
+        if (meta is BlockStateMeta) {
+            forEachBlockStateItem(meta) { inner ->
+                walkStackReadOnly(inner, childDepth, budget, childMultiplier, shouldStop, visitor)
+            }
+        }
+        if (!shouldStop() && meta is BundleMeta) {
+            val items = meta.items
+            for (inner in items) {
+                if (shouldStop()) break
+                walkStackReadOnly(inner, childDepth, budget, childMultiplier, shouldStop, visitor)
+            }
+        }
+        if (!shouldStop() && holder.type == SulfurCubeAccess.bucketMaterial) {
+            SulfurCubeAccess.absorbedItem(holder)?.let { inner ->
+                walkStackReadOnly(inner, childDepth, budget, childMultiplier, shouldStop, visitor)
+            }
+        }
+    }
+
+    /**
+     * Mutates nested items inside [meta] (and sulfur cube bucket contents after writing [meta] back
+     * so the DataComponent is not reverted). Lazy-copies BundleMeta items only when a child changes.
+     * Returns true when [meta] was mutated (caller still writes `holder.itemMeta = meta` before sulfur).
+     * This helper writes `holder.itemMeta = meta` itself when [metaChanged] or children changed so
+     * callers receive whether [holder] changed as a whole.
+     */
+    private fun mutateHolderWithChildren(
+        holder: ItemStack,
+        meta: ItemMeta?,
+        metaAlreadyChanged: Boolean,
+        childDepth: Int,
+        budget: ScanBudget,
+        removeEmptyFromBundle: Boolean = false,
+        stop: () -> Boolean = { false },
+        onChild: (inner: ItemStack, childDepth: Int) -> Boolean,
+        onSulfurChild: ((inner: ItemStack, childDepth: Int) -> Boolean)? = null
+    ): Boolean {
+        var metaChanged = metaAlreadyChanged
+        if (childDepth < MAX_RECURSION_DEPTH && !stop()) {
+            if (meta is BlockStateMeta && mutateBlockStateItems(meta) { inner ->
+                    if (stop()) false else onChild(inner, childDepth)
+                }) {
+                metaChanged = true
+            }
+            if (meta is BundleMeta && !stop()) {
+                val original = meta.items
+                if (original.isNotEmpty()) {
+                    var copy: MutableList<ItemStack>? = null
+                    for (i in original.indices) {
+                        if (stop()) break
+                        val candidate = original[i].clone()
+                        if (onChild(candidate, childDepth)) {
+                            val list = copy ?: original.map { it.clone() }.toMutableList().also { copy = it }
+                            list[i] = candidate
+                        }
+                    }
+                    if (copy != null) {
+                        val updated = if (removeEmptyFromBundle) copy.filter { it.amount > 0 } else copy
+                        meta.setItems(updated)
+                        metaChanged = true
+                    }
+                }
+            }
+        }
+        if (metaChanged && meta != null) holder.itemMeta = meta
+        var changed = metaChanged
+        if (childDepth < MAX_RECURSION_DEPTH && !stop() && holder.type == SulfurCubeAccess.bucketMaterial) {
+            SulfurCubeAccess.absorbedItem(holder)?.let { inner ->
+                val handler = onSulfurChild ?: onChild
+                if (handler(inner, childDepth) && SulfurCubeAccess.setAbsorbedItem(holder, inner)) {
+                    changed = true
+                }
+            }
+        }
+        return changed
+    }
+
+    /** Visits every stack in inventory (slot index), cursor (-1), and open personal input slots (-1). */
+    private fun forEachPlayerSlot(player: Player, visitor: (slot: Int, stack: ItemStack) -> Unit) {
+        val contents = player.inventory.contents
+        for (slot in contents.indices) {
+            val item = contents[slot] ?: continue
+            if (!item.type.isAir) visitor(slot, item)
+        }
+        val cursor = player.itemOnCursor
+        if (!cursor.type.isAir) visitor(-1, cursor)
+        val top = player.openInventory.topInventory
+        for (slot in personalInputSlots(top)) {
+            val item = top.getItem(slot) ?: continue
+            if (!item.type.isAir) visitor(-1, item)
+        }
+    }
+
+    /** Mutates inventory, cursor, and personal input slots, writing back only modified slots. */
+    private fun mutatePlayerSlots(player: Player, mutator: (slot: Int, stack: ItemStack) -> Boolean) {
         val inventory = player.inventory
-        val claimed = HashMap<Material, Int>()
         for (slot in 0 until inventory.size) {
             val item = inventory.getItem(slot) ?: continue
-            if (!tracked(item.type) || readMark(item).state != MarkState.NONE) continue
-            setOwner(item, player.uniqueId)
-            inventory.setItem(slot, item)
-            claimed.merge(item.type, item.amount, Int::plus)
+            if (item.type.isAir) continue
+            if (mutator(slot, item)) inventory.setItem(slot, item)
         }
+        val cursor = player.itemOnCursor
+        if (!cursor.type.isAir && mutator(-1, cursor)) {
+            player.setItemOnCursor(cursor)
+        }
+        val top = player.openInventory.topInventory
+        for (slot in personalInputSlots(top)) {
+            val item = top.getItem(slot) ?: continue
+            if (item.type.isAir) continue
+            if (mutator(-1, item)) top.setItem(slot, item)
+        }
+    }
+
+    /**
+     * Gives [player] the mark on every unmarked item of a [tracked] material they carry (inventory,
+     * cursor, and open personal crafting/station inputs), inside shulker boxes and bundles too, then
+     * signs their own old marks, so stacks that differ only in marking merge again. Items marked to
+     * someone else are left alone. Returns how many items were marked, by material, so the caller
+     * can credit them. Player's thread only.
+     */
+    fun claimUnmarked(player: Player, tracked: (Material) -> Boolean): Map<Material, Int> {
+        val owner = player.uniqueId
+        val budget = ScanBudget(MAX_INVENTORY_STACKS)
+        val claimed = HashMap<Material, Int>()
+        mutatePlayerSlots(player) { _, item ->
+            claimStack(item, owner, tracked, claimed, 0, budget, 1)
+        }
+        noteTruncation(budget, "claimUnmarked")
         signOwnMarks(player)
         return claimed
+    }
+
+    private fun claimStack(
+        stack: ItemStack, owner: UUID, tracked: (Material) -> Boolean,
+        sink: MutableMap<Material, Int>, depth: Int, budget: ScanBudget, multiplier: Int
+    ): Boolean {
+        if (depth >= MAX_RECURSION_DEPTH || stack.type.isAir || !budget.tryConsume()) return false
+        var meta = metaOf(stack)
+        var metaChanged = false
+        if (tracked(stack.type)) {
+            val state = if (meta != null) readMark(meta.persistentDataContainer, stack.type).state else MarkState.NONE
+            if (state == MarkState.NONE) {
+                if (meta == null) meta = stack.itemMeta
+                if (meta != null) {
+                    writeMark(meta.persistentDataContainer, owner, stack.type)
+                    sink.merge(stack.type, safeMultiply(stack.amount, multiplier), Int::plus)
+                    metaChanged = true
+                }
+            }
+        }
+        val childMultiplier = safeMultiply(multiplier, stack.amount.coerceAtLeast(1))
+        return mutateHolderWithChildren(
+            holder = stack,
+            meta = meta,
+            metaAlreadyChanged = metaChanged,
+            childDepth = depth + 1,
+            budget = budget,
+            onChild = { inner, childDepth ->
+                claimStack(inner, owner, tracked, sink, childDepth, budget, childMultiplier)
+            }
+        )
     }
 
     /**
@@ -212,100 +514,129 @@ class OwnershipManager(
      * Must run on the player's thread.
      */
     fun signOwnMarks(player: Player): Int {
-        if (signer == null) return 0
-        val inventory = player.inventory
+        val budget = ScanBudget(MAX_INVENTORY_STACKS)
         var count = 0
-        for (slot in 0 until inventory.size) {
-            val item = inventory.getItem(slot) ?: continue
-            val signed = signOwnMarks(item, player.uniqueId, 0)
-            if (signed > 0) {
-                inventory.setItem(slot, item)
-                count += signed
-            }
+        val owner = player.uniqueId
+        mutatePlayerSlots(player) { _, item ->
+            val signed = signOwnMarks(item, owner, 0, budget)
+            count += signed
+            signed > 0
         }
-        val cursor = player.itemOnCursor
-        if (!cursor.type.isAir) {
-            val signed = signOwnMarks(cursor, player.uniqueId, 0)
-            if (signed > 0) {
-                player.setItemOnCursor(cursor)
-                count += signed
-            }
-        }
-        val top = player.openInventory.topInventory
-        for (slot in personalInputSlots(top)) {
-            val item = top.getItem(slot) ?: continue
-            if (item.type.isAir) continue
-            val signed = signOwnMarks(item, player.uniqueId, 0)
-            if (signed > 0) {
-                top.setItem(slot, item)
-                count += signed
-            }
-        }
+        noteTruncation(budget, "signOwnMarks")
         if (count > 0) resigned.addAndGet(count.toLong())
         return count
     }
 
-    private fun signOwnMarks(holder: ItemStack, owner: UUID, depth: Int): Int {
-        if (depth >= MAX_RECURSION_DEPTH || holder.type == Material.AIR) return 0
-        val meta = holder.itemMeta ?: return 0
+    private fun signOwnMarks(holder: ItemStack, owner: UUID, depth: Int, budget: ScanBudget): Int {
+        if (depth >= MAX_RECURSION_DEPTH || holder.type.isAir || !budget.tryConsume()) return 0
+        val meta = metaOf(holder)
+        if (meta == null && holder.type != SulfurCubeAccess.bucketMaterial) return 0
         var count = 0
-        val mark = readMark(meta.persistentDataContainer, holder.type)
-        if (mark.trusted == owner && (mark.state == MarkState.UNSIGNED || mark.outdated)) {
-            writeMark(meta.persistentDataContainer, owner, holder.type)
-            count++
-        }
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            val state = meta.blockState
-            if (state is Container) {
-                val inv = state.inventory
-                var changed = false
-                for (slot in 0 until inv.size) {
-                    val inner = inv.getItem(slot) ?: continue
-                    val n = signOwnMarks(inner, owner, depth + 1)
-                    if (n > 0) { inv.setItem(slot, inner); count += n; changed = true }
-                }
-                if (changed) meta.blockState = state
+        var metaChanged = false
+        if (meta != null) {
+            val mark = readMark(meta.persistentDataContainer, holder.type)
+            if (mark.trusted == owner && signer != null && (mark.state == MarkState.UNSIGNED || mark.outdated)) {
+                writeMark(meta.persistentDataContainer, owner, holder.type)
+                count++
+                metaChanged = true
             }
         }
-        if (meta is BundleMeta) {
-            val items = meta.items.map { it.clone() }
-            var changed = false
-            for (inner in items) {
-                val n = signOwnMarks(inner, owner, depth + 1)
-                if (n > 0) { count += n; changed = true }
+        mutateHolderWithChildren(
+            holder = holder,
+            meta = meta,
+            metaAlreadyChanged = metaChanged,
+            childDepth = depth + 1,
+            budget = budget,
+            onChild = { inner, childDepth ->
+                val n = signOwnMarks(inner, owner, childDepth, budget)
+                if (n > 0) { count += n; true } else false
             }
-            if (changed) meta.setItems(items)
-        }
-        if (count > 0) holder.itemMeta = meta
-        SulfurCubeAccess.absorbedItem(holder)?.let { inner ->
-            val n = signOwnMarks(inner, owner, depth + 1)
-            if (n > 0 && SulfurCubeAccess.setAbsorbedItem(holder, inner)) count += n
-        }
+        )
         return count
+    }
+
+    /**
+     * Single-pass inventory + cursor + personal-input + nested scan returning owned counts, foreign
+     * items, and forged marks together while optionally re-signing the player's own outdated marks.
+     * Must run on the player's thread.
+     */
+    fun snapshotPlayerDeep(
+        player: Player,
+        materials: Set<Material>,
+        signOwn: Boolean = true
+    ): PlayerDeepSnapshot {
+        val owner = player.uniqueId
+        val ownedCounts = HashMap<Material, Int>()
+        val foreignItems = ArrayList<ForeignItem>()
+        val forged = ArrayList<ForgedMark>()
+        val budget = ScanBudget(MAX_INVENTORY_STACKS)
+        var resignedCount = 0
+
+        fun visitStack(stack: ItemStack, outerSlot: Int, depth: Int, multiplier: Int): Boolean {
+            if (depth >= MAX_RECURSION_DEPTH || stack.type.isAir || !budget.tryConsume()) return false
+            val meta = metaOf(stack)
+            if (meta == null && stack.type != SulfurCubeAccess.bucketMaterial) return false
+            var metaChanged = false
+            if (meta != null) {
+                val pdc = meta.persistentDataContainer
+                val mark = readMark(pdc, stack.type)
+                val effectiveAmount = safeMultiply(stack.amount, multiplier)
+                if (signer != null && mark.state == MarkState.FORGED && mark.claimed != null) {
+                    forged.add(ForgedMark(stack.type, effectiveAmount, mark.claimed))
+                }
+                val own = mark.trusted == owner
+                val resign = signOwn && own && signer != null && (mark.state == MarkState.UNSIGNED || mark.outdated)
+                if (resign) {
+                    writeMark(pdc, owner, stack.type)
+                    resignedCount++
+                    metaChanged = true
+                }
+                val effectiveOwner = mark.trusted
+                if (effectiveOwner == owner) {
+                    if (stack.type in materials) {
+                        ownedCounts.merge(stack.type, effectiveAmount, Int::plus)
+                    }
+                } else if (effectiveOwner != null) {
+                    foreignItems.add(ForeignItem(outerSlot, stack.type, effectiveAmount, effectiveOwner))
+                }
+            }
+            val childMultiplier = safeMultiply(multiplier, stack.amount.coerceAtLeast(1))
+            return mutateHolderWithChildren(
+                holder = stack,
+                meta = meta,
+                metaAlreadyChanged = metaChanged,
+                childDepth = depth + 1,
+                budget = budget,
+                onChild = { inner, childDepth ->
+                    visitStack(inner, outerSlot, childDepth, childMultiplier)
+                }
+            )
+        }
+
+        mutatePlayerSlots(player) { slot, item ->
+            visitStack(item, slot, 0, 1)
+        }
+        noteTruncation(budget, "snapshotPlayerDeep")
+        if (resignedCount > 0) resigned.addAndGet(resignedCount.toLong())
+        return PlayerDeepSnapshot(ownedCounts, foreignItems, forged)
     }
 
     /** Faked marks anywhere in [player]'s inventory, cursor, open personal inputs, and nested items. */
     fun findForgedDeep(player: Player): List<ForgedMark> {
         if (signer == null) return emptyList()
         val found = ArrayList<ForgedMark>()
-        for (item in player.inventory.contents.asSequence() + heldOutsideInventory(player)) {
-            collectForged(item, found, 0)
+        val budget = ScanBudget(MAX_INVENTORY_STACKS)
+        forEachPlayerSlot(player) { _, item ->
+            walkStackReadOnly(item, 0, budget) { stack, meta, multiplier ->
+                if (meta == null) return@walkStackReadOnly
+                val mark = readMark(meta.persistentDataContainer, stack.type)
+                if (mark.state == MarkState.FORGED && mark.claimed != null) {
+                    found.add(ForgedMark(stack.type, safeMultiply(stack.amount, multiplier), mark.claimed))
+                }
+            }
         }
+        noteTruncation(budget, "findForgedDeep")
         return found
-    }
-
-    private fun collectForged(stack: ItemStack?, found: MutableList<ForgedMark>, depth: Int) {
-        if (stack == null || stack.type == Material.AIR || depth >= MAX_RECURSION_DEPTH) return
-        val meta = stack.itemMeta ?: return
-        val mark = readMark(meta.persistentDataContainer, stack.type)
-        if (mark.state == MarkState.FORGED && mark.claimed != null) {
-            found.add(ForgedMark(stack.type, stack.amount, mark.claimed))
-        }
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            (meta.blockState as? Container)?.inventory?.contents?.forEach { collectForged(it, found, depth + 1) }
-        }
-        if (meta is BundleMeta) meta.items.forEach { collectForged(it, found, depth + 1) }
-        SulfurCubeAccess.absorbedItem(stack)?.let { collectForged(it, found, depth + 1) }
     }
 
     fun isTracked(item: ItemStack): Boolean {
@@ -337,6 +668,29 @@ class OwnershipManager(
     class NestedRetag(val changed: Boolean, val previousOwner: UUID?)
 
     /**
+     * Read-only lookup for the first trusted owner (other than [excludeOwner]) on a tracked item
+     * nested inside [holder]. Never mutates stacks or triggers forged-mark callbacks.
+     */
+    fun firstNestedOwner(holder: ItemStack, excludeOwner: UUID, isTracked: (Material) -> Boolean): UUID? {
+        if (holder.type.isAir) return null
+        val meta = metaOf(holder)
+        if (meta == null && holder.type != SulfurCubeAccess.bucketMaterial) return null
+        val budget = ScanBudget()
+        if (!budget.tryConsume()) {
+            noteTruncation(budget, "firstNestedOwner")
+            return null
+        }
+        var result: UUID? = null
+        walkChildrenReadOnly(holder, meta, 1, budget, 1, shouldStop = { result != null }) { stack, innerMeta, _ ->
+            if (result != null || innerMeta == null || !isTracked(stack.type)) return@walkChildrenReadOnly
+            val trusted = readMark(innerMeta.persistentDataContainer, stack.type).trusted
+            if (trusted != null && trusted != excludeOwner) result = trusted
+        }
+        noteTruncation(budget, "firstNestedOwner")
+        return result
+    }
+
+    /**
      * Adds every tagged, tracked item in [stack], nested ones at any depth included, to [sink]
      * keyed by owner and material. Untagged items are left out.
      */
@@ -344,134 +698,117 @@ class OwnershipManager(
         stack: ItemStack?, isTracked: (Material) -> Boolean,
         sink: MutableMap<Pair<UUID, Material>, Int>, depth: Int = 0
     ) {
-        if (stack == null || stack.type == Material.AIR || depth >= MAX_RECURSION_DEPTH) return
-        if (isTracked(stack.type)) getOwner(stack)?.let { sink.merge(it to stack.type, stack.amount, Int::plus) }
-        val meta = stack.itemMeta ?: return
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            (meta.blockState as? Container)?.inventory?.contents?.forEach { tallyOwners(it, isTracked, sink, depth + 1) }
+        val budget = ScanBudget()
+        walkStackReadOnly(stack, depth, budget, 1) { current, meta, multiplier ->
+            if (meta == null || !isTracked(current.type)) return@walkStackReadOnly
+            readMark(meta.persistentDataContainer, current.type).trusted?.let {
+                sink.merge(it to current.type, safeMultiply(current.amount, multiplier), Int::plus)
+            }
         }
-        if (meta is BundleMeta) meta.items.forEach { tallyOwners(it, isTracked, sink, depth + 1) }
-        SulfurCubeAccess.absorbedItem(stack)?.let { tallyOwners(it, isTracked, sink, depth + 1) }
+        noteTruncation(budget, "tallyOwners")
     }
 
     /**
      * Gives [owner]'s tag to tracked items nested in a shulker box or bundle held as [holder],
      * at any depth, writing the contents back into the holder. With a [budget], at most that many
      * of each material are retagged and the budget is drawn down; nested stacks are never split,
-     * so one too large for the budget keeps its tag. A sulfur cube bucket's absorbed block counts
-     * as nested too.
+     * so one too large for the budget keeps its tag. Forged, unknown-key and untrusted unsigned
+     * marks are left untouched so they cannot be laundered into valid signatures. A sulfur cube
+     * bucket's absorbed block counts as nested too.
      */
     fun retagNested(
         holder: ItemStack, owner: UUID, isTracked: (Material) -> Boolean,
         budget: MutableMap<Material, Int>? = null, depth: Int = 0,
         claimable: ((ItemStack) -> Boolean)? = null
     ): NestedRetag {
-        if (depth >= MAX_RECURSION_DEPTH) return NestedRetag(false, null)
-        val meta = holder.itemMeta ?: return NestedRetag(false, null)
-        var changed = false
+        val scanBudget = ScanBudget()
+        val result = retagNestedInternal(holder, owner, isTracked, budget, depth, claimable, scanBudget)
+        noteTruncation(scanBudget, "retagNested")
+        return result
+    }
+
+    private fun retagNestedInternal(
+        holder: ItemStack, owner: UUID, isTracked: (Material) -> Boolean,
+        budget: MutableMap<Material, Int>?, depth: Int,
+        claimable: ((ItemStack) -> Boolean)?,
+        scanBudget: ScanBudget
+    ): NestedRetag {
+        if (depth >= MAX_RECURSION_DEPTH || holder.type.isAir || !scanBudget.tryConsume()) return NestedRetag(false, null)
+        val meta = metaOf(holder)
+        if (meta == null && holder.type != SulfurCubeAccess.bucketMaterial) return NestedRetag(false, null)
         var previous: UUID? = null
 
-        fun claim(inner: ItemStack): Boolean {
+        fun claim(inner: ItemStack, childDepth: Int): Boolean {
             var modified = false
+            val innerMeta = metaOf(inner)
             if (isTracked(inner.type)) {
-                val current = getOwner(inner)
-                val allowed = budget?.get(inner.type) ?: if (budget == null) Int.MAX_VALUE else 0
-                if (current != owner && inner.amount <= allowed && (claimable == null || claimable(inner))) {
-                    setOwner(inner, owner)
-                    budget?.merge(inner.type, -inner.amount, Int::plus)
-                    if (previous == null) previous = current
-                    modified = true
+                val mark = if (innerMeta != null) readMark(innerMeta.persistentDataContainer, inner.type) else NO_MARK
+                when {
+                    mark.state == MarkState.FORGED -> {
+                        // Leave the fake mark untouched for staff/reconciliation instead of laundering it.
+                        if (mark.claimed != null) onForgedMark?.invoke(owner, mark.claimed, inner.clone())
+                    }
+                    mark.state == MarkState.OTHER_KEY -> {
+                        // Unknown-key marks stay untouched so they are not silently signed as ours.
+                    }
+                    mark.state == MarkState.UNSIGNED && mark.trusted == null -> {
+                        // Rejected unsigned marks stay untouched.
+                    }
+                    mark.trusted != owner -> {
+                        val current = mark.trusted
+                        val allowed = budget?.get(inner.type) ?: if (budget == null) Int.MAX_VALUE else 0
+                        if (inner.amount <= allowed && (claimable == null || claimable(inner))) {
+                            setOwner(inner, owner)
+                            budget?.merge(inner.type, -inner.amount, Int::plus)
+                            if (previous == null) previous = current
+                            modified = true
+                        }
+                    }
                 }
             }
-            val deeper = retagNested(inner, owner, isTracked, budget, depth + 1, claimable)
-            if (deeper.changed) {
-                modified = true
-                if (previous == null) previous = deeper.previousOwner
+            if (childDepth + 1 < MAX_RECURSION_DEPTH) {
+                val deeper = retagNestedInternal(inner, owner, isTracked, budget, childDepth, claimable, scanBudget)
+                if (deeper.changed) {
+                    modified = true
+                    if (previous == null) previous = deeper.previousOwner
+                }
             }
             return modified
         }
 
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            val state = meta.blockState
-            if (state is Container) {
-                val inv = state.inventory
-                var stateChanged = false
-                for (slot in 0 until inv.size) {
-                    val inner = inv.getItem(slot) ?: continue
-                    if (claim(inner)) {
-                        inv.setItem(slot, inner)
-                        stateChanged = true
-                    }
-                }
-                if (stateChanged) {
-                    meta.blockState = state
-                    changed = true
-                }
-            }
-        }
-        if (meta is BundleMeta) {
-            val items = meta.items.map { it.clone() }
-            var bundleChanged = false
-            for (inner in items) if (claim(inner)) bundleChanged = true
-            if (bundleChanged) {
-                meta.setItems(items)
-                changed = true
-            }
-        }
-        if (changed) holder.itemMeta = meta
-        // After the meta write, which would otherwise put the old component value back.
-        SulfurCubeAccess.absorbedItem(holder)?.let { inner ->
-            if (claim(inner) && SulfurCubeAccess.setAbsorbedItem(holder, inner)) changed = true
-        }
+        val changed = mutateHolderWithChildren(
+            holder = holder,
+            meta = meta,
+            metaAlreadyChanged = false,
+            childDepth = depth + 1,
+            budget = scanBudget,
+            onChild = { inner, childDepth -> claim(inner, childDepth) }
+        )
         return NestedRetag(changed, previous)
     }
 
     /** Removes every owner mark from [holder] and anything nested in it. Returns true if one was found. */
     fun clearOwnerDeep(holder: ItemStack, depth: Int = 0): Boolean {
-        if (depth >= MAX_RECURSION_DEPTH || holder.type == Material.AIR) return false
-        var changed = false
-        // Any mark, trusted or not: a faked one has no owner but still has to go.
-        if (readMark(holder).state != MarkState.NONE) {
-            clearOwner(holder)
-            changed = true
-        }
-        val meta = holder.itemMeta ?: return changed
-        var metaChanged = false
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            val state = meta.blockState
-            if (state is Container) {
-                val inv = state.inventory
-                var stateChanged = false
-                for (slot in 0 until inv.size) {
-                    val inner = inv.getItem(slot) ?: continue
-                    if (clearOwnerDeep(inner, depth + 1)) {
-                        inv.setItem(slot, inner)
-                        stateChanged = true
-                    }
-                }
-                if (stateChanged) {
-                    meta.blockState = state
-                    metaChanged = true
-                }
-            }
-        }
-        if (meta is BundleMeta) {
-            val items = meta.items.map { it.clone() }
-            var bundleChanged = false
-            for (inner in items) if (clearOwnerDeep(inner, depth + 1)) bundleChanged = true
-            if (bundleChanged) {
-                meta.setItems(items)
-                metaChanged = true
-            }
-        }
-        if (metaChanged) {
-            holder.itemMeta = meta
-            changed = true
-        }
-        SulfurCubeAccess.absorbedItem(holder)?.let { inner ->
-            if (clearOwnerDeep(inner, depth + 1) && SulfurCubeAccess.setAbsorbedItem(holder, inner)) changed = true
-        }
+        val budget = ScanBudget()
+        val changed = clearOwnerDeepInternal(holder, depth, budget)
+        noteTruncation(budget, "clearOwnerDeep")
         return changed
+    }
+
+    private fun clearOwnerDeepInternal(holder: ItemStack, depth: Int, budget: ScanBudget): Boolean {
+        if (depth >= MAX_RECURSION_DEPTH || holder.type.isAir || !budget.tryConsume()) return false
+        val meta = metaOf(holder)
+        if (meta == null && holder.type != SulfurCubeAccess.bucketMaterial) return false
+        // Any mark, trusted or not: a faked one has no owner but still has to go.
+        val metaChanged = meta != null && clearOwnerFromPdc(meta.persistentDataContainer)
+        return mutateHolderWithChildren(
+            holder = holder,
+            meta = meta,
+            metaAlreadyChanged = metaChanged,
+            childDepth = depth + 1,
+            budget = budget,
+            onChild = { inner, childDepth -> clearOwnerDeepInternal(inner, childDepth, budget) }
+        )
     }
 
     /**
@@ -508,19 +845,32 @@ class OwnershipManager(
         return tracked
     }
 
+    /** Counts [player]'s owned [material] across inventory, cursor, personal inputs, and nested items. */
     fun countOwnedInInventoryDeep(player: Player, material: Material): Int {
-        var count = countOwnedInInventory(player, material)
-        for (item in allHeldItems(player)) {
-            count += countOwnedInContainer(item, player.uniqueId, material, depth = 0)
+        val budget = ScanBudget(MAX_INVENTORY_STACKS)
+        val ownKey = player.uniqueId
+        var count = 0
+        forEachPlayerSlot(player) { _, item ->
+            walkStackReadOnly(item, 0, budget) { stack, meta, multiplier ->
+                if (meta != null && stack.type == material && readMark(meta.persistentDataContainer, stack.type).trusted == ownKey) {
+                    count += safeMultiply(stack.amount, multiplier)
+                }
+            }
         }
+        noteTruncation(budget, "countOwnedInInventoryDeep")
         return count
     }
 
+    /** Counts all [material] (marked or not) across inventory, cursor, personal inputs, and nested items. */
     fun countAllInInventoryDeep(player: Player, material: Material): Int {
-        var count = countAllInInventory(player, material)
-        for (item in allHeldItems(player)) {
-            count += countAllInContainer(item, material, depth = 0)
+        val budget = ScanBudget(MAX_INVENTORY_STACKS)
+        var count = 0
+        forEachPlayerSlot(player) { _, item ->
+            walkStackReadOnly(item, 0, budget) { stack, _, multiplier ->
+                if (stack.type == material) count += safeMultiply(stack.amount, multiplier)
+            }
         }
+        noteTruncation(budget, "countAllInInventoryDeep")
         return count
     }
 
@@ -531,105 +881,17 @@ class OwnershipManager(
      */
     fun snapshotOwnedDeep(player: Player, materials: Set<Material>): Map<Material, Int> {
         val counts = HashMap<Material, Int>()
-        for (item in player.inventory.contents.asSequence() + heldOutsideInventory(player)) {
-            if (item == null) continue
-            if (item.type in materials && isOwnedBy(item, player)) {
-                counts.merge(item.type, item.amount, Int::plus)
+        val budget = ScanBudget(MAX_INVENTORY_STACKS)
+        val ownKey = player.uniqueId
+        forEachPlayerSlot(player) { _, item ->
+            walkStackReadOnly(item, 0, budget) { stack, meta, multiplier ->
+                if (meta != null && stack.type in materials && readMark(meta.persistentDataContainer, stack.type).trusted == ownKey) {
+                    counts.merge(stack.type, safeMultiply(stack.amount, multiplier), Int::plus)
+                }
             }
-            collectOwnedInContainer(item, player.uniqueId, materials, counts, depth = 0)
         }
+        noteTruncation(budget, "snapshotOwnedDeep")
         return counts
-    }
-
-    private fun collectOwnedInContainer(
-        stack: ItemStack, ownerUuid: UUID, materials: Set<Material>,
-        sink: MutableMap<Material, Int>, depth: Int
-    ) {
-        if (depth >= MAX_RECURSION_DEPTH) return
-        val meta = stack.itemMeta ?: return
-
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            val state = meta.blockState
-            if (state is Container) {
-                for (inner in state.inventory.contents) {
-                    if (inner == null) continue
-                    if (inner.type in materials && getOwner(inner) == ownerUuid) {
-                        sink.merge(inner.type, inner.amount, Int::plus)
-                    }
-                    collectOwnedInContainer(inner, ownerUuid, materials, sink, depth + 1)
-                }
-            }
-        }
-        if (meta is BundleMeta) {
-            for (inner in meta.items) {
-                if (inner.type in materials && getOwner(inner) == ownerUuid) {
-                    sink.merge(inner.type, inner.amount, Int::plus)
-                }
-                collectOwnedInContainer(inner, ownerUuid, materials, sink, depth + 1)
-            }
-        }
-        SulfurCubeAccess.absorbedItem(stack)?.let { inner ->
-            if (inner.type in materials && getOwner(inner) == ownerUuid) {
-                sink.merge(inner.type, inner.amount, Int::plus)
-            }
-            collectOwnedInContainer(inner, ownerUuid, materials, sink, depth + 1)
-        }
-    }
-
-    private fun countOwnedInContainer(stack: ItemStack, ownerUuid: UUID, material: Material, depth: Int): Int {
-        if (depth >= MAX_RECURSION_DEPTH) return 0
-        val meta = stack.itemMeta ?: return 0
-        var count = 0
-
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            val state = meta.blockState
-            if (state is Container) {
-                for (inner in state.inventory.contents) {
-                    if (inner == null) continue
-                    if (inner.type == material && getOwner(inner) == ownerUuid) count += inner.amount
-                    count += countOwnedInContainer(inner, ownerUuid, material, depth + 1)
-                }
-            }
-        }
-        if (meta is BundleMeta) {
-            for (inner in meta.items) {
-                if (inner.type == material && getOwner(inner) == ownerUuid) count += inner.amount
-                count += countOwnedInContainer(inner, ownerUuid, material, depth + 1)
-            }
-        }
-        SulfurCubeAccess.absorbedItem(stack)?.let { inner ->
-            if (inner.type == material && getOwner(inner) == ownerUuid) count += inner.amount
-            count += countOwnedInContainer(inner, ownerUuid, material, depth + 1)
-        }
-        return count
-    }
-
-    private fun countAllInContainer(stack: ItemStack, material: Material, depth: Int): Int {
-        if (depth >= MAX_RECURSION_DEPTH) return 0
-        val meta = stack.itemMeta ?: return 0
-        var count = 0
-
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            val state = meta.blockState
-            if (state is Container) {
-                for (inner in state.inventory.contents) {
-                    if (inner == null) continue
-                    if (inner.type == material) count += inner.amount
-                    count += countAllInContainer(inner, material, depth + 1)
-                }
-            }
-        }
-        if (meta is BundleMeta) {
-            for (inner in meta.items) {
-                if (inner.type == material) count += inner.amount
-                count += countAllInContainer(inner, material, depth + 1)
-            }
-        }
-        SulfurCubeAccess.absorbedItem(stack)?.let { inner ->
-            if (inner.type == material) count += inner.amount
-            count += countAllInContainer(inner, material, depth + 1)
-        }
-        return count
     }
 
     /** The cursor and the input slots of the open crafting grid or station, which belong to the player alone. */
@@ -639,159 +901,136 @@ class OwnershipManager(
         for (slot in personalInputSlots(top)) top.getItem(slot)?.takeIf { !it.type.isAir }?.let { yield(it) }
     }
 
-    fun personalInputSlots(top: org.bukkit.inventory.Inventory): List<Int> =
+    fun personalInputSlots(top: Inventory): List<Int> =
         PERSONAL_INPUT_SLOTS[top.type]?.filter { it < top.size }.orEmpty()
 
     /**
      * Takes up to [wanted] of [owner]'s [material] out of a shulker box or bundle held as
      * [holder], at any depth, writing the contents back. Copies of what was taken go into
-     * [takenItems]. Returns how many were taken.
+     * [takenItems]. Returns how many were taken. Stacked containers are only modified when
+     * every copy can contribute without exceeding [wanted].
      */
     fun takeOwnedNested(
         holder: ItemStack, owner: UUID, material: Material, wanted: Int,
         takenItems: MutableList<ItemStack>? = null, depth: Int = 0
     ): Int {
-        if (wanted <= 0 || depth >= MAX_RECURSION_DEPTH) return 0
-        val meta = holder.itemMeta ?: return 0
-        var taken = 0
-        fun takeFrom(inner: ItemStack): Int {
-            var n = 0
-            if (inner.type == material && getOwner(inner) == owner) {
-                n = minOf(inner.amount, wanted - taken)
-                if (n > 0) takenItems?.add(inner.clone().also { it.amount = n })
-                inner.amount -= n
-            }
-            if (inner.amount > 0) n += takeOwnedNested(inner, owner, material, wanted - taken - n, takenItems, depth + 1)
-            return n
-        }
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            val state = meta.blockState
-            if (state is Container) {
-                val inv = state.inventory
-                var changed = false
-                for (slot in 0 until inv.size) {
-                    if (taken >= wanted) break
-                    val inner = inv.getItem(slot) ?: continue
-                    val n = takeFrom(inner)
-                    if (n > 0) {
-                        taken += n
-                        inv.setItem(slot, if (inner.amount > 0) inner else null)
-                        changed = true
-                    }
-                }
-                if (changed) meta.blockState = state
-            }
-        }
-        if (meta is BundleMeta && taken < wanted) {
-            val items = meta.items.map { it.clone() }.toMutableList()
-            var changed = false
-            for (inner in items) {
-                if (taken >= wanted) break
-                val n = takeFrom(inner)
-                if (n > 0) { taken += n; changed = true }
-            }
-            if (changed) meta.setItems(items.filter { it.amount > 0 })
-        }
-        if (taken > 0) holder.itemMeta = meta
-        if (taken < wanted) {
-            SulfurCubeAccess.absorbedItem(holder)?.let { inner ->
-                if (inner.type == material && getOwner(inner) == owner) {
-                    val n = minOf(inner.amount, wanted - taken)
-                    val left = if (n < inner.amount) inner.clone().apply { amount -= n } else ItemStack(Material.AIR)
-                    if (SulfurCubeAccess.setAbsorbedItem(holder, left)) {
-                        taken += n
-                        takenItems?.add(inner.clone().also { it.amount = n })
-                    }
-                } else {
-                    val nestedTaken = takeOwnedNested(inner, owner, material, wanted - taken, takenItems, depth + 1)
-                    if (nestedTaken > 0 && SulfurCubeAccess.setAbsorbedItem(holder, inner)) {
-                        taken += nestedTaken
-                    }
-                }
-            }
-        }
+        val budget = ScanBudget()
+        val taken = takeOwnedNestedInternal(holder, owner, material, wanted, takenItems, depth, budget, 1)
+        noteTruncation(budget, "takeOwnedNested")
         return taken
     }
 
-    // Yielding armorContents or the offhand as well would scan a held container twice:
-    // getContents() already spans storage, armor and offhand.
-    private fun allHeldItems(player: Player): Sequence<ItemStack> = sequence {
-        for (item in player.inventory.contents.filterNotNull()) yield(item)
+    private fun recordTaken(takenItems: MutableList<ItemStack>?, template: ItemStack, total: Int) {
+        if (takenItems == null || total <= 0) return
+        val maxStack = template.maxStackSize.coerceAtLeast(1)
+        var left = total
+        while (left > 0) {
+            val chunk = minOf(left, maxStack)
+            takenItems.add(template.clone().also { it.amount = chunk })
+            left -= chunk
+        }
+    }
+
+    private fun takeOwnedNestedInternal(
+        holder: ItemStack, owner: UUID, material: Material, wanted: Int,
+        takenItems: MutableList<ItemStack>?, depth: Int, budget: ScanBudget, outerCopies: Int
+    ): Int {
+        if (wanted <= 0 || depth + 1 >= MAX_RECURSION_DEPTH || holder.type.isAir || !budget.tryConsume()) return 0
+        val effectiveCopies = safeMultiply(outerCopies, holder.amount.coerceAtLeast(1))
+        if (effectiveCopies <= 0 || wanted < effectiveCopies) return 0
+        val meta = metaOf(holder)
+        if (meta == null && holder.type != SulfurCubeAccess.bucketMaterial) return 0
+        var taken = 0
+
+        fun takeFrom(inner: ItemStack, childDepth: Int): Int {
+            var removedTotal = 0
+            if (inner.type == material && getOwner(inner) == owner) {
+                val perCopy = minOf(inner.amount, (wanted - taken) / effectiveCopies)
+                if (perCopy > 0) {
+                    removedTotal = safeMultiply(perCopy, effectiveCopies)
+                    recordTaken(takenItems, inner, removedTotal)
+                    inner.amount -= perCopy
+                }
+            }
+            if (inner.amount > 0 && taken + removedTotal < wanted && childDepth + 1 < MAX_RECURSION_DEPTH) {
+                removedTotal += takeOwnedNestedInternal(
+                    inner, owner, material, wanted - taken - removedTotal, takenItems, childDepth, budget, effectiveCopies
+                )
+            }
+            return removedTotal
+        }
+
+        mutateHolderWithChildren(
+            holder = holder,
+            meta = meta,
+            metaAlreadyChanged = false,
+            childDepth = depth + 1,
+            budget = budget,
+            removeEmptyFromBundle = true,
+            stop = { taken >= wanted },
+            onChild = { inner, childDepth ->
+                val n = takeFrom(inner, childDepth)
+                if (n > 0) { taken += n; true } else false
+            },
+            onSulfurChild = { inner, childDepth ->
+                if (inner.type == material && getOwner(inner) == owner) {
+                    val perCopy = minOf(inner.amount, (wanted - taken) / effectiveCopies)
+                    if (perCopy > 0) {
+                        val removedTotal = safeMultiply(perCopy, effectiveCopies)
+                        val left = if (perCopy < inner.amount) inner.clone().apply { amount -= perCopy } else ItemStack(Material.AIR)
+                        if (SulfurCubeAccess.setAbsorbedItem(holder, left)) {
+                            taken += removedTotal
+                            recordTaken(takenItems, inner, removedTotal)
+                        }
+                    }
+                    // Already written (or refused) above; return false so mutateHolderWithChildren does not re-write.
+                    false
+                } else {
+                    val nestedTaken = if (childDepth + 1 < MAX_RECURSION_DEPTH) {
+                        takeOwnedNestedInternal(inner, owner, material, wanted - taken, takenItems, childDepth, budget, effectiveCopies)
+                    } else 0
+                    if (nestedTaken > 0) {
+                        taken += nestedTaken
+                        true
+                    } else false
+                }
+            }
+        )
+        return taken
     }
 
     fun findForeignItemsDeep(player: Player): List<ForeignItem> {
         val foreign = mutableListOf<ForeignItem>()
-        for ((slot, item) in player.inventory.contents.withIndex()) {
-            if (item == null) continue
-            val owner = getOwner(item)
-            if (owner != null && owner != player.uniqueId) {
-                foreign.add(ForeignItem(slot = slot, item = item, originalOwner = owner))
+        val budget = ScanBudget(MAX_INVENTORY_STACKS)
+        val ownKey = player.uniqueId
+        forEachPlayerSlot(player) { slot, item ->
+            walkStackReadOnly(item, 0, budget) { stack, meta, multiplier ->
+                if (meta == null) return@walkStackReadOnly
+                val owner = readMark(meta.persistentDataContainer, stack.type).trusted
+                if (owner != null && owner != ownKey) {
+                    foreign.add(ForeignItem(slot = slot, material = stack.type, amount = safeMultiply(stack.amount, multiplier), originalOwner = owner))
+                }
             }
-            collectForeignInContainer(item, player.uniqueId, slot, foreign, depth = 0)
         }
-        for (item in heldOutsideInventory(player)) {
-            val owner = getOwner(item)
-            if (owner != null && owner != player.uniqueId) {
-                foreign.add(ForeignItem(slot = -1, item = item, originalOwner = owner))
-            }
-            collectForeignInContainer(item, player.uniqueId, -1, foreign, depth = 0)
-        }
+        noteTruncation(budget, "findForeignItemsDeep")
         return foreign
-    }
-
-    private fun collectForeignInContainer(
-        stack: ItemStack, ownerUuid: UUID, outerSlot: Int,
-        sink: MutableList<ForeignItem>, depth: Int
-    ) {
-        if (depth >= MAX_RECURSION_DEPTH) return
-        val meta = stack.itemMeta ?: return
-
-        if (meta is BlockStateMeta && meta.hasBlockState()) {
-            val state = meta.blockState
-            if (state is Container) {
-                for (inner in state.inventory.contents) {
-                    if (inner == null) continue
-                    val innerOwner = getOwner(inner)
-                    if (innerOwner != null && innerOwner != ownerUuid) {
-                        sink.add(ForeignItem(slot = outerSlot, item = inner, originalOwner = innerOwner))
-                    }
-                    collectForeignInContainer(inner, ownerUuid, outerSlot, sink, depth + 1)
-                }
-            }
-        }
-        if (meta is BundleMeta) {
-            for (inner in meta.items) {
-                val innerOwner = getOwner(inner)
-                if (innerOwner != null && innerOwner != ownerUuid) {
-                    sink.add(ForeignItem(slot = outerSlot, item = inner, originalOwner = innerOwner))
-                }
-                collectForeignInContainer(inner, ownerUuid, outerSlot, sink, depth + 1)
-            }
-        }
-        SulfurCubeAccess.absorbedItem(stack)?.let { inner ->
-            val innerOwner = getOwner(inner)
-            if (innerOwner != null && innerOwner != ownerUuid) {
-                sink.add(ForeignItem(slot = outerSlot, item = inner, originalOwner = innerOwner))
-            }
-            collectForeignInContainer(inner, ownerUuid, outerSlot, sink, depth + 1)
-        }
     }
 
     fun findForeignItems(player: Player): List<ForeignItem> {
         val foreign = mutableListOf<ForeignItem>()
-
+        val ownKey = player.uniqueId
         for ((slot, item) in player.inventory.contents.withIndex()) {
-            if (item == null) continue
+            if (item == null || item.type.isAir) continue
             val owner = getOwner(item)
-            if (owner != null && owner != player.uniqueId) {
+            if (owner != null && owner != ownKey) {
                 foreign.add(ForeignItem(
                     slot = slot,
-                    item = item,
+                    material = item.type,
+                    amount = item.amount,
                     originalOwner = owner
                 ))
             }
         }
-
         return foreign
     }
 }
@@ -800,7 +1039,8 @@ data class ForgedMark(val material: Material, val amount: Int, val claimedOwner:
 
 data class ForeignItem(
     val slot: Int,
-    val item: ItemStack,
+    val material: Material,
+    val amount: Int,
     val originalOwner: UUID
 )
 

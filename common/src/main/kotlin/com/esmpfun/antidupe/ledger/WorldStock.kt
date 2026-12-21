@@ -1,7 +1,14 @@
 package com.esmpfun.antidupe.ledger
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.bukkit.Material
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.logging.Logger
 
 /**
@@ -20,7 +27,13 @@ class WorldStock(
     /** False until existing history has been counted once; before that a deficit is history we could not see. */
     @Volatile var ready = false
 
-    suspend fun out(tally: Map<Pair<UUID, Material>, Int>) {
+    private val opMutex = Mutex()
+
+    suspend fun out(tally: Map<Pair<UUID, Material>, Int>) = opMutex.withLock {
+        outUnlocked(tally)
+    }
+
+    private suspend fun outUnlocked(tally: Map<Pair<UUID, Material>, Int>) {
         for ((key, amount) in tally) {
             if (amount > 0) storage.adjustWorldStock(key.first, key.second, amount)
         }
@@ -30,21 +43,25 @@ class WorldStock(
      * Takes up to [amount] of [owner]'s stored [material] off the count without raising an alert,
      * for items that left storage some way that was not seen. Returns how many were stored.
      */
-    suspend fun drawDown(owner: UUID, material: Material, amount: Int): Int {
-        if (amount <= 0) return 0
+    suspend fun drawDown(owner: UUID, material: Material, amount: Int): Int = opMutex.withLock {
+        if (amount <= 0) return@withLock 0
         val left = storage.adjustWorldStock(owner, material, -amount)
-        if (left >= 0) return amount
+        if (left >= 0) return@withLock amount
         val had = left + amount
         if (had <= 0) {
             storage.adjustWorldStock(owner, material, amount)
-            return 0
+            return@withLock 0
         }
         storage.adjustWorldStock(owner, material, -left)
-        return had
+        return@withLock had
     }
 
     /** [actor] took or picked up these, keyed by whose tag they carried. */
-    suspend fun back(actor: UUID, tally: Map<Pair<UUID, Material>, Int>, where: String?) {
+    suspend fun back(actor: UUID, tally: Map<Pair<UUID, Material>, Int>, where: String?) = opMutex.withLock {
+        backUnlocked(actor, tally, where)
+    }
+
+    private suspend fun backUnlocked(actor: UUID, tally: Map<Pair<UUID, Material>, Int>, where: String?) {
         for ((key, amount) in tally) {
             if (amount <= 0) continue
             val (owner, material) = key
@@ -60,6 +77,17 @@ class WorldStock(
             storage.setWorldStock(owner, material, 0)
             onDeficit(actor, owner, material, deficit, where)
         }
+    }
+
+    /** Applies [outTally] followed immediately by [backTally] under one lock hold. */
+    suspend fun applySettle(
+        actor: UUID,
+        outTally: Map<Pair<UUID, Material>, Int>,
+        backTally: Map<Pair<UUID, Material>, Int>,
+        where: String?
+    ) = opMutex.withLock {
+        if (outTally.isNotEmpty()) outUnlocked(outTally)
+        if (backTally.isNotEmpty()) backUnlocked(actor, backTally, where)
     }
 
     /**
@@ -123,6 +151,49 @@ class WorldStock(
                     if (entry.quantity > 0) totals.merge(owner to entry.material, -entry.quantity, Int::plus)
                 }
                 else -> {}
+            }
+        }
+    }
+}
+
+/**
+ * Runs enqueued suspend tasks strictly in FIFO order on [scope], spawning a drain coroutine only
+ * while work is pending so shutdown never waits on an idle actor loop.
+ */
+internal class SerialQueue(private val scope: CoroutineScope) {
+    private val pending = ConcurrentLinkedQueue<suspend () -> Unit>()
+    private val running = AtomicInteger(0)
+
+    fun enqueue(task: suspend () -> Unit) {
+        pending.add(task)
+        if (running.compareAndSet(0, 1)) {
+            startDrain()
+        }
+    }
+
+    private fun startDrain() {
+        scope.launch {
+            try {
+                while (true) {
+                    val next = pending.poll()
+                    if (next == null) {
+                        running.set(0)
+                        if (pending.isNotEmpty() && running.compareAndSet(0, 1)) continue
+                        break
+                    }
+                    try {
+                        next()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // Task implementations handle and log their own errors.
+                    }
+                }
+            } finally {
+                running.set(0)
+                if (pending.isNotEmpty() && running.compareAndSet(0, 1)) {
+                    startDrain()
+                }
             }
         }
     }

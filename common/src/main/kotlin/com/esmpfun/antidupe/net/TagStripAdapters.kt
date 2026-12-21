@@ -1,20 +1,29 @@
 package com.esmpfun.antidupe.net
 
-import org.bukkit.plugin.Plugin
 import java.util.logging.Logger
+
+sealed class TagStripLoadResult {
+    class Active(val adapter: TagStripAdapter) : TagStripLoadResult()
+    class Degraded(val adapter: TagStripAdapter, val reasons: List<String>) : TagStripLoadResult()
+    class Unsupported(val cause: Throwable) : TagStripLoadResult()
+}
 
 object TagStripAdapters {
     fun load(
-        plugin: Plugin,
         logger: Logger,
+        serverVersion: String,
         namespace: String,
         keys: Collection<String>,
         stripAll: Boolean = false,
         whitelistNamespaces: Collection<String> = emptyList(),
-    ): TagStripAdapter? = try {
-        ReflectiveTagStripper(plugin, logger, namespace, keys, stripAll, whitelistNamespaces)
+    ): TagStripLoadResult = try {
+        val stripper = ReflectiveTagStripper(logger, serverVersion, namespace, keys, stripAll, whitelistNamespaces)
+        if (stripper.degradedReasons.isEmpty()) {
+            TagStripLoadResult.Active(stripper)
+        } else {
+            TagStripLoadResult.Degraded(stripper, stripper.degradedReasons)
+        }
     } catch (e: Throwable) {
-        logger.warning("[TagStripper] unsupported server build (${e.message}) - feature disabled")
-        null
+        TagStripLoadResult.Unsupported(e)
     }
 }

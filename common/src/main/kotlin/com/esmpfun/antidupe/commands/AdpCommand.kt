@@ -62,7 +62,7 @@ class AdpCommand(
             "update" -> {
                 // Checked here as well as in PluginPulse: if the library ever stops enforcing
                 // its own declared permission, /adp update download becomes a public command.
-                if (!sender.hasPermission("antidupe.admin")) {
+                if (!sender.hasPermission("antidupe.admin.update")) {
                     sender.sendMessage(Messages.msgFor(sender, "commands.no-permission-update"))
                 } else {
                     io.github.darkstarworks.pluginpulse.PluginPulse.handleUpdateCommand(
@@ -87,8 +87,9 @@ class AdpCommand(
     override fun onTabComplete(sender: CommandSender, command: Command, alias: String, args: Array<out String>): List<String> {
         if (args.size == 1) {
             val subs = mutableListOf<String>()
-            if (sender.hasPermission("antidupe.ledger") && chainOfCustody != null) subs.add("ledger")
-            if (sender.hasPermission("antidupe.admin")) subs.addAll(listOf("fixstacks", "marks", "reload", "test", "update"))
+            if (hasAnyLedgerPermission(sender) && chainOfCustody != null) subs.add("ledger")
+            if (sender.hasPermission("antidupe.admin")) subs.addAll(listOf("fixstacks", "marks", "reload", "test"))
+            if (sender.hasPermission("antidupe.admin.update")) subs.add("update")
             if (sender.hasPermission(com.esmpfun.antidupe.setup.SetupReminderService.PERMISSION)) subs.add("setup")
             subs.add("help")
             return subs.filter { it.startsWith(args[0].lowercase()) }
@@ -104,25 +105,29 @@ class AdpCommand(
             return onlineNames(args[1])
         }
         if (args.size >= 2 && args[0].lowercase() == "update") {
-            if (!sender.hasPermission("antidupe.admin")) return emptyList()
+            if (!sender.hasPermission("antidupe.admin.update")) return emptyList()
             if (args.size == 2) return listOf("check", "download", "restore", "status")
                 .filter { it.startsWith(args[1].lowercase()) }
             return emptyList()
         }
         if (args.size >= 2 && args[0].lowercase() in listOf("ledger", "coc", "chain")) {
-            if (!sender.hasPermission("antidupe.ledger") || chainOfCustody == null) return emptyList()
+            if (!hasAnyLedgerPermission(sender) || chainOfCustody == null) return emptyList()
+            val canView = sender.hasPermission("antidupe.ledger.view")
+            val canManage = sender.hasPermission("antidupe.ledger.manage")
             return when (args.size) {
-                2 -> listOf("status", "balance", "history", "witness", "suspects", "stash",
-                            "reconcile", "remove", "trust", "confirm", "clear", "accept", "verify", "help")
-                    .filter { it.startsWith(args[1].lowercase()) }
+                2 -> buildList {
+                    if (canView) addAll(listOf("status", "balance", "history", "witness", "suspects", "stash", "trust", "verify", "help"))
+                    if (canManage) addAll(listOf("reconcile", "remove", "confirm", "clear", "accept"))
+                }.filter { it.startsWith(args[1].lowercase()) }
                 3 -> when (args[1].lowercase()) {
-                    // reconcile needs the player online; the rest accept offline names too.
-                    "reconcile", "remove" -> onlineNames(args[2])
-                    "balance", "history", "witness", "trust", "stash", "confirm", "clear", "accept" ->
-                        suspectAndOnlineNames(args[2])
+                    // reconcile and remove need the player online; the rest accept offline names too.
+                    "reconcile", "remove" -> if (canManage) onlineNames(args[2]) else emptyList()
+                    "confirm", "clear", "accept" -> if (canManage) suspectAndOnlineNames(args[2]) else emptyList()
+                    "balance", "history", "witness", "trust", "stash" ->
+                        if (canView) suspectAndOnlineNames(args[2]) else emptyList()
                     else -> emptyList()
                 }
-                4 -> if (args[1].equals("remove", ignoreCase = true))
+                4 -> if (canManage && args[1].equals("remove", ignoreCase = true))
                     listOf("confirm").filter { it.startsWith(args[3].lowercase()) } else emptyList()
                 else -> emptyList()
             }
@@ -147,7 +152,7 @@ class AdpCommand(
         sender.sendMessage(Messages.msgFor(sender, "commands.help.header"))
         sender.sendMessage(Messages.msgFor(sender, "commands.help.title"))
         sender.sendMessage("")
-        if (sender.hasPermission("antidupe.ledger") && chainOfCustody != null) {
+        if (hasAnyLedgerPermission(sender) && chainOfCustody != null) {
             Messages.listFor(sender, "commands.help.admin-lines").forEach { sender.sendMessage(it) }
         }
         if (sender.hasPermission("antidupe.admin")) {
@@ -203,8 +208,19 @@ class AdpCommand(
         return Messages.msgOrNull(sender, key) ?: action.name
     }
 
+    private fun hasAnyLedgerPermission(sender: CommandSender): Boolean =
+        sender.hasPermission("antidupe.ledger.view") ||
+            sender.hasPermission("antidupe.ledger.manage") ||
+            sender.hasPermission("antidupe.ledger.tp")
+
+    private fun requireLedgerPerm(sender: CommandSender, perm: String): Boolean {
+        if (sender.hasPermission(perm)) return true
+        sender.sendMessage(Messages.msgFor(sender, "commands.no-permission"))
+        return false
+    }
+
     private fun handleLedger(sender: CommandSender, args: Array<out String>) {
-        if (!sender.hasPermission("antidupe.ledger")) {
+        if (!hasAnyLedgerPermission(sender)) {
             sender.sendMessage(Messages.msgFor(sender, "commands.no-permission")); return
         }
         val coc = chainOfCustody ?: run {
@@ -212,32 +228,54 @@ class AdpCommand(
         }
         if (args.isEmpty()) { showLedgerHelp(sender); return }
         when (args[0].lowercase()) {
-            "status" -> ledgerStatus(sender, coc)
-            "balance" -> if (args.size < 2) usage(sender, "/adp ledger balance <player>")
-                         else ledgerBalance(sender, coc, args[1])
-            "history" -> if (args.size < 2) usage(sender, "/adp ledger history <player>")
-                         else ledgerHistory(sender, coc, args[1])
-            "witness" -> if (args.size < 2) usage(sender, "/adp ledger witness <player>")
-                         else ledgerWitness(sender, coc, args[1])
-            "suspects" -> ledgerSuspects(sender, coc)
-            "stash" -> if (args.size < 2) usage(sender, "/adp ledger stash <player>")
-                       else ledgerStash(sender, coc, args[1])
-            "confirm" -> if (args.size < 2) usage(sender, "/adp ledger confirm <player>")
-                         else ledgerVerdict(sender, coc, args[1], confirm = true)
-            "clear" -> if (args.size < 2) usage(sender, "/adp ledger clear <player>")
-                       else ledgerVerdict(sender, coc, args[1], confirm = false)
-            "accept" -> if (args.size < 3) usage(sender, "/adp ledger accept <player> <item> [amount]")
-                        else ledgerAccept(sender, coc, args[1], args[2], args.getOrNull(3))
-            "reconcile" -> if (args.size < 2) usage(sender, "/adp ledger reconcile <player>")
-                           else ledgerReconcile(sender, coc, args[1])
-            "remove" -> if (args.size < 2) usage(sender, "/adp ledger remove <player>")
-                        else ledgerRemove(sender, coc, args[1], args.getOrNull(2).equals("confirm", ignoreCase = true))
-            "trust" -> if (args.size < 2) usage(sender, "/adp ledger trust <player>")
-                       else ledgerTrust(sender, coc, args[1])
-            "verify" -> ledgerVerify(sender, coc)
+            "status" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) ledgerStatus(sender, coc)
+            "balance" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) {
+                if (args.size < 2) usage(sender, "/adp ledger balance <player>")
+                else ledgerBalance(sender, coc, args[1])
+            }
+            "history" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) {
+                if (args.size < 2) usage(sender, "/adp ledger history <player>")
+                else ledgerHistory(sender, coc, args[1])
+            }
+            "witness" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) {
+                if (args.size < 2) usage(sender, "/adp ledger witness <player>")
+                else ledgerWitness(sender, coc, args[1])
+            }
+            "suspects" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) ledgerSuspects(sender, coc)
+            "stash" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) {
+                if (args.size < 2) usage(sender, "/adp ledger stash <player>")
+                else ledgerStash(sender, coc, args[1])
+            }
+            "confirm" -> if (requireLedgerPerm(sender, "antidupe.ledger.manage")) {
+                if (args.size < 2) usage(sender, "/adp ledger confirm <player>")
+                else ledgerVerdict(sender, coc, args[1], confirm = true)
+            }
+            "clear" -> if (requireLedgerPerm(sender, "antidupe.ledger.manage")) {
+                if (args.size < 2) usage(sender, "/adp ledger clear <player>")
+                else ledgerVerdict(sender, coc, args[1], confirm = false)
+            }
+            "accept" -> if (requireLedgerPerm(sender, "antidupe.ledger.manage")) {
+                if (args.size < 3) usage(sender, "/adp ledger accept <player> <item> [amount]")
+                else ledgerAccept(sender, coc, args[1], args[2], args.getOrNull(3))
+            }
+            "reconcile" -> if (requireLedgerPerm(sender, "antidupe.ledger.manage")) {
+                if (args.size < 2) usage(sender, "/adp ledger reconcile <player>")
+                else ledgerReconcile(sender, coc, args[1])
+            }
+            "remove" -> if (requireLedgerPerm(sender, "antidupe.ledger.manage")) {
+                if (args.size < 2) usage(sender, "/adp ledger remove <player>")
+                else ledgerRemove(sender, coc, args[1], args.getOrNull(2).equals("confirm", ignoreCase = true))
+            }
+            "trust" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) {
+                if (args.size < 2) usage(sender, "/adp ledger trust <player>")
+                else ledgerTrust(sender, coc, args[1])
+            }
+            "verify" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) ledgerVerify(sender, coc)
             // Internal target of the clickable stash coordinates; see Chat.clickRunCommand.
-            "tp" -> if (args.size < 5) usage(sender, "/adp ledger tp <world> <x> <y> <z>")
-                    else ledgerTp(sender, args[1], args[2], args[3], args[4])
+            "tp" -> if (requireLedgerPerm(sender, "antidupe.ledger.tp")) {
+                if (args.size < 5) usage(sender, "/adp ledger tp <world> <x> <y> <z>")
+                else ledgerTp(sender, args[1], args[2], args[3], args[4])
+            }
             "help" -> showLedgerHelp(sender)
             else -> sender.sendMessage(Messages.msgFor(sender, "commands.unknown-ledger-subcommand"))
         }
@@ -390,12 +428,16 @@ class AdpCommand(
                             val (world, x, y, z) = coords
                             val display = Messages.msgFor(sender, "commands.stash.location",
                                 "world" to world, "x" to x, "y" to y, "z" to z)
-                            val msg = Chat.line()
-                                .text(prefix)
-                                .clickRunCommand(display, "/adp ledger tp $world $x $y $z",
-                                    hover = Messages.msgFor(sender, "commands.stash.hover"))
-                                .build()
-                            sender.sendChat(msg)
+                            if (sender.hasPermission("antidupe.ledger.tp")) {
+                                val msg = Chat.line()
+                                    .text(prefix)
+                                    .clickRunCommand(display, "/adp ledger tp $world $x $y $z",
+                                        hover = Messages.msgFor(sender, "commands.stash.hover"))
+                                    .build()
+                                sender.sendChat(msg)
+                            } else {
+                                sender.sendMessage(prefix + display)
+                            }
                         } else {
                             sender.sendMessage(prefix + Messages.msgFor(sender, "commands.stash.location-unknown"))
                         }
@@ -528,6 +570,9 @@ class AdpCommand(
             return
         }
         sender.sendMessage(Messages.msgFor(sender, "commands.reload.done"))
+        if (plugin.config.getBoolean("shadow_mode", true) && plugin.config.getBoolean("auto_delete_dupes", false)) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.reload.shadow-overrides-delete"))
+        }
         if (changed.isNotEmpty()) {
             sender.sendMessage(Messages.msgFor(sender, "commands.reload.restart-needed", "settings" to changed.joinToString(", ")))
         }

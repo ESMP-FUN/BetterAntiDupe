@@ -139,6 +139,12 @@ With `flag_suspicious_patterns` on, a player whose gains go unseen more than `su
 
 The plugin puts a hidden mark on tracked items saying who owns them. This keeps that mark out of what players' games receive, so a mod that shows hidden item data cannot see it, and a duper testing with two accounts cannot tell which items are marked. Detection works exactly the same either way.
 
+Restart the server after changing `hide_tag_from_clients`, `strip_all_custom_data`, or `strip_whitelist`.
+
+* **Staff permission (`antidupe.tag.view`):** defaults to nobody. Changes apply within a few seconds without relogging. Do not grant the wildcard `antidupe.*` in LuckPerms, because it also grants `antidupe.tag.view`.
+* **Creative mode:** the game client sends its own copy of items back to the server in Creative mode. Better Anti-Dupe still hides its own mark there and re-applies it when the player leaves Creative, and automatically pauses strict third-party stripping in Creative so other plugins' item data is not wiped.
+* **Packet and chat plugins:** ViaVersion works out of the box. Plugins that edit outbound items in packet listeners closer to the encoder (such as ProtocolLib or PacketEvents) run after tag hiding. Chat hover items (such as death messages or InteractiveChat) are not currently stripped.
+
 </details>
 
 <details>
@@ -155,7 +161,7 @@ NBT is the extra data Minecraft stores on an item, such as its enchantments or c
 
 **Defaults:** `false` and `[]`
 
-The strict version of the setting above: hide **every** plugin's hidden item data from players' games, not just this plugin's mark.
+The strict version of the setting above: hide **every** plugin's hidden item data from players' games, not just this plugin's mark. Strict mode pauses automatically while a player is in Creative mode so their client cannot overwrite other plugins' item data on the server.
 
 Off by default, because resource packs that change an item's look based on that data, and client mods that sort or price items, will see those items as plain. To keep other plugins working, list their names:
 

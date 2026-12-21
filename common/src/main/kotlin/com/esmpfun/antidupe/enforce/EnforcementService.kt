@@ -52,6 +52,8 @@ class EnforcementService(
         val settings = settings
         if (!settings.active) return
         if (alert.excess <= 0) return
+        // World-origin alerts (such as Dragon respawn container restores) do not belong to a player.
+        if (alert.player == java.util.UUID(0L, 0L)) return
         // After a crash the surplus may be the player's own items rolled back, not copies.
         if (alert.afterUncleanShutdown) return
         if (alert.severity.ordinal < settings.minSeverity.ordinal) return
@@ -188,9 +190,23 @@ class EnforcementService(
                 if (remaining <= 0) break
                 if (stack == null || stack.type.isAir) continue
                 val n = ownershipManager.takeOwnedNested(stack, player.uniqueId, material, remaining, taken)
-                if (n <= 0) continue
-                remaining -= n
-                if (slot < 0) player.setItemOnCursor(stack) else inventory.setItem(slot, stack)
+                if (n > 0) {
+                    remaining -= n
+                    if (slot < 0) player.setItemOnCursor(stack) else inventory.setItem(slot, stack)
+                }
+                if (slot >= 0 && remaining > 0 && stack.amount > 1) {
+                    val free = inventory.firstEmpty()
+                    if (free >= 0) {
+                        val single = stack.clone().apply { amount = 1 }
+                        val splitTaken = ownershipManager.takeOwnedNested(single, player.uniqueId, material, remaining, taken)
+                        if (splitTaken > 0) {
+                            stack.amount -= 1
+                            inventory.setItem(slot, stack)
+                            inventory.setItem(free, single)
+                            remaining -= splitTaken
+                        }
+                    }
+                }
             }
             if (remaining > 0) {
                 val top = player.openInventory.topInventory

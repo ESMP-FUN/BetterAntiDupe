@@ -58,6 +58,7 @@ class PreventionGuardsTest {
         assertTrue(HiddenMenuGuard.shouldCloseInGrace("drop"))
         assertTrue(HiddenMenuGuard.shouldCloseInGrace("swap"))
         assertTrue(HiddenMenuGuard.shouldCloseInGrace("edit"))
+        assertTrue(HiddenMenuGuard.shouldCloseInGrace("place"))
         assertFalse(HiddenMenuGuard.shouldCloseInGrace("hotbar"))
         assertFalse(HiddenMenuGuard.shouldCloseInGrace("sneak"))
     }
@@ -91,12 +92,12 @@ class PreventionGuardsTest {
     fun `hidden menu exemptions apply inside and outside grace`() {
         for (grace in listOf(true, false)) {
             var calls = 0
-            assertFalse(HiddenMenuGuard.mayClose("command", grace, { true }) { calls++; true })
+            assertFalse(HiddenMenuGuard.mayClose("command", grace, { true }, { calls++; true }))
             assertEquals(1, calls)
-            assertTrue(HiddenMenuGuard.mayClose("command", grace, { true }) { false })
-            assertFalse(HiddenMenuGuard.mayClose("command", grace, { false }) { error("plugin action") })
+            assertTrue(HiddenMenuGuard.mayClose("command", grace, { true }, { false }))
+            assertFalse(HiddenMenuGuard.mayClose("command", grace, { false }, { error("plugin action") }))
         }
-        assertFalse(HiddenMenuGuard.mayClose("hotbar", true, { true }) { error("no close") })
+        assertFalse(HiddenMenuGuard.mayClose("hotbar", true, { true }, { error("no close") }))
     }
 
     @Test
@@ -107,5 +108,62 @@ class PreventionGuardsTest {
         assertFalse(RevertedPlacementGuard.compatibleContents(restored, listOf(Pile("diamond", 5), null)))
         assertFalse(RevertedPlacementGuard.compatibleContents(restored, listOf(null, Pile("diamond", 4))))
         assertFalse(RevertedPlacementGuard.compatibleContents(listOf(null), restored))
+    }
+
+    @Test
+    fun `double chest restore uses blockInventory instead of combined inventory`() {
+        val blockInv = java.lang.reflect.Proxy.newProxyInstance(
+            org.bukkit.inventory.Inventory::class.java.classLoader,
+            arrayOf(org.bukkit.inventory.Inventory::class.java)
+        ) { _, _, _ -> null } as org.bukkit.inventory.Inventory
+        val combinedInv = java.lang.reflect.Proxy.newProxyInstance(
+            org.bukkit.inventory.Inventory::class.java.classLoader,
+            arrayOf(org.bukkit.inventory.Inventory::class.java)
+        ) { _, _, _ -> null } as org.bukkit.inventory.Inventory
+        val chest = java.lang.reflect.Proxy.newProxyInstance(
+            org.bukkit.block.Chest::class.java.classLoader,
+            arrayOf(org.bukkit.block.Chest::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getBlockInventory" -> blockInv
+                "getInventory" -> combinedInv
+                else -> null
+            }
+        } as org.bukkit.block.Chest
+        assertTrue(RevertedPlacementGuard.blockInventoryOf(chest) === blockInv)
+
+        val nonChest = java.lang.reflect.Proxy.newProxyInstance(
+            org.bukkit.inventory.BlockInventoryHolder::class.java.classLoader,
+            arrayOf(org.bukkit.inventory.BlockInventoryHolder::class.java)
+        ) { _, method, _ ->
+            if (method.name == "getInventory") combinedInv else null
+        } as org.bukkit.inventory.BlockInventoryHolder
+        assertTrue(RevertedPlacementGuard.blockInventoryOf(nonChest) === combinedInv)
+    }
+
+    @Test
+    fun `menu transition click on old menu preserves new menu grace window`() {
+        val guard = HiddenMenuGuard(java.util.logging.Logger.getLogger("test"), {})
+        val player = java.util.UUID.randomUUID()
+        val menuA = Any()
+        val menuB = Any()
+
+        guard.recordOpen(player, menuA, now = 1_000L)
+        assertTrue(guard.isSessionInGrace(player, now = 1_100L, pingMs = 50))
+
+        // Transition: menu B opens, then outgoing menu A's click event finishes.
+        guard.recordOpen(player, menuB, now = 1_200L)
+        guard.recordClick(player, menuA)
+        assertFalse(guard.hasClicked(player))
+        assertTrue(guard.isSessionInGrace(player, now = 1_300L, pingMs = 50))
+
+        // Stale close of menu A must not drop menu B's session.
+        guard.recordClose(player, menuA)
+        assertTrue(guard.isSessionInGrace(player, now = 1_300L, pingMs = 50))
+
+        // Real click on menu B ends grace immediately.
+        guard.recordClick(player, menuB)
+        assertTrue(guard.hasClicked(player))
+        assertFalse(guard.isSessionInGrace(player, now = 1_300L, pingMs = 50))
     }
 }

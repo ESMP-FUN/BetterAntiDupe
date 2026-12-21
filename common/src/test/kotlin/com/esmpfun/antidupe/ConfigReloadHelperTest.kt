@@ -1,0 +1,137 @@
+package com.esmpfun.antidupe
+
+import org.bukkit.configuration.InvalidConfigurationException
+import org.bukkit.configuration.file.YamlConfiguration
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class ConfigReloadHelperTest {
+
+    @Test
+    fun `restartOnlySnapshot excludes live keys and nested children`() {
+        val cfg = YamlConfiguration()
+        cfg.set("language", "de")
+        cfg.set("notifications.discord.enabled", true)
+        cfg.set("shadow_mode", false)
+        cfg.set("setup.reminder.enabled", false)
+        cfg.set("detection.on_confirm_command", "say {player}")
+        cfg.set("detection.sensitivity", 75)
+        cfg.set("prevent-tnt-dupers", true)
+        cfg.set("prevent-shutdown-dupers", false)
+        cfg.set("storage.backend", "REDIS")
+
+        val snap = restartOnlySnapshot(cfg)
+        assertEquals(
+            mapOf(
+                "detection.sensitivity" to "75",
+                "prevent-tnt-dupers" to "true",
+                "storage.backend" to "REDIS"
+            ),
+            snap
+        )
+    }
+
+    @Test
+    fun `boot snapshot detects materials edits and retains drift across repeated reloads`() {
+        val boot = YamlConfiguration().apply {
+            set("prevent-tnt-dupers", true)
+            set("shadow_mode", true)
+        }
+        val snapshot = BootConfigSnapshot(restartOnlySnapshot(boot), "tracked_materials:\n  - BEACON\n")
+
+        val edited = YamlConfiguration().apply {
+            set("prevent-tnt-dupers", false)
+            set("shadow_mode", false)
+        }
+        val firstDiff = snapshot.diff(edited, "tracked_materials:\n  - ELYTRA\n")
+        assertEquals(listOf("prevent-tnt-dupers", "materials.yml"), firstDiff)
+
+        val secondDiff = snapshot.diff(edited, "tracked_materials:\n  - ELYTRA\n")
+        assertEquals(listOf("prevent-tnt-dupers", "materials.yml"), secondDiff)
+
+        val revertedDiff = snapshot.diff(boot, "tracked_materials:\n  - BEACON\n")
+        assertEquals(emptyList(), revertedDiff)
+    }
+
+    @Test
+    fun `validateYamlFile rejects malformed yaml`(@TempDir tempDir: Path) {
+        val bad = File(tempDir.toFile(), "config.yml")
+        bad.writeText("shadow_mode: [unclosed\n")
+        assertFailsWith<InvalidConfigurationException> {
+            validateYamlFile(bad)
+        }
+
+        val good = File(tempDir.toFile(), "good.yml")
+        good.writeText("shadow_mode: true\n")
+        validateYamlFile(good)
+
+        val missing = File(tempDir.toFile(), "missing.yml")
+        validateYamlFile(missing)
+    }
+
+    @Test
+    fun `validateStartupConfig reports invalid settings and shadow conflict`() {
+        val cfg = YamlConfiguration().apply {
+            set("storage.backend", "REDISS")
+            set("redis.port", 70000)
+            set("detection.sensitivity", 0)
+            set("ledger.witness.radius", -5.0)
+            set("ledger.witness.verified_threshold", 0)
+            set("ledger.witness.suspicious_solo_ratio", 1.5)
+            set("ledger.reconciliation.cooldown_ms", -1L)
+            set("ledger.reconciliation.interval_minutes", -2)
+            set("ledger.reconciliation.stagger_ms", -10L)
+            set("notifications.rate_limit_seconds", -3L)
+            set("enforcement.max_items_per_action", -1)
+            set("ownership.unsigned_marks", "MAYBE")
+            set("shadow_mode", true)
+            set("auto_delete_dupes", true)
+        }
+        val mats = YamlConfiguration().apply {
+            set("tmar_limits.BEACON", 0)
+            set("alert_thresholds.BEACON", 0)
+            set("alert_thresholds.default", -1)
+        }
+
+        val report = validateStartupConfig(cfg, mats)
+        assertTrue(report.shadowOverridesDelete)
+        assertTrue(report.warnings.any { it.contains("storage.backend") })
+        assertTrue(report.warnings.any { it.contains("redis.port") })
+        assertTrue(report.warnings.any { it.contains("detection.sensitivity") })
+        assertTrue(report.warnings.any { it.contains("ledger.witness.radius") })
+        assertTrue(report.warnings.any { it.contains("verified_threshold") })
+        assertTrue(report.warnings.any { it.contains("suspicious_solo_ratio") })
+        assertTrue(report.warnings.any { it.contains("cooldown_ms") })
+        assertTrue(report.warnings.any { it.contains("interval_minutes") })
+        assertTrue(report.warnings.any { it.contains("stagger_ms") })
+        assertTrue(report.warnings.any { it.contains("rate_limit_seconds") })
+        assertTrue(report.warnings.any { it.contains("max_items_per_action") })
+        assertTrue(report.warnings.any { it.contains("unsigned_marks") })
+        assertTrue(report.warnings.any { it.contains("tracked_materials") })
+        assertTrue(report.warnings.any { it.contains("tmar_limits.BEACON") })
+        assertTrue(report.warnings.any { it.contains("alert_thresholds.BEACON") })
+        assertTrue(report.warnings.any { it.contains("alert_thresholds.default") })
+
+        val clean = YamlConfiguration().apply {
+            set("storage.backend", "SQLITE")
+            set("redis.port", 6379)
+            set("shadow_mode", true)
+            set("auto_delete_dupes", false)
+        }
+        val cleanMats = YamlConfiguration().apply {
+            set("tracked_materials", listOf("BEACON"))
+            set("tmar_limits.BEACON", 5)
+            set("alert_thresholds.BEACON", 1)
+            set("alert_thresholds.default", 5)
+        }
+        val cleanReport = validateStartupConfig(clean, cleanMats)
+        assertFalse(cleanReport.shadowOverridesDelete)
+        assertEquals(emptyList(), cleanReport.warnings)
+    }
+}

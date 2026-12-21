@@ -25,5 +25,7 @@ public enum AlertKind {
     /** A blocked placement would have copied a container and its contents. */
     REVERTED_PLACEMENT,
     /** Holding an item whose owner mark was faked, for example in creative mode or with an item editor. */
-    FORGED_MARK
+    FORGED_MARK,
+    /** Tried to keep acting after leaving the server. */
+    DISCONNECT_ACTION
 }

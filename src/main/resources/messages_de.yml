@@ -26,6 +26,7 @@ alerts:
     hidden-menu: "VERSTECKTES_MENÜ"
     reverted-placement: "BLOCKIERTES_PLATZIEREN"
     forged-mark: "GEFÄLSCHTE_MARKIERUNG"
+    disconnect-action: "AKTION_NACH_TRENNUNG"
   balance-discrepancy: "Hat {actual}, das Register zeigt aber {expected} (Überschuss: {excess})"
   entity-dupe: "Chunk-Lade-/Drop-Race-Dupe: Objekt-UUID {seconds}s nach dem ursprünglichen Aufheben erneut verwendet"
   drop-excess: "{excess} {material} aufgehoben, mehr als die Quellen in der Nähe erzeugt haben ({source})"
@@ -46,7 +47,25 @@ alerts:
     sneak: "zu schleichen"
     sprint: "zu sprinten"
     edit: "ein Buch oder Schild zu bearbeiten"
-  reverted-placement: "Ein blockiertes Platzieren bei {where} hätte einen {material} samt Inhalt kopiert ({count} Item(s) insgesamt). Die Kopien wurden entfernt und der {material} behält seinen Inhalt."
+  reverted-placement: "Ein blockiertes Platzieren bei {where} hätte einen {material} samt Inhalt kopiert ({count} Kopie(n) entfernt, {returned} zurückgelegt). Der {material} behält seinen Inhalt."
+  reverted-placement-world: "Eine blockierte Weltänderung bei {where} (etwa beim Wiederbeschwören des Enderdrachen) hätte einen {material} samt Inhalt kopiert ({count} Kopie(n) entfernt, {returned} zurückgelegt). Der {material} behält seinen Inhalt."
+  disconnect-action: "Versuchte nach dem Verlassen des Servers {action}. Das Spiel hat die Verbindung über das Speichern hinaus offen gehalten, so funktioniert der Bündel-Dupe. Die Aktion wurde gestoppt."
+  disconnect-actions:
+    use: "ein Item oder einen Block zu benutzen"
+    drop: "ein Item fallen zu lassen"
+    swap: "die Hände zu tauschen"
+    inventory: "ein Inventar-Menü zu benutzen"
+    command: "einen Befehl auszuführen"
+    place: "einen Block zu platzieren"
+    break: "einen Block abzubauen"
+    bucket: "einen Eimer zu benutzen"
+    armor-stand: "einen Rüstungsständer zu benutzen"
+    lectern: "ein Buch vom Lesepult zu nehmen"
+    edit: "ein Buch oder Schild zu bearbeiten"
+    projectile: "ein Projektil abzufeuern"
+    attack: "etwas zu schlagen"
+    enchant: "ein Item zu verzaubern"
+    consume: "ein Item zu verbrauchen"
   forged-mark: "{amount} {material} mit gefälschter Besitzermarkierung, die {owner} als Besitzer angibt. Solche Markierungen entstehen außerhalb des normalen Spiels, etwa im Kreativmodus oder mit einem Item-Editor. Das Item gilt als unmarkiert."
   test: "Das ist eine Testwarnung. Nichts ist passiert und niemand steht unter Verdacht."
   buttons:
@@ -233,6 +252,7 @@ commands:
   reload:
     done: "&aNachrichten, Warnungen und Entfernungsoptionen neu geladen."
     restart-needed: "&eDiese Änderungen greifen erst nach einem Neustart: &f{settings}"
+    shadow-overrides-delete: "&eDer Beobachtungsmodus ist noch aktiv, daher wird auto_delete_dupes ignoriert und nichts entfernt."
     failed: "&cNeuladen fehlgeschlagen: {error}. Sieh in der Konsole nach."
 
   fixstacks:

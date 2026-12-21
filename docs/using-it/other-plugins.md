@@ -81,6 +81,7 @@ Step 2 does not change. `custom_data` covers every name.
 * **zAuctionHouse keeps purchases until they are collected.** A bought item waits under "Purchased items" in `/ah`. It gets its new mark when the buyer collects it.
 * **Items that sit in a plugin are still on the seller's record.** An auction listing or an order delivery comes off the seller's record once someone else receives it. If nobody ever collects it, it stays on.
 * **Older stacks that still will not stack** can be fixed with `/adp fixstacks <player>`. See [Commands & permissions](../reference/commands-and-permissions.md).
+* **Packet and chat plugins:** ViaVersion works with hidden marks out of the box. Plugins that rewrite items in packet listeners closer to the network encoder (such as ProtocolLib or PacketEvents) run after Better Anti-Dupe hides marks, so marks they add afterwards are not stripped. Item hovers in chat (such as InteractiveChat or death messages) are not currently stripped.
 
 <details>
 

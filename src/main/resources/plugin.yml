@@ -19,21 +19,41 @@ commands:
 
 permissions:
   antidupe.admin:
-    description: Full admin access (ledger commands AND dupe alerts)
+    description: Full admin access (ledger commands, alerts, setup, and updates)
     default: op
     children:
       antidupe.ledger: true
       antidupe.alerts: true
       antidupe.admin.setup: true
+      antidupe.admin.update: true
   antidupe.admin.setup:
     description: Use /adp setup, the guided tour of the main settings
     default: op
+  antidupe.admin.update:
+    description: Use /adp update to check, download, or restore plugin updates
+    default: op
   antidupe.ledger:
-    description: Access to Chain of Custody ledger commands (/adp ledger ...)
+    description: Full access to Chain of Custody ledger commands (/adp ledger ...)
+    default: op
+    children:
+      antidupe.ledger.view: true
+      antidupe.ledger.manage: true
+      antidupe.ledger.tp: true
+  antidupe.ledger.view:
+    description: View ledger status, balances, history, witnesses, suspects, stashes, trust scores, and integrity checks
+    default: op
+  antidupe.ledger.manage:
+    description: Run reconcile, remove, confirm, clear, and accept ledger commands
+    default: op
+  antidupe.ledger.tp:
+    description: Use clickable stash coordinate teleports (/adp ledger tp)
     default: op
   antidupe.alerts:
     description: Receive in-game dupe alerts, with no command access
     default: op
+  # Do NOT grant wildcard antidupe.* in LuckPerms or similar plugins, because that
+  # would also grant the two opt-in nodes below (exempt from witness counts and
+  # bypassing client-side tag hiding).
   antidupe.witness.exempt:
     description: Never counted as a Proof-of-Witness witness (e.g. vanished staff)
     default: false

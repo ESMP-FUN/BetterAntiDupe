@@ -26,6 +26,7 @@ alerts:
     hidden-menu: "UKRYTE_MENU"
     reverted-placement: "ZABLOKOWANE_POSTAWIENIE"
     forged-mark: "PODROBIONE_OZNACZENIE"
+    disconnect-action: "AKCJA_PO_WYJŚCIU"
   balance-discrepancy: "Posiada {actual}, ale rejestr wskazuje {expected} (nadwyżka: {excess})"
   entity-dupe: "Dupe przy ładowaniu chunka / równoczesnym podniesieniu: UUID przedmiotu użyty ponownie {seconds}s po pierwszym podniesieniu"
   drop-excess: "Podniesiono {excess} {material} ponad to, co wytworzyły pobliskie źródła ({source})"
@@ -46,7 +47,25 @@ alerts:
     sneak: "skradania się"
     sprint: "sprintu"
     edit: "edycji książki lub tabliczki"
-  reverted-placement: "Zablokowane postawienie w {where} skopiowałoby {material} wraz z zawartością (łącznie {count} szt.). Kopie usunięto, a {material} zachowuje zawartość."
+  reverted-placement: "Zablokowane postawienie w {where} skopiowałoby {material} wraz z zawartością (usunięto {count} kopii, zwrócono {returned}). {material} zachowuje zawartość."
+  reverted-placement-world: "Zablokowana zmiana świata w {where} (na przykład odrodzenie Smoka Kresu) skopiowałaby {material} wraz z zawartością (usunięto {count} kopii, zwrócono {returned}). {material} zachowuje zawartość."
+  disconnect-action: "Próba {action} po opuszczeniu serwera. Gra utrzymała połączenie otwarte po zapisie, na czym polega dupe z sakwą. Akcję zatrzymano."
+  disconnect-actions:
+    use: "użycia przedmiotu lub bloku"
+    drop: "wyrzucenia przedmiotu"
+    swap: "zamiany rąk"
+    inventory: "użycia menu ekwipunku"
+    command: "użycia komendy"
+    place: "postawienia bloku"
+    break: "zniszczenia bloku"
+    bucket: "użycia wiadra"
+    armor-stand: "użycia stojaka na zbroję"
+    lectern: "zabrania książki z pulpitu"
+    edit: "edycji książki lub tabliczki"
+    projectile: "wystrzelenia pocisku"
+    attack: "uderzenia istoty"
+    enchant: "zaklęcia przedmiotu"
+    consume: "spożycia przedmiotu"
   forged-mark: "{amount} {material} z podrobionym oznaczeniem właściciela wskazującym na {owner}. Takie oznaczenia powstają poza normalną grą, np. w trybie kreatywnym lub w edytorze przedmiotów. Przedmiot traktowany jest jako nieoznaczony."
   test: "To jest alert testowy. Nic się nie stało i nikt nie jest podejrzany."
   buttons:
@@ -233,6 +252,7 @@ commands:
   reload:
     done: "&aPrzeładowano wiadomości, alerty i ustawienia odbierania."
     restart-needed: "&eTe zmiany zadziałają dopiero po restarcie: &f{settings}"
+    shadow-overrides-delete: "&eTryb obserwacji jest nadal włączony, więc auto_delete_dupes jest ignorowane i nic nie zostanie usunięte."
     failed: "&cPrzeładowanie nie powiodło się: {error}. Sprawdź konsolę."
 
   fixstacks:

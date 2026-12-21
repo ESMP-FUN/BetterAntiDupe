@@ -14,6 +14,7 @@ import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.coroutines.resume
@@ -44,8 +45,11 @@ class ReconciliationEngine(
     /** With leaving_creative_mode: ALERT, leaving creative with more than the record showed alerts. */
     @Volatile var alertOnLeavingCreative: Boolean = false
 
-    /** Players between leaving creative mode and their record being reset, with when they left. */
-    private val leavingCreative = ConcurrentHashMap<UUID, Long>()
+    private class LeavingCreative(val since: Long, val token: Long)
+
+    /** Players between leaving creative mode and their record being reset, with when they left and a generation token. */
+    private val leavingCreative = ConcurrentHashMap<UUID, LeavingCreative>()
+    private val leavingTokenSeq = AtomicLong(0L)
 
     private class SurplusMemory(@Volatile var amount: Int, @Volatile var seenAt: Long)
     private class Washed(@Volatile var amount: Int, @Volatile var since: Long)
@@ -101,11 +105,11 @@ class ReconciliationEngine(
                         val version = settle.version(player.uniqueId)
                         val settling = settle.isSettling(player.uniqueId)
                         // Same thread and same moment as the count, so signing changes nothing it sees.
-                        ownershipManager.signOwnMarks(player)
+                        val deep = ownershipManager.snapshotPlayerDeep(player, trackedMaterials, signOwn = true)
                         val snap = InventorySnapshot(
-                            ownedCounts = ownershipManager.snapshotOwnedDeep(player, trackedMaterials),
-                            foreignItems = ownershipManager.findForeignItemsDeep(player),
-                            forged = ownershipManager.findForgedDeep(player),
+                            ownedCounts = deep.ownedCounts,
+                            foreignItems = deep.foreignItems,
+                            forged = deep.forged,
                             settleVersion = version,
                             settling = settling,
                             creative = player.gameMode == GameMode.CREATIVE
@@ -170,15 +174,15 @@ class ReconciliationEngine(
         val playerId = player.uniqueId
         val started = System.currentTimeMillis()
 
-        leavingCreative[playerId]?.let { since ->
-            if (started - since < LEAVING_CREATIVE_STALE_MS) return ReconciliationResult(
+        leavingCreative[playerId]?.let { state ->
+            if (started - state.since < LEAVING_CREATIVE_STALE_MS) return ReconciliationResult(
                 player = playerId,
                 timestamp = started,
                 skipped = true,
                 reason = "Player is leaving creative mode",
                 reasonKey = "commands.reconcile.skip-leaving-creative"
             )
-            leavingCreative.remove(playerId, since)
+            leavingCreative.remove(playerId, state)
         }
 
         // One atomic check-and-claim, so two checks landing together cannot both act on one surplus.
@@ -294,8 +298,8 @@ class ReconciliationEngine(
 
         val foreignAlerts = snapshot.foreignItems.map { foreign ->
             ForeignItemAlert(
-                material = foreign.item.type,
-                amount = foreign.item.amount,
+                material = foreign.material,
+                amount = foreign.amount,
                 originalOwner = foreign.originalOwner,
                 slot = foreign.slot
             )
@@ -392,26 +396,36 @@ class ReconciliationEngine(
     }
 
     /** Call on the player's thread as they leave creative, so no check lands before the reset. */
-    fun beginLeavingCreative(playerId: UUID) {
-        leavingCreative[playerId] = System.currentTimeMillis()
+    fun beginLeavingCreative(playerId: UUID): Long {
+        val token = leavingTokenSeq.incrementAndGet()
+        leavingCreative[playerId] = LeavingCreative(System.currentTimeMillis(), token)
+        return token
     }
 
-    fun endLeavingCreative(playerId: UUID) {
-        leavingCreative.remove(playerId)
+    fun endLeavingCreative(playerId: UUID, token: Long? = null) {
+        if (token == null) {
+            leavingCreative.remove(playerId)
+        } else {
+            leavingCreative.computeIfPresent(playerId) { _, state -> if (state.token == token) null else state }
+        }
     }
+
+    internal fun isLeavingCreative(playerId: UUID): Boolean = leavingCreative.containsKey(playerId)
 
     /**
      * Makes what the player carries after creative mode their record. Items made in creative
      * cannot be told apart from earned ones, so the difference is written down rather than judged.
      */
-    suspend fun adoptAfterCreative(player: Player) {
+    suspend fun adoptAfterCreative(player: Player, token: Long? = null) {
         val playerId = player.uniqueId
         try {
+            if (token != null && leavingCreative[playerId]?.token != token) return
             val (snapshot, balances) = settledSnapshot(player, System.currentTimeMillis()) ?: run {
                 logger.warning("[CoC] ${player.name} kept moving items after leaving creative mode, so their record was not reset")
                 return
             }
             if (snapshot.creative) return
+            if (token != null && leavingCreative[playerId]?.token != token) return
             val now = System.currentTimeMillis()
             val changes = mutableListOf<String>()
             for (material in trackedMaterials) {
@@ -446,7 +460,7 @@ class ReconciliationEngine(
                 logger.log(healLogLevel, "[CoC] ${player.name} left creative mode, record reset: ${changes.joinToString()}")
             }
         } finally {
-            leavingCreative.remove(playerId)
+            endLeavingCreative(playerId, token)
         }
     }
 
@@ -637,7 +651,7 @@ class ReconciliationEngine(
         writers.entries.removeIf { !it.value.isLocked && !activeReconciliations.containsKey(it.key) }
         recentSurplus.entries.removeIf { now - it.value.seenAt > WASH_WINDOW_MS }
         washedSurplus.entries.removeIf { now - it.value.since > WASH_WINDOW_MS }
-        leavingCreative.entries.removeIf { now - it.value > LEAVING_CREATIVE_STALE_MS }
+        leavingCreative.entries.removeIf { now - it.value.since > LEAVING_CREATIVE_STALE_MS }
         settle.prune()
     }
 }
@@ -716,7 +730,8 @@ enum class AlertType {
     CHAIN_INTEGRITY,
     HIDDEN_MENU,
     REVERTED_PLACEMENT,
-    FORGED_MARK
+    FORGED_MARK,
+    DISCONNECT_ACTION
 }
 
 enum class Severity {

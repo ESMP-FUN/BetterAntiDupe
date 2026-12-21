@@ -20,11 +20,13 @@ open class Adapter26_2 : ServerAdapter {
 
     override val sulfurCubeContents: SulfurCubeContents = object : SulfurCubeContents {
         override fun absorbedItem(bucket: ItemStack): ItemStack? =
-            bucket.getData(DataComponentTypes.SULFUR_CUBE_CONTENT)?.absorbedItem()?.takeIf { it.type != Material.AIR }
+            bucket.getData(DataComponentTypes.SULFUR_CUBE_CONTENT)?.absorbedItem()?.takeIf { !it.isEmpty }
 
-        override fun setAbsorbedItem(bucket: ItemStack, inner: ItemStack): Boolean {
+        override fun setAbsorbedItem(bucket: ItemStack, inner: ItemStack): Boolean = try {
             bucket.setData(DataComponentTypes.SULFUR_CUBE_CONTENT, SulfurCubeContent.sulfurCubeContent(inner))
-            return true
+            true
+        } catch (_: IllegalArgumentException) {
+            false
         }
     }
 

@@ -152,4 +152,201 @@ class MarkSignerTest {
         assertEquals(MarkSigner.Verdict.FORGED, signer.verify(alice, Material.DIAMOND_BLOCK, "abcd:2:short"))
         assertEquals(MarkSigner.Verdict.FORGED, signer.verify(alice, Material.DIAMOND_BLOCK, "zz:2:AAAAAAAAAAAAAAAA"))
     }
+
+    @Test
+    fun `acceptV1 false rejects legacy v1 signatures and fresh servers default it off`() = runBlocking {
+        val secret = MarkSigner.newSecret()
+        val v1Sig = MarkSigner(listOf(secret)).sign(alice)
+        val strict = MarkSigner(listOf(secret), acceptV1 = false)
+        assertEquals(MarkSigner.Verdict.FORGED, strict.verify(alice, Material.DIAMOND_BLOCK, v1Sig))
+        assertFalse(strict.hasMatchingKeyId(v1Sig))
+
+        val fresh = MarkKeyring.load(Files.createTempDirectory("fresh-v1").toFile(), MemoryLedgerStorage(logger), logger)
+        assertFalse(fresh.signer.acceptV1)
+
+        val storage = MemoryLedgerStorage(logger)
+        storage.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata())
+        val upgraded = MarkKeyring.load(Files.createTempDirectory("upgraded-v1").toFile(), storage, logger)
+        assertTrue(upgraded.signer.acceptV1)
+    }
+
+    @Test
+    fun `colliding key IDs are all checked during verification`() {
+        val first = MarkSigner.newSecret()
+        val targetId = MarkSigner.idOf(first)
+        var second: ByteArray
+        var tries = 0
+        do {
+            second = ByteArray(32)
+            second[0] = (tries and 0xFF).toByte()
+            second[1] = ((tries ushr 8) and 0xFF).toByte()
+            second[2] = ((tries ushr 16) and 0xFF).toByte()
+            tries++
+        } while (MarkSigner.idOf(second) != targetId || second.contentEquals(first))
+
+        val sigFirstV1 = MarkSigner(listOf(first)).sign(alice)
+        val sigFirstV2 = MarkSigner(listOf(first)).sign(alice, Material.DIAMOND_BLOCK)
+        val sigSecondV2 = MarkSigner(listOf(second)).sign(alice, Material.DIAMOND_BLOCK)
+        val combined = MarkSigner(listOf(second, first))
+
+        assertEquals(MarkSigner.Verdict.VALID, combined.verify(alice, sigFirstV1))
+        assertEquals(MarkSigner.Verdict.VALID, combined.verify(alice, Material.DIAMOND_BLOCK, sigFirstV2))
+        assertEquals(MarkSigner.Verdict.VALID, combined.verify(alice, Material.DIAMOND_BLOCK, sigSecondV2))
+    }
+
+    @Test
+    fun `unknown key IDs become forged when configured for standalone mode`() {
+        val ours = MarkSigner(listOf(MarkSigner.newSecret()), flagUnknownKeysAsForged = true)
+        val theirs = MarkSigner(listOf(MarkSigner.newSecret()))
+        assertEquals(MarkSigner.Verdict.FORGED, ours.verify(alice, theirs.sign(alice, Material.DIAMOND_BLOCK)))
+        assertEquals(MarkSigner.Verdict.FORGED, ours.verify(alice, Material.DIAMOND_BLOCK, theirs.sign(alice, Material.DIAMOND_BLOCK)))
+        assertFalse(ours.hasMatchingKeyId(theirs.sign(alice, Material.DIAMOND_BLOCK)))
+    }
+
+    @Test
+    fun `short secrets are rejected and input arrays are defensively copied`() {
+        var failed = false
+        try {
+            MarkSigner(listOf(ByteArray(8)))
+        } catch (_: IllegalArgumentException) {
+            failed = true
+        }
+        assertTrue(failed)
+
+        val secret = MarkSigner.newSecret()
+        val signer = MarkSigner(listOf(secret))
+        val before = signer.sign(alice, Material.DIAMOND_BLOCK)
+        secret.fill(0)
+        assertEquals(before, signer.sign(alice, Material.DIAMOND_BLOCK))
+        assertEquals(MarkSigner.Verdict.VALID, signer.verify(alice, Material.DIAMOND_BLOCK, before))
+    }
+
+    @Test
+    fun `key file keeps key active over previous, fails closed on typos, and leaves no temp files`() {
+        val dir = Files.createTempDirectory("keyfile-order").toFile()
+        val f = File(dir, "mark-signing.key")
+        val primary = MarkSigner.newSecret()
+        val previous = MarkSigner.newSecret()
+        val enc = java.util.Base64.getEncoder()
+
+        f.writeText(
+            """
+            previous=${enc.encodeToString(previous)}
+            key=${enc.encodeToString(primary)}
+            legacy-marks=IGNROE
+            v1-marks=BOGUS
+            """.trimIndent() + "\n"
+        )
+        val loaded = MarkKeyFile(f).load()!!
+        assertTrue(loaded.keys[0].contentEquals(primary))
+        assertTrue(loaded.keys[1].contentEquals(previous))
+        assertEquals(MarkKeyFile.LegacyMarks.IGNORE, loaded.legacyMarks)
+        assertFalse(loaded.acceptV1)
+
+        // Corrupt primary must NOT promote previous.
+        f.writeText(
+            """
+            key=not-valid-base64!
+            previous=${enc.encodeToString(previous)}
+            """.trimIndent() + "\n"
+        )
+        assertEquals(null, MarkKeyFile(f).load())
+
+        // Save leaves no temp files and sets owner-only permissions on POSIX.
+        val out = File(dir, "saved.key")
+        val keyFile = MarkKeyFile(out)
+        keyFile.save(MarkKeyFile.Contents(listOf(primary, previous), MarkKeyFile.LegacyMarks.IGNORE, "2026-12-21T00:00:00Z", acceptV1 = false))
+        assertFalse(dir.listFiles()!!.any { it.name.endsWith(".tmp") })
+        val reloaded = keyFile.load()!!
+        assertFalse(reloaded.acceptV1)
+        runCatching {
+            val perms = Files.getPosixFilePermissions(out.toPath())
+            assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(perms))
+        }
+    }
+
+    @Test
+    fun `v2 rotation, tampered MAC, extra colons and concurrent verification work cleanly`() {
+        val old = MarkSigner.newSecret()
+        val oldV2 = MarkSigner(listOf(old)).sign(alice, Material.DIAMOND_BLOCK)
+        val rotated = MarkSigner(listOf(MarkSigner.newSecret(), old))
+        assertEquals(MarkSigner.Verdict.VALID, rotated.verify(alice, Material.DIAMOND_BLOCK, oldV2))
+        assertTrue(rotated.isOutdatedMaterialBound(oldV2))
+        val freshV2 = rotated.sign(alice, Material.DIAMOND_BLOCK)
+        assertFalse(rotated.isOutdatedMaterialBound(freshV2))
+
+        val flipped = freshV2.dropLast(1) + if (freshV2.last() == 'A') 'B' else 'A'
+        assertEquals(MarkSigner.Verdict.FORGED, rotated.verify(alice, Material.DIAMOND_BLOCK, flipped))
+        assertEquals(MarkSigner.Verdict.FORGED, rotated.verify(alice, Material.DIAMOND_BLOCK, "$freshV2:extra"))
+
+        val threads = (1..4).map { t ->
+            Thread {
+                for (i in 0 until 250) {
+                    val u = UUID(0L, (t * 1000 + i).toLong())
+                    val sig = rotated.sign(u, Material.DIAMOND_BLOCK)
+                    assertEquals(MarkSigner.Verdict.VALID, rotated.verify(u, Material.DIAMOND_BLOCK, sig))
+                    assertEquals(MarkSigner.Verdict.FORGED, rotated.verify(u, Material.DIAMOND_BLOCK, "${rotated.currentKeyId}:2:AAAAAAAAAAAAAAAA"))
+                }
+            }.apply { start() }
+        }
+        threads.forEach { it.join() }
+    }
+
+    @Test
+    fun `key file and keyring emit line-numbered, permission and shared-key warnings`() = runBlocking {
+        val messages = mutableListOf<String>()
+        val capture = object : Logger("mark-warn-test", null) {
+            init {
+                useParentHandlers = false
+                level = java.util.logging.Level.ALL
+                addHandler(object : java.util.logging.Handler() {
+                    override fun publish(record: java.util.logging.LogRecord) { messages += record.message }
+                    override fun flush() {}
+                    override fun close() {}
+                })
+            }
+        }
+        val dir = Files.createTempDirectory("keyfile-warn").toFile()
+        val f = File(dir, "mark-signing.key")
+        val shortEnc = java.util.Base64.getEncoder().encodeToString(ByteArray(8))
+        f.writeText(
+            """
+            # comment
+            key=not-base64!
+            previous=$shortEnc
+            legacy-marks=MAYBE
+            v1-marks=NOPE
+            """.trimIndent() + "\n"
+        )
+        runCatching {
+            Files.setPosixFilePermissions(f.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"))
+        }
+        assertEquals(null, MarkKeyFile(f).load(capture))
+        assertTrue(messages.any { it.contains("Line 2") && it.contains("not valid Base64") })
+        assertTrue(messages.any { it.contains("Line 3") && it.contains("too short") })
+        assertTrue(messages.any { it.contains("Line 4") && it.contains("legacy-marks='MAYBE'") })
+        assertTrue(messages.any { it.contains("Line 5") && it.contains("v1-marks='NOPE'") })
+        assertTrue(messages.any { it.contains("missing a valid active 'key=' entry") })
+        val isPosix = runCatching { Files.getPosixFilePermissions(f.toPath()) }.isSuccess
+        if (isPosix) {
+            assertTrue(messages.any { it.contains("chmod 600") })
+        }
+
+        val sharedMessages = mutableListOf<String>()
+        val sharedCapture = object : Logger("shared-warn-test", null) {
+            init {
+                useParentHandlers = false
+                level = java.util.logging.Level.ALL
+                addHandler(object : java.util.logging.Handler() {
+                    override fun publish(record: java.util.logging.LogRecord) { sharedMessages += record.message }
+                    override fun flush() {}
+                    override fun close() {}
+                })
+            }
+        }
+        val shared = java.util.concurrent.ConcurrentHashMap<String, String>()
+        shared["mark-signing-key"] = "bad!!!"
+        MarkKeyring.load(Files.createTempDirectory("shared-bad").toFile(), MemoryLedgerStorage(sharedCapture, shared), sharedCapture)
+        assertTrue(sharedMessages.any { it.contains("'mark-signing-key'") && it.contains("not valid Base64") })
+    }
 }

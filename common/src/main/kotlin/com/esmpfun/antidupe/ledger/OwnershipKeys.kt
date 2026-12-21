@@ -47,10 +47,14 @@ class OwnershipKeys(
             val legacy = LinkedHashSet<NamespacedKey>()
             for (raw in cfg.getStringList("ownership.legacy_keys")) {
                 val parsed = NamespacedKey.fromString(raw.lowercase().trim())
-                if (parsed == null) logger.warning("[Ownership] In config.yml, ownership.legacy_keys includes" +
-                    " '$raw', which is not a usable name, so it is being skipped. It should look like" +
-                    " 'someplugin:some_name'.")
-                else legacy.add(parsed)
+                when {
+                    parsed == null -> logger.warning("[Ownership] In config.yml, ownership.legacy_keys includes" +
+                        " '$raw', which is not a usable name, so it is being skipped. It should look like" +
+                        " 'someplugin:some_name'.")
+                    parsed.namespace == "minecraft" -> logger.warning("[Ownership] In config.yml, ownership.legacy_keys includes" +
+                        " '$raw', which uses the reserved 'minecraft' namespace, so it is being skipped.")
+                    else -> legacy.add(parsed)
+                }
             }
 
             // Every key the marker records but the config no longer names still exists on items
@@ -58,20 +62,22 @@ class OwnershipKeys(
             // key first, so a second rename does not forget the first.
             val marker = File(plugin.dataFolder, MARKER_FILE)
             try {
+                plugin.dataFolder.mkdirs()
                 val history = if (marker.exists()) marker.readLines().map { it.trim() }.filter { it.isNotEmpty() } else emptyList()
                 for (previous in history) {
                     if (previous == primary.toString()) continue
                     NamespacedKey.fromString(previous)?.let {
-                        if (legacy.add(it) && previous == history.first()) {
-                            logger.info("[Ownership] tag key changed ($previous -> $primary); old key kept as legacy - existing items stay tracked and re-stamp on next ownership write")
+                        if (it.namespace != "minecraft" && legacy.add(it) && previous == history.first()) {
+                            logger.info("[Ownership] Ownership mark name changed from '$previous' to '$primary'." +
+                                " The old name is saved in $MARKER_FILE, so existing items stay tracked and update automatically.")
                         }
                     }
                 }
                 val keep = (listOf(primary.toString()) + history + legacy.map { it.toString() }).distinct()
                 marker.writeText(keep.joinToString("\n", postfix = "\n"))
             } catch (e: Exception) {
-                logger.warning("[Ownership] Could not save a note of which owner mark this server uses. If you" +
-                    " change it later, items marked with the old one may stop being recognised." +
+                logger.warning("[Ownership] Could not save $MARKER_FILE, which tracks old owner mark names." +
+                    " If you rename the mark later, older items may stop being recognised." +
                     " Details: ${e.message}")
             }
 

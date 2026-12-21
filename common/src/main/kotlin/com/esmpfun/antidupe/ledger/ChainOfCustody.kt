@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.bukkit.Material
 import org.bukkit.entity.Player
+import org.bukkit.event.HandlerList
 import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.logging.Level
@@ -28,10 +29,13 @@ class ChainOfCustody private constructor(
     private val logger: Logger,
     private val scheduler: PlatformScheduler,
     private val sweepIntervalMinutes: Int,
-    private val sweepStaggerMs: Long
+    private val sweepStaggerMs: Long,
+    private val worldStock: WorldStock,
+    private val deliveries: PluginDeliveries?
 ) {
     private var maintenanceJob: Job? = null
     private var sweepJob: Job? = null
+    @Volatile private var started = false
 
     companion object {
         suspend fun initialize(
@@ -59,9 +63,25 @@ class ChainOfCustody private constructor(
             sweepStaggerMs: Long = 250L,
             signedMarks: Boolean = true,
             unsignedMarks: String = "AUTO",
-            markPluginDeliveries: Boolean = true
+            acceptV1Marks: String = "AUTO",
+            flagUnknownKeysAsForged: Boolean = false,
+            markPluginDeliveries: Boolean = true,
+            startImmediately: Boolean = true
         ): ChainOfCustody {
-            val keyring = if (signedMarks) MarkKeyring.load(plugin.dataFolder, ledgerStorage, logger) else null
+            val acceptV1Override: Boolean? = when (acceptV1Marks.uppercase()) {
+                "ACCEPT" -> true
+                "IGNORE" -> false
+                else -> null
+            }
+            val keyring = if (signedMarks) {
+                MarkKeyring.load(
+                    plugin.dataFolder,
+                    ledgerStorage,
+                    logger,
+                    acceptV1Override = acceptV1Override,
+                    flagUnknownKeysAsForged = flagUnknownKeysAsForged
+                )
+            } else null
             val acceptUnsigned = when (unsignedMarks.uppercase()) {
                 "ACCEPT" -> true
                 "IGNORE" -> false
@@ -154,38 +174,47 @@ class ChainOfCustody private constructor(
                 }
             }
 
-            plugin.server.pluginManager.registerEvents(eventHandler, plugin)
-            eventHandler.registerPaperOnlyListeners()
-            eventHandler.registerHopperListener()
-            eventHandler.registerCollectBlocker()
-            if (markPluginDeliveries) {
-                val deliveries = PluginDeliveries(plugin, ledgerStorage, ownershipManager, trackedMaterials,
+            val deliveries = if (markPluginDeliveries) {
+                PluginDeliveries(plugin, ledgerStorage, ownershipManager, trackedMaterials,
                     settleTracker, scope, scheduler, logger, worldStock)
-                plugin.server.pluginManager.registerEvents(deliveries, plugin)
-                deliveries.hookRunningPlugins()
-            }
+            } else null
 
             val coc = ChainOfCustody(plugin, ledgerStorage, ownershipManager, witnessManager,
                 reconciliationEngine, eventHandler, scope, trackedMaterials, logger,
-                scheduler, sweepIntervalMinutes, sweepStaggerMs)
+                scheduler, sweepIntervalMinutes, sweepStaggerMs,
+                worldStock, deliveries)
 
-            coc.migrateLegacyChains()
-            scope.launch {
-                try {
-                    worldStock.seedIfNeeded(ledgerStorage.getTrackedPlayers())
-                } catch (e: Exception) {
-                    logger.warning("[Ledger] Could not count stored items from history, so storage dupe alerts stay off until the next start: ${e.message}")
-                    com.esmpfun.antidupe.util.ErrorReporter.report("world-stock-seed", e)
-                }
-            }
-            coc.startMaintenance()
-            coc.startPeriodicSweep()
-            coc.verifyIntegrityAsync()
-
-            logger.info("[CoC] Chain of Custody initialized (v3.x detection model)")
-            logger.info("[CoC] Tracking ${trackedMaterials.size} materials")
+            if (startImmediately) coc.start()
             return coc
         }
+    }
+
+    suspend fun start() {
+        if (started) return
+        started = true
+        plugin.server.pluginManager.registerEvents(eventHandler, plugin)
+        eventHandler.registerPaperOnlyListeners()
+        eventHandler.registerHopperListener()
+        eventHandler.registerCollectBlocker()
+        deliveries?.let {
+            plugin.server.pluginManager.registerEvents(it, plugin)
+            it.hookRunningPlugins()
+        }
+
+        migrateLegacyChains()
+        scope.launch {
+            try {
+                worldStock.seedIfNeeded(ledgerStorage.getTrackedPlayers())
+            } catch (e: Exception) {
+                logger.warning("[Ledger] Could not count stored items from history, so storage dupe alerts stay off until the next start: ${e.message}")
+                com.esmpfun.antidupe.util.ErrorReporter.report("world-stock-seed", e)
+            }
+        }
+        startMaintenance()
+        startPeriodicSweep()
+        verifyIntegrityAsync()
+
+        logger.info("[CoC] Item tracking ready (${trackedMaterialsView.size} item types)")
     }
 
     suspend fun getChainTip(): ChainTip? = ledgerStorage.getTip()
@@ -452,8 +481,10 @@ class ChainOfCustody private constructor(
 
     fun shutdown() {
         stopBackgroundJobs()
+        eventHandler.unregisterListeners()
+        deliveries?.let { HandlerList.unregisterAll(it) }
         ledgerStorage.close()
-        logger.info("[CoC] Chain of Custody shutdown complete")
+        logger.info("[CoC] Item tracking shutdown complete")
     }
 
     suspend fun getSystemStats(): SystemStats {

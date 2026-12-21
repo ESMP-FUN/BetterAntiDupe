@@ -27,6 +27,7 @@ import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.EventExecutor
 import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
+import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Logger
@@ -60,8 +61,36 @@ class RevertedPlacementGuard(
     }
 
     private val drops = ConcurrentHashMap<UUID, Spawn<ItemStack>>()
+    private val spawnedEntities = ConcurrentHashMap<UUID, WeakReference<Item>>()
     private val denied = ConcurrentHashMap<SpotKey, Long>()
     private val guarded = ConcurrentHashMap.newKeySet<UUID>()
+    private val logThrottle = KeyedThrottle(10_000L)
+    private val alertThrottle = KeyedThrottle(30_000L)
+
+    internal fun trackSpawnForTest(item: Item, spot: SpotKey, tick: Long, roots: Boolean, loose: Boolean = false) {
+        val id = item.uniqueId
+        drops[id] = Spawn(spot, tick, item.itemStack.clone(), roots, loose)
+        spawnedEntities[id] = WeakReference(item)
+    }
+
+    internal fun collectSpilledCandidates(
+        world: org.bukkit.World,
+        box: BoundingBox,
+        allowedIds: Set<UUID>
+    ): List<Item> {
+        val found = LinkedHashMap<UUID, Item>()
+        for (entity in world.getNearbyEntities(box)) {
+            if (entity is Item) found[entity.uniqueId] = entity
+        }
+        for (id in allowedIds) {
+            if (found.containsKey(id)) continue
+            val tracked = spawnedEntities[id]?.get() ?: continue
+            if (!tracked.isValid || tracked.world != world) continue
+            if (scheduler.isFolia && !scheduler.isOwnedByCurrentRegion(tracked)) continue
+            found[id] = tracked
+        }
+        return found.values.toList()
+    }
 
     private fun spotKey(loc: Location) = SpotKey(loc.world!!.name, loc.blockX, loc.blockY, loc.blockZ)
 
@@ -76,9 +105,11 @@ class RevertedPlacementGuard(
         val id = item.uniqueId
         val spawn = Spawn(spotKey(loc), item.world.gameTime, item.itemStack.clone(), roots, source == Source.CONTENTS)
         drops[id] = spawn
+        spawnedEntities[id] = WeakReference(item)
         if (!roots && denied[spawn.spot] == spawn.tick) guarded.add(id)
         scheduler.runAtLocationLater(loc, 2L, Runnable {
             drops.remove(id, spawn)
+            spawnedEntities.remove(id)
             guarded.remove(id)
         })
     }
@@ -121,12 +152,14 @@ class RevertedPlacementGuard(
             try {
                 val block = spot.block
                 if (block.type != expected) return@Runnable
-                val box = BoundingBox.of(block).expand(1.5)
+                val box = BoundingBox.of(block).expand(3.0)
+                val trackedMap = if (player == null) drops else candidates
                 val blocks = mutableSetOf<UUID>()
-                val fresh = block.world.getNearbyEntities(box).filterIsInstance<Item>().filter { item ->
-                    val spawn = (if (player == null) drops else candidates)[item.uniqueId] ?: return@filter false
+                val fresh = collectSpilledCandidates(block.world, box, trackedMap.keys).filter { item ->
+                    val spawn = trackedMap[item.uniqueId] ?: return@filter false
                     if (!item.isValid || !spawn.matches(origin, tick, item.itemStack, roots)) return@filter false
                     if (!drops.remove(item.uniqueId, spawn)) return@filter false
+                    spawnedEntities.remove(item.uniqueId)
                     guarded.remove(item.uniqueId)
                     if (!spawn.loose) blocks.add(item.uniqueId)
                     true
@@ -215,7 +248,7 @@ class RevertedPlacementGuard(
     private fun restore(player: Player?, spot: Location, fresh: MutableList<Item>, blocks: Set<UUID>) {
         val block = spot.block
         val restored = block.state as? BlockInventoryHolder ?: return
-        val inventory = restored.inventory
+        val inventory = blockInventoryOf(restored)
         var removed = 0
         var returned = 0
 
@@ -274,40 +307,60 @@ class RevertedPlacementGuard(
             item.remove()
         }
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement")
-        val now = System.currentTimeMillis()
-        val prev = lastRootsLogAt.get()
-        if (now - prev < 10_000 || !lastRootsLogAt.compareAndSet(prev, now)) return
+        val chunkKey = "roots|${player.uniqueId}|${spot.world?.name}|${spot.blockX shr 4}|${spot.blockZ shr 4}"
+        if (!logThrottle.allow(chunkKey)) return
         logger.warning("[DuperPrevention] ${player.name} used a hoe on rooted dirt where they may not build, at " +
             "${spot.world?.name},${spot.blockX},${spot.blockY},${spot.blockZ}. The dirt came back, so the $removed " +
             "hanging roots it dropped were removed.")
     }
 
-    // Each click repeats it, so one console line per 10 seconds is plenty.
-    private val lastRootsLogAt = java.util.concurrent.atomic.AtomicLong(0)
-
-    private fun report(player: Player?, type: Material, spot: Location, removed: Int, returned: Int) {
+    internal fun report(player: Player?, type: Material, spot: Location, removed: Int, returned: Int) {
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement")
         val where = "${spot.world?.name},${spot.blockX},${spot.blockY},${spot.blockZ}"
+        val chunk = "${spot.world?.name}|${spot.blockX shr 4}|${spot.blockZ shr 4}"
         val actorName = player?.name ?: "world"
         val actorId = player?.uniqueId ?: UUID(0L, 0L)
-        logger.warning("[DuperPrevention] A blocked placement by $actorName would have copied a ${type.name}" +
-            " at $where. $removed copied item(s) were removed, $returned item(s) went back inside, and the" +
-            " ${type.name} keeps its contents.")
+        val blockName = humanizeEnumName(type.name)
+        val details = if (player == null) {
+            "Blocked world change at $where would have copied a $blockName; $removed copied item(s) removed and $returned returned"
+        } else {
+            "Blocked placement at $where would have copied a $blockName; $removed copied item(s) removed and $returned returned"
+        }
+        if (logThrottle.allow("report|$actorId|$chunk")) {
+            val lead = if (player == null) {
+                "A blocked world change (such as an Ender Dragon respawn)"
+            } else {
+                "A blocked placement by ${player.name}"
+            }
+            logger.warning("[DuperPrevention] $lead would have copied a $blockName" +
+                " at $where. $removed copied item(s) were removed, $returned item(s) went back inside, and the" +
+                " $blockName keeps its contents.")
+        }
+        if (!alertThrottle.allow("$actorId|$chunk")) return
         alert(DupeAlert(
             type = AlertType.REVERTED_PLACEMENT,
             player = actorId,
             playerName = actorName,
             material = type,
-            details = "Blocked placement at $where would have copied a ${type.name}; $removed copied item(s) removed",
+            details = details,
             severity = Severity.MEDIUM,
             timestamp = System.currentTimeMillis(),
-            messageKey = "alerts.reverted-placement",
-            placeholders = mapOf("count" to "$removed", "material" to type.name, "where" to where)
+            messageKey = if (player == null) "alerts.reverted-placement-world" else "alerts.reverted-placement",
+            placeholders = mapOf(
+                "count" to "$removed",
+                "returned" to "$returned",
+                "material" to blockName,
+                "where" to where
+            )
         ))
     }
 
     companion object {
         private const val END_REBUILD_RADIUS = 64
+
+        /** For a double chest, Chest.inventory returns both halves; blockInventory stays local. */
+        internal fun blockInventoryOf(holder: BlockInventoryHolder): org.bukkit.inventory.Inventory =
+            (holder as? org.bukkit.block.Chest)?.blockInventory ?: holder.inventory
 
         // A nonempty restored box must still contain exactly the dropped contents.
         // On Spigot the empty restored box can instead accept the original payload.

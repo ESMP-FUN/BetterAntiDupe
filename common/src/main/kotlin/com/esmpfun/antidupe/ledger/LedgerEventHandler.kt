@@ -120,19 +120,19 @@ class LedgerEventHandler(
     private fun tally(stack: ItemStack?): MutableMap<Pair<UUID, Material>, Int> =
         HashMap<Pair<UUID, Material>, Int>().also { ownershipManager.tallyOwners(stack, ::isTracked, it) }
 
-    /** Tally of a stack that moves one item at a time, as into a frame or a pot. */
-    private fun tallySingle(stack: ItemStack): Map<Pair<UUID, Material>, Int> {
-        val t = tally(stack)
-        val owner = ownershipManager.getOwner(stack)
-        if (owner != null && isTracked(stack.type)) t.merge(owner to stack.type, 1 - stack.amount, Int::plus)
-        return t.filterValues { it > 0 }
-    }
+    private fun singleCopy(stack: ItemStack): ItemStack =
+        if (stack.amount > 1) stack.clone().also { it.amount = 1 } else stack
 
-    /** Only what a placed block carries inside it; the block itself comes back as a freshly mined drop. */
+    /** Tally of a stack that moves one item at a time, as into a frame or a pot. */
+    private fun tallySingle(stack: ItemStack): Map<Pair<UUID, Material>, Int> =
+        tally(singleCopy(stack))
+
+    /** Only what a single placed block carries inside it; the block itself comes back as a freshly mined drop. */
     private fun tallyNested(stack: ItemStack): Map<Pair<UUID, Material>, Int> {
-        val t = tally(stack)
-        val owner = ownershipManager.getOwner(stack)
-        if (owner != null && isTracked(stack.type)) t.merge(owner to stack.type, -stack.amount, Int::plus)
+        val one = singleCopy(stack)
+        val t = tally(one)
+        val owner = ownershipManager.getOwner(one)
+        if (owner != null && isTracked(one.type)) t.merge(owner to one.type, -1, Int::plus)
         return t.filterValues { it > 0 }
     }
 
@@ -212,25 +212,27 @@ class LedgerEventHandler(
     private fun locationLabel(loc: Location): String =
         "${loc.world?.name ?: "?"} ${loc.blockX}, ${loc.blockY}, ${loc.blockZ}"
 
+    private val stockQueue = SerialQueue(scope)
+
     private fun stockOut(tally: Map<Pair<UUID, Material>, Int>) {
         val ws = worldStock ?: return
         if (tally.isEmpty()) return
-        scope.launch {
+        stockQueue.enqueue {
             try { ws.out(tally) } catch (e: Exception) {
-            logger.warning("[Ledger] world stock update failed: ${e.message}")
-            com.esmpfun.antidupe.util.ErrorReporter.report("world-stock-update", e)
-        }
+                logger.warning("[Ledger] world stock update failed: ${e.message}")
+                com.esmpfun.antidupe.util.ErrorReporter.report("world-stock-update", e)
+            }
         }
     }
 
     private fun stockBack(actor: UUID, tally: Map<Pair<UUID, Material>, Int>, where: String?) {
         val ws = worldStock ?: return
         if (tally.isEmpty()) return
-        scope.launch {
+        stockQueue.enqueue {
             try { ws.back(actor, tally, where) } catch (e: Exception) {
-            logger.warning("[Ledger] world stock update failed: ${e.message}")
-            com.esmpfun.antidupe.util.ErrorReporter.report("world-stock-update", e)
-        }
+                logger.warning("[Ledger] world stock update failed: ${e.message}")
+                com.esmpfun.antidupe.util.ErrorReporter.report("world-stock-update", e)
+            }
         }
     }
 
@@ -246,6 +248,7 @@ class LedgerEventHandler(
         where: String?,
         ceiling: Map<Material, Int>?
     ) {
+        val ws = worldStock ?: return
         val out = HashMap<Pair<UUID, Material>, Int>()
         val back = HashMap<Pair<UUID, Material>, Int>()
         for (key in before.keys + after.keys + adjust.keys) {
@@ -264,8 +267,13 @@ class LedgerEventHandler(
             }
             back.entries.removeIf { it.value <= 0 }
         }
-        stockOut(out)
-        stockBack(actor, back, where)
+        if (out.isEmpty() && back.isEmpty()) return
+        stockQueue.enqueue {
+            try { ws.applySettle(actor, out, back, where) } catch (e: Exception) {
+                logger.warning("[Ledger] world stock update failed: ${e.message}")
+                com.esmpfun.antidupe.util.ErrorReporter.report("world-stock-update", e)
+            }
+        }
     }
 
     private fun mightHoldItems(type: Material): Boolean =
@@ -283,17 +291,33 @@ class LedgerEventHandler(
      * Tracked materials stored inside an item, recursively. The deep inventory scan counts these
      * as the holder's possessions, so every ledger move of the outer item must move them too.
      */
-    private fun containedTracked(stack: ItemStack, depth: Int = 0): Map<Material, Int> {
-        if (depth >= 8 || !mightHoldItems(stack)) return emptyMap()
+    private fun containedTracked(
+        stack: ItemStack,
+        depth: Int = 0,
+        budget: OwnershipManager.ScanBudget = OwnershipManager.ScanBudget()
+    ): Map<Material, Int> {
+        if (depth + 1 >= OwnershipManager.MAX_RECURSION_DEPTH || !mightHoldItems(stack) || !budget.tryConsume()) return emptyMap()
         val meta = stack.itemMeta ?: return emptyMap()
+        val multiplier = stack.amount.coerceAtLeast(1)
         val counts = HashMap<Material, Int>()
         fun addInner(inner: ItemStack?) {
-            if (inner == null || inner.type == Material.AIR) return
-            if (isTracked(inner.type)) counts.merge(inner.type, inner.amount, Int::plus)
-            for ((m, c) in containedTracked(inner, depth + 1)) counts.merge(m, c, Int::plus)
+            if (inner == null || inner.type.isAir) return
+            if (isTracked(inner.type)) {
+                counts.merge(inner.type, OwnershipManager.safeMultiply(inner.amount, multiplier), Int::plus)
+            }
+            for ((m, c) in containedTracked(inner, depth + 1, budget)) {
+                counts.merge(m, OwnershipManager.safeMultiply(c, multiplier), Int::plus)
+            }
         }
         if (meta is BlockStateMeta && meta.hasBlockState()) {
-            (meta.blockState as? Container)?.inventory?.contents?.forEach { addInner(it) }
+            when (val state = runCatching { meta.blockState }.getOrNull()) {
+                is org.bukkit.inventory.BlockInventoryHolder ->
+                    runCatching { state.inventory.contents }.getOrNull()?.forEach { addInner(it) }
+                is org.bukkit.block.Campfire ->
+                    for (slot in 0 until state.size) addInner(state.getItem(slot))
+                is org.bukkit.block.BrushableBlock ->
+                    addInner(runCatching { state.item }.getOrNull())
+            }
         }
         if (meta is BundleMeta) meta.items.forEach { addInner(it) }
         addInner(SulfurCubeAccess.absorbedItem(stack, logger))
@@ -418,7 +442,7 @@ class LedgerEventHandler(
         val pickedTally = tally(item)
 
         val previousOwner = if (outerTracked) ownershipManager.getOwner(item)
-            else ownershipManager.retagNested(item.clone(), player.uniqueId, ::isTracked).previousOwner
+            else ownershipManager.firstNestedOwner(item, player.uniqueId, ::isTracked)
         val base = LedgerMetadata.fromLocation(event.item.location).let {
             if (previousOwner != null && previousOwner != player.uniqueId) it.withRelatedPlayer(previousOwner) else it
         }
@@ -474,16 +498,6 @@ class LedgerEventHandler(
                 }
             }
         }
-        if (partial && outerTracked && previousOwner != capturedPlayerId) {
-            settle.begin(capturedPlayerId)
-            scheduler.runForEntityLater(player, 1, Runnable {
-                try {
-                    val arriving = confirmed()
-                    if (arriving > 0) retagTaken(player, capturedMaterial, arriving)
-                } finally { settle.end(capturedPlayerId) }
-            })
-        }
-
         // Deferred a tick because a plugin at a later priority can cancel the pickup, after which
         // the item survives in the player's hitbox and the event re-fires every tick. Acting at
         // event time would credit items that never arrived and flag every re-fire as a dupe.
@@ -525,68 +539,93 @@ class LedgerEventHandler(
             // A box picked up beyond what any source dropped is itself a copy, and so is all it holds.
             val creditContents = !(outerTracked && excess > 0 && creditAmount == 0)
 
-            scope.launch {
-                var credited = false
-                try {
-                    // A partial pickup leaves the remainder on the ground under the same entity UUID,
-                    // so only record consumption once the entity is gone, while still checking if
-                    // this UUID was already consumed earlier.
-                    val prev = try {
-                        if (finalPickup) {
-                            ledgerStorage.markEntityPickup(entityUuid, capturedPlayerId, capturedMaterial, consumed)
-                        } else {
-                            // The last collector may already have recorded the same entity.
-                            ledgerStorage.getEntityPickup(entityUuid)?.takeIf { it.pickedUpAt < pickupAt }
-                        }
-                    } catch (e: Exception) {
-                        logger.warning("[Ledger] entity pickup check failed: ${e.message}")
-                        null
-                    }
-
-                    if (prev != null) {
-                        val nowMs = System.currentTimeMillis()
-                        flaggedDupeEntities.entries.removeIf { nowMs - it.value > dupeAlertSuppressMs }
-                        if (flaggedDupeEntities.putIfAbsent(entityUuid, nowMs) == null) {
-                            scheduler.runMain(Runnable {
-                                val online = plugin.server.getPlayer(capturedPlayerId) ?: return@Runnable
-                                logger.severe("[DUPE] ${online.name} picked up entity $entityUuid which was previously consumed by ${prev.playerUuid} ${(System.currentTimeMillis() - prev.pickedUpAt) / 1000}s ago")
-                                reconciliationEngine.flagEntityDupe(online, capturedMaterial, consumed, prev)
-                            })
-                        }
-                        return@launch
-                    }
-
-                    if (creditAmount > 0 && outerTracked) {
-                        try {
-                            ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, capturedMaterial, creditAmount, finalMeta)
+            fun finalizePickup(actualOuterCredit: Int) {
+                scope.launch {
+                    var credited = false
+                    try {
+                        // A partial pickup leaves the remainder on the ground under the same entity UUID,
+                        // so only record consumption once the entity is gone, while still checking if
+                        // this UUID was already consumed earlier.
+                        val prev = try {
+                            if (finalPickup) {
+                                ledgerStorage.markEntityPickup(entityUuid, capturedPlayerId, capturedMaterial, consumed)
+                            } else {
+                                // The last collector may already have recorded the same entity.
+                                ledgerStorage.getEntityPickup(entityUuid)?.takeIf { it.pickedUpAt < pickupAt }
+                            }
                         } catch (e: Exception) {
-                            logger.warning("[Ledger] PICKUP append failed: ${e.message}")
+                            logger.warning("[Ledger] entity pickup check failed: ${e.message}")
+                            null
                         }
-                    }
-                    if (capturedContents.isNotEmpty() && creditContents) {
-                        val contentsMeta = finalMeta.copy(notes = listOfNotNull(finalMeta.notes, "CONTENTS_OF:$capturedMaterial").joinToString("|"))
-                        for ((material, count) in capturedContents) {
+
+                        if (prev != null) {
+                            val nowMs = System.currentTimeMillis()
+                            flaggedDupeEntities.entries.removeIf { nowMs - it.value > dupeAlertSuppressMs }
+                            if (flaggedDupeEntities.putIfAbsent(entityUuid, nowMs) == null) {
+                                scheduler.runMain(Runnable {
+                                    val online = plugin.server.getPlayer(capturedPlayerId) ?: return@Runnable
+                                    logger.severe("[DUPE] ${online.name} picked up entity $entityUuid which was previously consumed by ${prev.playerUuid} ${(System.currentTimeMillis() - prev.pickedUpAt) / 1000}s ago")
+                                    reconciliationEngine.flagEntityDupe(online, capturedMaterial, consumed, prev)
+                                })
+                            }
+                            return@launch
+                        }
+
+                        if (actualOuterCredit > 0 && outerTracked) {
                             try {
-                                ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, material, count, contentsMeta)
+                                ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, capturedMaterial, actualOuterCredit, finalMeta)
                             } catch (e: Exception) {
                                 logger.warning("[Ledger] PICKUP append failed: ${e.message}")
                             }
                         }
+                        if (capturedContents.isNotEmpty() && creditContents) {
+                            val contentsMeta = finalMeta.copy(notes = listOfNotNull(finalMeta.notes, "CONTENTS_OF:$capturedMaterial").joinToString("|"))
+                            for ((material, count) in capturedContents) {
+                                try {
+                                    ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, material, count, contentsMeta)
+                                } catch (e: Exception) {
+                                    logger.warning("[Ledger] PICKUP append failed: ${e.message}")
+                                }
+                            }
+                        }
+                        credited = true
+                    } finally {
+                        settle.end(capturedPlayerId)
                     }
-                    credited = true
-                } finally {
+                    // Only once the credit is written: checking at event time sees the tagged item
+                    // but not yet the credit, and alerts on every pickup above the threshold.
+                    if (credited) {
+                        val cameBack = if (!finalPickup) {
+                            val outer = previousOwner?.let { it to capturedMaterial }
+                            if (outer != null && pickedTally.containsKey(outer)) mapOf(outer to consumed) else emptyMap()
+                        } else pickedTally
+                        stockBack(capturedPlayerId, cameBack, locationLabel(pickupLoc))
+                    }
+                    if (credited && checkAfterCredit && player.isOnline) reconciliationEngine.reconcileAsync(player)
+                }
+            }
+
+            if (partial && outerTracked && previousOwner != capturedPlayerId && creditAmount > 0) {
+                try {
+                    scheduler.runForEntity(
+                        player,
+                        Runnable {
+                            val retagged = try {
+                                retagTaken(player, capturedMaterial, creditAmount).retagged
+                            } catch (e: Exception) {
+                                logger.warning("[Ledger] partial pickup retag failed: ${e.message}")
+                                0
+                            }
+                            finalizePickup(retagged)
+                        },
+                        onRetired = Runnable { finalizePickup(0) }
+                    )
+                } catch (e: Exception) {
                     settle.end(capturedPlayerId)
+                    throw e
                 }
-                // Only once the credit is written: checking at event time sees the tagged item
-                // but not yet the credit, and alerts on every pickup above the threshold.
-                if (credited) {
-                    val cameBack = if (!finalPickup) {
-                        val outer = previousOwner?.let { it to capturedMaterial }
-                        if (outer != null && pickedTally.containsKey(outer)) mapOf(outer to consumed) else emptyMap()
-                    } else pickedTally
-                    stockBack(capturedPlayerId, cameBack, locationLabel(pickupLoc))
-                }
-                if (credited && checkAfterCredit && player.isOnline) reconciliationEngine.reconcileAsync(player)
+            } else {
+                finalizePickup(creditAmount)
             }
         })
 
@@ -638,16 +677,12 @@ class LedgerEventHandler(
     private class PendingPlaceDiff(val location: Location) : SideWindow() {
         val pre = ConcurrentHashMap<Material, MarkCounts>()
         val containerPre = ConcurrentHashMap<Material, Int>()
+        val ownerPre = ConcurrentHashMap<Pair<UUID, Material>, Int>()
+        val ownerPreMaterials: MutableSet<Material> = ConcurrentHashMap.newKeySet()
         val expectedOuterMarked = ConcurrentHashMap<Material, Int>()
-        val nestedPending = java.util.Collections.synchronizedList(ArrayList<PlacedNested>())
+        val nestedPending = java.util.Collections.synchronizedList(ArrayList<PlacedNestedSpec>())
         @Volatile var settled = false
     }
-
-    private data class PlacedNested(
-        val outer: Material,
-        val nestedTally: Map<Pair<UUID, Material>, Int>,
-        val markedNested: Map<Material, Int>
-    )
 
     private val pendingPlaces = ConcurrentHashMap<UUID, PendingPlaceDiff>()
 
@@ -662,11 +697,12 @@ class LedgerEventHandler(
         pendingSides[player.uniqueId]?.takeIf { it.location == event.blockAgainst.location }
             ?.let { discardSideDiff(player.uniqueId, it) }
         val item = event.itemInHand
+        val placedOne = singleCopy(item)
         val outerTracked = isTracked(item.type)
-        val contents = containedTracked(item)
+        val contents = containedTracked(placedOne)
         if (!outerTracked && contents.isEmpty()) return
 
-        val nestedTally = if (contents.isEmpty()) emptyMap() else tallyNested(item)
+        val nestedTally = if (contents.isEmpty()) emptyMap() else tallyNested(placedOne)
         if (player.gameMode == GameMode.CREATIVE) {
             stockOut(nestedTally)
             return
@@ -690,6 +726,14 @@ class LedgerEventHandler(
         if (freshMats.isNotEmpty()) {
             for ((mat, counts) in sideCounts(player, freshMats)) pending.pre.putIfAbsent(mat, counts)
         }
+        if (contents.isNotEmpty()) {
+            val freshNestedMats = contents.keys.filter { pending.ownerPreMaterials.add(it) }.toSet()
+            if (freshNestedMats.isNotEmpty()) {
+                for ((key, amount) in tallyPlayerSide(player, freshNestedMats)) {
+                    pending.ownerPre.putIfAbsent(key, amount)
+                }
+            }
+        }
         if (contents.isNotEmpty() && !outerTracked && !pending.containerPre.containsKey(material)) {
             pending.containerPre.putIfAbsent(material, countPlayerSide(player, material))
         }
@@ -697,7 +741,7 @@ class LedgerEventHandler(
             pending.expectedOuterMarked.merge(material, 1, Int::plus)
         }
         if (contents.isNotEmpty()) {
-            pending.nestedPending.add(PlacedNested(material, nestedTally, byMaterial(nestedTally)))
+            pending.nestedPending.add(PlacedNestedSpec(material, outerTracked, nestedTally))
         }
     }
 
@@ -734,17 +778,20 @@ class LedgerEventHandler(
                 appendAsync(playerId, LedgerAction.PLACE, mat, -debit, meta)
             }
             val nestedSnapshot = synchronized(pending.nestedPending) { pending.nestedPending.toList() }
-            for (nested in nestedSnapshot) {
-                val availContainers = totalDecrease[nested.outer] ?: 0
-                if (availContainers <= 0) continue
-                totalDecrease[nested.outer] = availContainers - 1
-                stockOut(nested.nestedTally)
-                for ((mat, markedCount) in nested.markedNested) {
-                    val avail = remainingDebit[mat] ?: 0
-                    val debit = minOf(avail, markedCount)
-                    if (debit <= 0) continue
-                    remainingDebit[mat] = avail - debit
-                    val m = if (mat != nested.outer) meta.copy(notes = listOfNotNull(meta.notes, "CONTENTS_OF:${nested.outer}").joinToString("|")) else meta
+            if (nestedSnapshot.isNotEmpty()) {
+                val ownerPost = tallyPlayerSide(player, pending.ownerPreMaterials)
+                val remainingOwnerDecrease = HashMap<Pair<UUID, Material>, Int>()
+                for (key in pending.ownerPre.keys + ownerPost.keys + pending.ownerAdjust.keys) {
+                    val dec = (pending.ownerPre[key] ?: 0) - (ownerPost[key] ?: 0) + (pending.ownerAdjust[key] ?: 0)
+                    if (dec > 0) remainingOwnerDecrease[key] = dec
+                }
+                val settledNested = PlaceNestedAccounting.settle(
+                    nestedSnapshot, totalDecrease, remainingDebit, remainingOwnerDecrease
+                )
+                stockOut(settledNested.stockOut)
+                for ((outerAndMat, debit) in settledNested.debitsByOuterAndMaterial) {
+                    val (outer, mat) = outerAndMat
+                    val m = if (mat != outer) meta.copy(notes = listOfNotNull(meta.notes, "CONTENTS_OF:$outer").joinToString("|")) else meta
                     appendAsync(playerId, LedgerAction.PLACE, mat, -debit, m)
                 }
             }
@@ -777,6 +824,8 @@ class LedgerEventHandler(
             LedgerMetadata.fromLocation(event.itemDrop.location))
     }
 
+    private val creativeExitTokens = ConcurrentHashMap<UUID, Long>()
+
     /**
      * Two ticks later, so a plugin that keeps a separate creative inventory has put the other one
      * back before it is counted.
@@ -784,42 +833,82 @@ class LedgerEventHandler(
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onGameModeChange(event: PlayerGameModeChangeEvent) {
         val player = event.player
-        if (player.gameMode != GameMode.CREATIVE || event.newGameMode == GameMode.CREATIVE) return
         val playerId = player.uniqueId
-        reconciliationEngine.beginLeavingCreative(playerId)
-        scheduler.runForEntityLater(player, 2, Runnable {
-            if (!player.isOnline || player.gameMode == GameMode.CREATIVE) {
-                reconciliationEngine.endLeavingCreative(playerId)
-                return@Runnable
-            }
-            // Closing returns a held stack to the inventory, where it is counted.
-            if (player.itemOnCursor.type != Material.AIR) player.closeInventory()
-            claimCarried(player)
-            scope.launch {
-                try {
-                    reconciliationEngine.adoptAfterCreative(player)
-                } catch (e: Exception) {
-                    reconciliationEngine.endLeavingCreative(playerId)
-                    logger.warning("[Ledger] could not reset ${player.name}'s record after creative mode: ${e.message}")
+        if (event.newGameMode == GameMode.CREATIVE) {
+            creativeExitTokens.remove(playerId)
+            reconciliationEngine.endLeavingCreative(playerId)
+            return
+        }
+        if (player.gameMode != GameMode.CREATIVE) return
+        val token = reconciliationEngine.beginLeavingCreative(playerId)
+        creativeExitTokens[playerId] = token
+        scheduler.runForEntityLater(
+            player,
+            2,
+            Runnable {
+                if (creativeExitTokens[playerId] != token) return@Runnable
+                if (!player.isOnline || player.gameMode == GameMode.CREATIVE) {
+                    creativeExitTokens.remove(playerId, token)
+                    reconciliationEngine.endLeavingCreative(playerId, token)
+                    return@Runnable
+                }
+                // Claim BEFORE closing so any overflow dropped from cursor/inputs already carries the mark.
+                claimCarried(player)
+                val top = player.openInventory.topInventory
+                val cursorCount = if (!player.itemOnCursor.type.isAir) 1 else 0
+                val personalInputs = ownershipManager.personalInputSlots(top)
+                val inputCount = personalInputs.count { slot ->
+                    top.getItem(slot)?.let { !it.type.isAir } == true
+                }
+                val outsideCount = cursorCount + inputCount
+                if (outsideCount > 0) {
+                    val emptyStorage = player.inventory.storageContents.count { it == null || it.type.isAir }
+                    if (emptyStorage >= outsideCount) player.closeInventory()
+                }
+                scope.launch {
+                    try {
+                        reconciliationEngine.adoptAfterCreative(player, token)
+                    } catch (e: Exception) {
+                        reconciliationEngine.endLeavingCreative(playerId, token)
+                        logger.warning("[Ledger] could not reset ${player.name}'s record after creative mode: ${e.message}")
+                    } finally {
+                        creativeExitTokens.remove(playerId, token)
+                    }
+                }
+            },
+            onRetired = Runnable {
+                if (creativeExitTokens.remove(playerId, token)) {
+                    reconciliationEngine.endLeavingCreative(playerId, token)
                 }
             }
-        })
+        )
     }
 
-    /** Everything carried out of creative becomes the player's, including what is packed inside. */
-    private fun claimCarried(player: Player) {
+    /** Everything carried out of creative becomes the player's, including cursor, personal inputs, and nested items. */
+    internal fun claimCarried(player: Player) {
         val id = player.uniqueId
-        val inv = player.inventory
-        val contents = inv.contents
-        for (slot in contents.indices) {
-            val stack = contents[slot] ?: continue
+        fun claimOne(stack: ItemStack): Boolean {
+            if (stack.type.isAir) return false
             var changed = false
             if (isTracked(stack.type) && ownershipManager.getOwner(stack) != id) {
                 ownershipManager.setOwner(stack, id)
                 changed = true
             }
             if (mightHoldItems(stack) && ownershipManager.retagNested(stack, id, ::isTracked).changed) changed = true
-            if (changed) inv.setItem(slot, stack)
+            return changed
+        }
+        val inv = player.inventory
+        val contents = inv.contents
+        for (slot in contents.indices) {
+            val stack = contents[slot] ?: continue
+            if (claimOne(stack)) inv.setItem(slot, stack)
+        }
+        val cursor = player.itemOnCursor
+        if (claimOne(cursor)) player.setItemOnCursor(cursor)
+        val top = player.openInventory.topInventory
+        for (slot in ownershipManager.personalInputSlots(top)) {
+            val stack = top.getItem(slot) ?: continue
+            if (claimOne(stack)) top.setItem(slot, stack)
         }
     }
 
@@ -1265,11 +1354,11 @@ class LedgerEventHandler(
                         val meta = witnessedMetadata(
                             player, LedgerAction.CRAFT,
                             LedgerMetadata.fromLocation(pending.location),
-                            "${move.credit}x${mat.name}"
+                            "${credit}x${mat.name}"
                         )
-                        appendAsync(id, LedgerAction.CRAFT, mat, move.credit, meta)
+                        appendAsync(id, LedgerAction.CRAFT, mat, credit, meta)
                         scope.launch {
-                            val tmar = reconciliationEngine.checkTmar(player, mat, move.credit)
+                            val tmar = reconciliationEngine.checkTmar(player, mat, credit)
                             if (!tmar.allowed) {
                                 logger.warning("[TMAR] ${player.name} exceeded $mat: ${tmar.projectedRate}/${tmar.limit}")
                             }
@@ -1278,12 +1367,12 @@ class LedgerEventHandler(
                     pending.type == InventoryType.MERCHANT -> {
                         val meta = LedgerMetadata.fromLocation(pending.location)
                             .copy(notes = "VILLAGER:MERCHANT")
-                        appendAsync(id, LedgerAction.VILLAGER_TRADE, mat, move.credit, meta)
+                        appendAsync(id, LedgerAction.VILLAGER_TRADE, mat, credit, meta)
                     }
                     else -> {
                         val meta = LedgerMetadata.fromLocation(pending.location)
                             .copy(containerType = pending.type.name, notes = "STATION:${pending.type.name}")
-                        appendAsync(id, LedgerAction.STATION_OUTPUT, mat, move.credit, meta)
+                        appendAsync(id, LedgerAction.STATION_OUTPUT, mat, credit, meta)
                     }
                 }
             }
@@ -1329,9 +1418,19 @@ class LedgerEventHandler(
         )
     }
 
+    private val subListeners = mutableListOf<Listener>()
+
+    fun unregisterListeners() {
+        org.bukkit.event.HandlerList.unregisterAll(this)
+        subListeners.forEach { org.bukkit.event.HandlerList.unregisterAll(it) }
+        subListeners.clear()
+    }
+
     fun registerCollectBlocker() {
         if (!blockCollectToCursor) return
-        plugin.server.pluginManager.registerEvents(CollectBlocker(), plugin)
+        val listener = CollectBlocker()
+        subListeners.add(listener)
+        plugin.server.pluginManager.registerEvents(listener, plugin)
         logger.info("[Ledger] Double-click gather is blocked for watched items")
     }
 
@@ -1355,6 +1454,7 @@ class LedgerEventHandler(
             HopperMode.BLOCK -> HopperBlockListener()
             HopperMode.LOG -> HopperLogListener()
         }
+        subListeners.add(listener)
         plugin.server.pluginManager.registerEvents(listener, plugin)
         logger.info("[Ledger] Automated-transfer tracking: ${hopperMode.name}")
     }
@@ -1517,13 +1617,17 @@ class LedgerEventHandler(
         registerSulfurCubeSwallow()
         try {
             Class.forName("io.papermc.paper.event.player.PlayerChangeBeaconEffectEvent")
-            plugin.server.pluginManager.registerEvents(BeaconListener(), plugin)
+            val listener = BeaconListener()
+            subListeners.add(listener)
+            plugin.server.pluginManager.registerEvents(listener, plugin)
         } catch (e: ClassNotFoundException) {
             logger.fine("[Ledger] PlayerChangeBeaconEffectEvent unavailable - beacon payments won't be debited")
         }
         try {
             Class.forName("org.bukkit.event.block.CrafterCraftEvent")
-            plugin.server.pluginManager.registerEvents(CrafterListener(), plugin)
+            val listener = CrafterListener()
+            subListeners.add(listener)
+            plugin.server.pluginManager.registerEvents(listener, plugin)
         } catch (e: ClassNotFoundException) {
             logger.fine("[Ledger] CrafterCraftEvent unavailable - items used up by crafters stay counted as stored")
         }
@@ -2152,6 +2256,8 @@ class LedgerEventHandler(
         pendingDiffs[id]?.let { settleContainerDiffNow(player, it) }
         pendingStations[id]?.let { settleStationDiffNow(player, it) }
         pendingRetags[id]?.toList()?.forEach { runRetag(player, it) }
+        creativeExitTokens.remove(id)
+        reconciliationEngine.endLeavingCreative(id)
     }
 
     /**

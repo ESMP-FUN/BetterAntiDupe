@@ -57,6 +57,7 @@ object ApiEvents {
             AlertType.HIDDEN_MENU -> AlertKind.HIDDEN_MENU
             AlertType.REVERTED_PLACEMENT -> AlertKind.REVERTED_PLACEMENT
             AlertType.FORGED_MARK -> AlertKind.FORGED_MARK
+            AlertType.DISCONNECT_ACTION -> AlertKind.DISCONNECT_ACTION
             AlertType.BALANCE_DISCREPANCY -> AlertKind.CARRYING_EXTRA
         }
     }

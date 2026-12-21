@@ -2,6 +2,12 @@
 
 All notable changes to BetterAntiDupe will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **On Redis, a balance above about 2.1 billion would read as zero.**
+- **Editing a book while a plugin menu was hidden from the screen was not caught.**
+
 ## [4.11.0] - 2026-12-21
 
 ### Added

@@ -5,6 +5,8 @@ import com.esmpfun.antidupe.integration.ApiEvents
 import com.esmpfun.antidupe.ledger.AlertType
 import com.esmpfun.antidupe.ledger.DupeAlert
 import com.esmpfun.antidupe.ledger.Severity
+import com.esmpfun.antidupe.platform.PlatformScheduler
+import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.event.Cancellable
 import org.bukkit.event.EventHandler
@@ -26,13 +28,17 @@ import org.bukkit.event.player.PlayerEditBookEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerItemHeldEvent
+import org.bukkit.event.player.PlayerMoveEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerSwapHandItemsEvent
+import org.bukkit.event.player.PlayerTeleportEvent
 import org.bukkit.event.player.PlayerToggleSneakEvent
 import org.bukkit.event.player.PlayerToggleSprintEvent
+import java.lang.ref.WeakReference
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Logger
+import kotlin.math.abs
 
 /**
  * Catches a client that hid a menu without telling the server ("close without packet"), the
@@ -46,40 +52,68 @@ import java.util.logging.Logger
  */
 class HiddenMenuGuard(
     private val logger: Logger,
-    private val alert: (DupeAlert) -> Unit
+    private val alert: (DupeAlert) -> Unit,
+    private val scheduler: PlatformScheduler? = null
 ) : Listener {
 
-    private val openedAt = ConcurrentHashMap<UUID, Long>()
-    /** Players who clicked inside the menu since it opened, so their game is showing it. */
-    private val clickedIn = ConcurrentHashMap.newKeySet<UUID>()
+    internal class OpenSession(
+        val openedAt: Long,
+        private val menu: WeakReference<Any>,
+        @Volatile var clicked: Boolean = false
+    ) {
+        fun matches(top: Any): Boolean = menu.get() === top
+        fun isCleared(): Boolean = menu.get() == null
+    }
+
+    private val sessions = ConcurrentHashMap<UUID, OpenSession>()
     private val lastAlertAt = ConcurrentHashMap<UUID, Long>()
+
+    internal fun recordOpen(playerId: UUID, menu: Any, now: Long = System.currentTimeMillis()) {
+        sessions[playerId] = OpenSession(now, WeakReference(menu))
+    }
+
+    internal fun recordClick(playerId: UUID, menu: Any) {
+        val session = sessions[playerId] ?: return
+        if (session.matches(menu)) session.clicked = true
+    }
+
+    internal fun recordClose(playerId: UUID, menu: Any) {
+        val session = sessions[playerId] ?: return
+        if (session.isCleared() || session.matches(menu)) sessions.remove(playerId, session)
+    }
+
+    internal fun hasClicked(playerId: UUID): Boolean = sessions[playerId]?.clicked == true
+
+    internal fun isSessionInGrace(playerId: UUID, now: Long, pingMs: Int): Boolean {
+        val session = sessions[playerId] ?: return false
+        return inGrace(session.openedAt, now, pingMs, session.clicked)
+    }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onOpen(event: InventoryOpenEvent) {
-        openedAt[event.player.uniqueId] = System.currentTimeMillis()
-        clickedIn.remove(event.player.uniqueId)
+        recordOpen(event.player.uniqueId, event.view.topInventory)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onClose(event: InventoryCloseEvent) {
-        openedAt.remove(event.player.uniqueId)
-        clickedIn.remove(event.player.uniqueId)
+        recordClose(event.player.uniqueId, event.view.topInventory)
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    // LOWEST so a click handler that opens a replacement menu runs after this records the click
+    // on the outgoing menu, keeping the new menu's grace window intact.
+    @EventHandler(priority = EventPriority.LOWEST)
     fun onMenuClick(event: InventoryClickEvent) {
-        if (openedAt.containsKey(event.whoClicked.uniqueId)) clickedIn.add(event.whoClicked.uniqueId)
+        recordClick(event.whoClicked.uniqueId, event.view.topInventory)
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.LOWEST)
     fun onMenuDrag(event: InventoryDragEvent) {
-        if (openedAt.containsKey(event.whoClicked.uniqueId)) clickedIn.add(event.whoClicked.uniqueId)
+        recordClick(event.whoClicked.uniqueId, event.view.topInventory)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onQuit(event: PlayerQuitEvent) {
-        openedAt.remove(event.player.uniqueId)
-        clickedIn.remove(event.player.uniqueId)
+        sessions.remove(event.player.uniqueId)
         lastAlertAt.remove(event.player.uniqueId)
     }
 
@@ -89,11 +123,19 @@ class HiddenMenuGuard(
         if (event.action == Action.PHYSICAL) return
         // Not Action.isLeftClick(): that one is Paper-only.
         val left = event.action == Action.LEFT_CLICK_AIR || event.action == Action.LEFT_CLICK_BLOCK
-        check(event.player, event, if (left) "hit" else "use")
+        val storageRightClick = event.action == Action.RIGHT_CLICK_BLOCK &&
+            isInteractiveStorageBlock(event.clickedBlock?.type)
+        check(
+            event.player,
+            event,
+            if (left) "hit" else "use",
+            closeInGrace = if (left) shouldCloseInGrace("hit") else storageRightClick
+        )
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
-    fun onInteractEntity(event: PlayerInteractEntityEvent) = check(event.player, event, "use")
+    fun onInteractEntity(event: PlayerInteractEntityEvent) =
+        check(event.player, event, "use", closeInGrace = true)
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onAttack(event: EntityDamageByEntityEvent) {
@@ -135,27 +177,79 @@ class HiddenMenuGuard(
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onSignChange(event: SignChangeEvent) = check(event.player, event, "edit")
 
-    private fun check(player: Player, event: Cancellable, action: String) {
-        val since = openedAt[player.uniqueId] ?: return
+    @Suppress("DEPRECATION")
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onChat(event: org.bukkit.event.player.AsyncPlayerChatEvent) {
+        if (!event.isAsynchronous) return
+        val player = event.player
+        val id = player.uniqueId
+        val session = sessions[id] ?: return
+        val chatAt = System.currentTimeMillis()
+        if (session.openedAt > chatAt) return
+        val sched = scheduler ?: return
+        sched.runForEntity(player, Runnable {
+            if (sessions[id] !== session) return@Runnable
+            val menu = player.openInventory.topInventory.type
+            if (menu == InventoryType.CRAFTING || menu == InventoryType.CREATIVE) {
+                sessions.remove(id, session)
+                return@Runnable
+            }
+            if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)) return@Runnable
+            player.closeInventory()
+            sessions.remove(id, session)
+        })
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onMove(event: PlayerMoveEvent) {
+        if (sessions.isEmpty() || event is PlayerTeleportEvent) return
+        val player = event.player
+        val id = player.uniqueId
+        val session = sessions[id] ?: return
+        if (player.isInsideVehicle) return
+        val to = event.to ?: return
+        val from = event.from
+        if (from.world != to.world) return
+        val yawDelta = abs(((to.yaw - from.yaw + 540f) % 360f) - 180f)
+        val pitchDelta = abs(to.pitch - from.pitch)
+        if (yawDelta < ROTATION_CLOSE_DEGREES && pitchDelta < ROTATION_CLOSE_DEGREES) return
+        if (inGrace(session.openedAt, System.currentTimeMillis(), player.ping, session.clicked)) return
         val menu = player.openInventory.topInventory.type
         if (menu == InventoryType.CRAFTING || menu == InventoryType.CREATIVE) {
-            openedAt.remove(player.uniqueId, since)
+            sessions.remove(id, session)
+            return
+        }
+        if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)) return
+        player.closeInventory()
+        sessions.remove(id, session)
+    }
+
+    private fun check(
+        player: Player,
+        event: Cancellable,
+        action: String,
+        closeInGrace: Boolean = shouldCloseInGrace(action)
+    ) {
+        val session = sessions[player.uniqueId] ?: return
+        val menu = player.openInventory.topInventory.type
+        if (menu == InventoryType.CRAFTING || menu == InventoryType.CREATIVE) {
+            sessions.remove(player.uniqueId, session)
             return
         }
         val now = System.currentTimeMillis()
-        val grace = inGrace(since, now, player.ping, player.uniqueId in clickedIn)
-        if (!mayClose(action, grace, ::fromClientPacket) {
+        val grace = inGrace(session.openedAt, now, player.ping, session.clicked)
+        if (!mayClose(action, grace, ::fromClientPacket, {
                 ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)
-            }) return
+            }, closeInGrace)) return
         if (grace) {
             player.closeInventory()
-            openedAt.remove(player.uniqueId, since)
+            sessions.remove(player.uniqueId, session)
             return
         }
 
         event.isCancelled = true
         player.closeInventory()
-        openedAt.remove(player.uniqueId)
+        sessions.remove(player.uniqueId, session)
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("hidden_menu")
 
         val last = lastAlertAt[player.uniqueId]
@@ -163,7 +257,8 @@ class HiddenMenuGuard(
         lastAlertAt[player.uniqueId] = now
         val held = player.inventory.itemInMainHand.type
         val doing = CONSOLE_ACTIONS[action] ?: action
-        logger.warning("[DuperPrevention] ${player.name} tried to $doing while a ${menu.name} menu was still " +
+        val menuName = humanizeEnumName(menu.name)
+        logger.warning("[DuperPrevention] ${player.name} tried to $doing while a $menuName menu was still " +
             "open on the server. Their game hid the menu without closing it, which is how most plugin menu " +
             "dupes start. The action was stopped and the menu closed.")
         alert(DupeAlert(
@@ -171,13 +266,13 @@ class HiddenMenuGuard(
             player = player.uniqueId,
             playerName = player.name,
             material = held,
-            details = "Tried to $doing while a ${menu.name} menu was hidden but still open on the server",
+            details = "Tried to $doing while a $menuName menu was hidden but still open on the server",
             severity = Severity.HIGH,
             timestamp = now,
             messageKey = "alerts.hidden-menu",
             placeholders = mapOf(
                 "action" to action,
-                "menu" to menu.name
+                "menu" to menuName
             )
         ))
     }
@@ -191,7 +286,9 @@ class HiddenMenuGuard(
             "handleAnimate", "handlePlayerAction", "handleSetCarriedItem", "handlePickItemFromBlock",
             "handlePickItemFromEntity", "performUnsignedChatCommand", "performSignedChatCommand",
             "handleChatCommand", "handleSignedChatCommand", "handlePlayerInput", "handlePlayerCommand",
-            "handleEditBook", "handleSignUpdate", "updateSignText"
+            "handleEditBook", "handleSignUpdate", "updateSignText",
+            // The book edit runs later as a server task, so only these two are on the stack then.
+            "updateBookContents", "signBook"
         )
 
         /** The same handlers' packets, for Spigot before 26.1, where every handler is named a(). */
@@ -211,11 +308,31 @@ class HiddenMenuGuard(
             "sneak" to "sneak", "sprint" to "sprint", "edit" to "edit a book or sign"
         )
 
-        private val GRACE_CLOSE_ACTIONS = setOf("command", "drop", "swap", "edit")
+        private val GRACE_CLOSE_ACTIONS = setOf("command", "drop", "swap", "edit", "place")
 
         private const val BASE_GRACE_MS = 1_000L
         private const val MAX_GRACE_MS = 3_000L
         private const val ALERT_EVERY_MS = 30_000L
+        private const val ROTATION_CLOSE_DEGREES = 15f
+
+        internal fun isInteractiveStorageBlock(type: Material?): Boolean {
+            if (type == null) return false
+            return type.name.endsWith("_SHELF") ||
+                type == Material.DECORATED_POT ||
+                type == Material.CHISELED_BOOKSHELF ||
+                type == Material.JUKEBOX ||
+                type == Material.LECTERN ||
+                type == Material.CAMPFIRE ||
+                type == Material.SOUL_CAMPFIRE
+        }
+
+        internal data class FrameInfo(
+            val className: String,
+            val simpleName: String,
+            val methodName: String,
+            val returnType: Class<*>,
+            val parameterTypes: List<Class<*>>
+        )
 
         /**
          * Packets the client sent before it saw the menu open are legitimate, so the window
@@ -229,8 +346,13 @@ class HiddenMenuGuard(
          */
         fun shouldCloseInGrace(action: String): Boolean = action in GRACE_CLOSE_ACTIONS
 
-        internal fun mayClose(action: String, grace: Boolean, fromClient: () -> Boolean, exempt: () -> Boolean): Boolean =
-            (!grace || shouldCloseInGrace(action)) && fromClient() && !exempt()
+        internal fun mayClose(
+            action: String,
+            grace: Boolean,
+            fromClient: () -> Boolean,
+            exempt: () -> Boolean,
+            closeInGrace: Boolean = shouldCloseInGrace(action)
+        ): Boolean = (!grace || closeInGrace) && fromClient() && !exempt()
 
         /**
          * A click inside the menu proves the game already shows it, and packets arrive in the
@@ -246,27 +368,46 @@ class HiddenMenuGuard(
          * a command through Player.chat goes through the same handler, so that is ruled out.
          * On a server with other names nothing matches, and the guard stays silent.
          */
-        private fun fromClientPacket(): Boolean = walker.walk { frames ->
+        internal fun matchesClientPacketFrames(frames: Sequence<FrameInfo>): Boolean {
             var client = false
             for (frame in frames) {
-                val cls = frame.declaringClass
-                if (cls.simpleName == "CraftPlayer" && cls.name.startsWith("org.bukkit.craftbukkit.")) {
-                    if (frame.methodName == "chat" || frame.methodName == "performCommand") return@walk false
+                if (frame.simpleName == "CraftPlayer" && frame.className.startsWith("org.bukkit.craftbukkit.")) {
+                    if (frame.methodName == "chat" || frame.methodName == "performCommand") return false
                     continue
                 }
-                if (client || cls.simpleName !in PACKET_LISTENERS) continue
+                if (client || frame.simpleName !in PACKET_LISTENERS) continue
                 if (frame.methodName in WORLD_ACTION_HANDLERS) {
                     client = true
                     continue
                 }
-                val type = frame.methodType
-                val params = type.parameterArray()
+                val params = frame.parameterTypes
+                val voidReturn = frame.returnType == Void.TYPE
                 client = (params.isNotEmpty() && params[0].simpleName in WORLD_ACTION_PACKETS) ||
                     // Older Spigot's unsigned command handler: private void b(String).
-                    (cls.simpleName == "PlayerConnection" && params.size == 1 &&
-                        params[0] == String::class.java && type.returnType() == Void.TYPE)
+                    (frame.simpleName == "PlayerConnection" && voidReturn &&
+                        params.size == 1 && params[0] == String::class.java) ||
+                    // Older Spigot's deferred book-edit callbacks: updateBookContents(List, int) and signBook(FilteredText, List, int).
+                    (frame.simpleName == "PlayerConnection" && voidReturn &&
+                        params.size == 2 && params[0] == List::class.java && params[1] == Int::class.javaPrimitiveType) ||
+                    (frame.simpleName == "PlayerConnection" && voidReturn &&
+                        params.size == 3 && params[0].simpleName == "FilteredText" &&
+                        params[1] == List::class.java && params[2] == Int::class.javaPrimitiveType)
             }
-            client
+            return client
+        }
+
+        private fun fromClientPacket(): Boolean = walker.walk { frames ->
+            matchesClientPacketFrames(frames.iterator().asSequence().map { frame ->
+                val cls = frame.declaringClass
+                val type = frame.methodType
+                FrameInfo(
+                    className = cls.name,
+                    simpleName = cls.simpleName,
+                    methodName = frame.methodName,
+                    returnType = type.returnType(),
+                    parameterTypes = type.parameterArray().toList()
+                )
+            })
         }
     }
 }

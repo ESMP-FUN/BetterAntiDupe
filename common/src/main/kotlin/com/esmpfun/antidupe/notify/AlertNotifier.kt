@@ -27,7 +27,7 @@ class AlertNotifier(
 
     private val minSeverity: Severity = config?.getString("min_severity", "HIGH")
         ?.uppercase()?.let { runCatching { Severity.valueOf(it) }.getOrNull() } ?: Severity.HIGH
-    private val rateLimitMs: Long = (config?.getLong("rate_limit_seconds", 30L) ?: 30L) * 1000L
+    private val rateLimitMs: Long = (config?.getLong("rate_limit_seconds", 30L) ?: 30L).coerceAtLeast(0L) * 1000L
 
     private val discordUrl = config.enabledUrl("discord", "webhook_url")
     private val slackUrl = config.enabledUrl("slack", "webhook_url")
@@ -64,8 +64,18 @@ class AlertNotifier(
         discordUrl != null || slackUrl != null || genericUrl != null ||
         (telegramToken != null && telegramChatId != null)
 
-    private val httpClient: HttpClient by lazy {
+    private val httpClientLazy = lazy {
         HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+    }
+    private val httpClient: HttpClient by httpClientLazy
+
+    fun close() {
+        if (httpClientLazy.isInitialized()) {
+            try {
+                httpClient.close()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     /** Keyed by player, alert type and material, so one burst sends a single notification. */

@@ -40,7 +40,14 @@ class MetricsService private constructor(
         private const val TOKEN = "a18c8ce61660086181da8310cdbc7955"
 
         /** [trackedMaterialCount] is a supplier because this starts before Chain of Custody loads. */
-        fun start(plugin: JavaPlugin, trackedMaterialCount: () -> Int): MetricsService? {
+        fun start(
+            plugin: JavaPlugin,
+            trackedMaterialCount: () -> Int,
+            language: () -> String = { plugin.config.getString("language", "en") ?: "en" },
+            shadowMode: () -> Boolean = { plugin.config.getBoolean("shadow_mode", true) },
+            autoDelete: () -> Boolean = { plugin.config.getBoolean("auto_delete_dupes", false) },
+            tagStripperStatus: () -> String = { "disabled" }
+        ): MetricsService? {
             val config = plugin.config
             // A /reload keeps this object and its counts; start each run from zero.
             DetectionCounters.reset()
@@ -50,17 +57,15 @@ class MetricsService private constructor(
             }
 
             return try {
-                // Metric suppliers run on a background thread, so read every config value up front.
+                // Metric suppliers run on a background thread, so read boot-time config values up front.
                 val backend = (config.getString("storage.backend", "SQLITE") ?: "SQLITE").uppercase()
-                val language = config.getString("language", "en") ?: "en"
-                val shadowMode = config.getBoolean("shadow_mode", true)
-                val autoDelete = config.getBoolean("auto_delete_dupes", false)
                 val hideTag = config.getBoolean("hide_tag_from_clients", true)
                 val prevention = listOf(
                     "rail" to "prevent-rail-dupers",
                     "carpet" to "prevent-carpet-dupers",
                     "gravity" to "prevent-gravity-dupers",
                     "tnt" to "prevent-tnt-dupers",
+                    "string" to "prevent-string-dupers",
                     "container-desync" to "prevent-container-desync-dupers",
                     "hidden-menu" to "prevent-hidden-menu-dupers",
                     "reverted-placement" to "prevent-reverted-placement-dupers",
@@ -74,10 +79,11 @@ class MetricsService private constructor(
                     .metrics { metrics ->
                         metrics
                             .addMetric(Metric.string("storage_backend") { backend })
-                            .addMetric(Metric.string("language") { language })
-                            .addMetric(Metric.bool("shadow_mode") { shadowMode })
-                            .addMetric(Metric.bool("auto_delete_dupes") { autoDelete })
+                            .addMetric(Metric.string("language") { language() })
+                            .addMetric(Metric.bool("shadow_mode") { shadowMode() })
+                            .addMetric(Metric.bool("auto_delete_dupes") { autoDelete() })
                             .addMetric(Metric.bool("hide_tag_from_clients") { hideTag })
+                            .addMetric(Metric.string("tag_stripper_status") { tagStripperStatus() })
                             .addMetric(Metric.stringArray("duper_prevention") { prevention })
                             .addMetric(Metric.number("tracked_materials") { trackedMaterialCount() })
                             // Aggregate counts only, nothing that identifies a server or a player.
