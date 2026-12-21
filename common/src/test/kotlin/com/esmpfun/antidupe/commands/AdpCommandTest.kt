@@ -648,10 +648,20 @@ class AdpCommandTest {
         val aliceId = UUID.randomUUID()
         val (alice, _) = fakePlayer(aliceId, "Alice")
         val h = Harness(online = mutableListOf(alice))
+        com.esmpfun.antidupe.metrics.DetectionCounters.reset()
         try {
+            com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("container_desync", "broken")
+            h.command.serverWarningsProvider = { listOf("allow-grindstone-overstacking enabled") }
             val (console, sent) = fakeSender()
             h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "status"))
-            awaitMessage(sent) { it.contains("Watch-only") && it.contains("Memory") && it.contains("Tracked items:") && it.contains("2") }
+            awaitMessage(sent) {
+                it.contains("Watch-only") &&
+                    it.contains("Memory") &&
+                    it.contains("Tracked items:") &&
+                    it.contains("2") &&
+                    it.contains("container_desync=1 (broken=1)") &&
+                    it.contains("allow-grindstone-overstacking enabled")
+            }
 
             h.plugin.config.set("on_confirm_command", "")
             h.plugin.config.set("detection.on_confirm_command", "/tempban {player} 7d dupe")
@@ -660,6 +670,7 @@ class AdpCommandTest {
             awaitMessage(sent) { it.contains("Confirmed") && it.contains("Alice") }
             assertEquals(listOf("tempban Alice 7d dupe"), h.dispatchedCommands)
         } finally {
+            com.esmpfun.antidupe.metrics.DetectionCounters.reset()
             h.close()
         }
     }

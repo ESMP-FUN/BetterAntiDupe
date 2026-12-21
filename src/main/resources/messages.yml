@@ -178,6 +178,8 @@ commands:
     suspects: "&7Active Suspects: &c{count}"
     suspect-names: "&7Suspect Names: &e{names}"
     degraded-hooks: "&eUnavailable on this server build: &f{hooks}"
+    prevention-blocks: "&7Blocked dupes (this run): &f{summary}"
+    server-warnings: "&eServer config warnings: &f{warnings}"
 
   balance:
     none: "&7No tracked items for &e{player}"

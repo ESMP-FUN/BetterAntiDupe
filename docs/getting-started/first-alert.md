@@ -62,4 +62,6 @@ permissions](../reference/commands-and-permissions.md) has the full list.
 step.
 {% endhint %}
 
-Next: [When an alert comes in](../using-it/when-an-alert-comes-in.md).
+Want to trigger a real test check right away before going live? [Testing in-game](../help/testing-in-game.md) walks through each one.
+
+Next: [Watch only, or take dupes back](watch-or-remove.md).

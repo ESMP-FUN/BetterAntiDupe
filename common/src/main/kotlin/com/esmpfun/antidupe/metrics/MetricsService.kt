@@ -61,7 +61,8 @@ class MetricsService private constructor(
             language: () -> String = { plugin.config.getString("language", "en") ?: "en" },
             shadowMode: () -> Boolean = { plugin.config.getBoolean("shadow_mode", true) },
             autoDelete: () -> Boolean = { plugin.config.getBoolean("auto_delete_dupes", false) },
-            tagStripperStatus: () -> String = { "disabled" }
+            tagStripperStatus: () -> String = { "disabled" },
+            activePreventionGuards: (() -> Array<String>)? = null
         ): MetricsService? {
             val config = plugin.config
             if (!config.getBoolean("metrics.enabled", true)) {
@@ -75,7 +76,7 @@ class MetricsService private constructor(
                 // Metric suppliers run on a background thread, so read boot-time config values up front.
                 val backend = (config.getString("storage.backend", "SQLITE") ?: "SQLITE").uppercase()
                 val hideTag = config.getBoolean("hide_tag_from_clients", true)
-                val prevention = listOf(
+                val bootPrevention = listOf(
                     "rail" to "prevent-rail-dupers",
                     "carpet" to "prevent-carpet-dupers",
                     "gravity" to "prevent-gravity-dupers",
@@ -89,6 +90,7 @@ class MetricsService private constructor(
                 ).filter { (_, key) -> config.getBoolean(key, true) }
                     .map { (label, _) -> label }
                     .toTypedArray()
+                val preventionSupplier = activePreventionGuards ?: { bootPrevention }
 
                 val factory = FastStatsBukkit.builder(plugin).token(TOKEN)
                     .metrics { metrics ->
@@ -99,7 +101,7 @@ class MetricsService private constructor(
                             .addMetric(Metric.bool("auto_delete_dupes") { autoDelete() })
                             .addMetric(Metric.bool("hide_tag_from_clients") { hideTag })
                             .addMetric(Metric.string("tag_stripper_status") { tagStripperStatus() })
-                            .addMetric(Metric.stringArray("duper_prevention") { prevention })
+                            .addMetric(Metric.stringArray("duper_prevention") { preventionSupplier() })
                             .addMetric(Metric.number("tracked_materials") { trackedMaterialCount() })
                             // Aggregate counts only, nothing that identifies a server or a player.
                             .addMetric(Metric.number("detections") { DetectionCounters.captureForUpload().detections })
@@ -109,6 +111,7 @@ class MetricsService private constructor(
                             .addMetric(Metric.number("items_removed") { DetectionCounters.captureForUpload().itemsRemoved })
                             .addMetric(Metric.numberMap("items_removed_by_material") { DetectionCounters.captureForUpload().itemsRemovedByMaterial })
                             .addMetric(Metric.numberMap("prevention_blocks") { DetectionCounters.captureForUpload().preventionBlocks })
+                            .addMetric(Metric.numberMap("prevention_blocks_by_reason") { DetectionCounters.captureForUpload().preventionReasons })
                             // Only runs after an accepted upload, so a failed send keeps its counts.
                             .onFlush { DetectionCounters.commitFlush() }
                             .create()

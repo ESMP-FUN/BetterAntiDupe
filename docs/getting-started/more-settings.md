@@ -37,8 +37,7 @@ prevent-rail-dupers: true
 
 Turn one off only if it gets in the way of a farm your players are allowed to
 build. [What it blocks and catches](../using-it/what-it-blocks-and-catches.md)
-says what each one stops. These need a restart (except
-`prevent-shutdown-dupers`, which applies straight away on `/adp reload`).
+says what each one stops. All of these apply straight away on `/adp reload`.
 
 ## Hide the plugin from players
 

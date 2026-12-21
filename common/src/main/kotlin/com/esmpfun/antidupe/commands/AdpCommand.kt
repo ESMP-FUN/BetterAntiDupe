@@ -24,6 +24,7 @@ class AdpCommand(
     private var enforcement: EnforcementService? = null
     var onReload: (() -> List<String>)? = null
     var onTestAlert: ((CommandSender) -> Unit)? = null
+    var serverWarningsProvider: (() -> List<String>)? = null
     var setup: SetupCommand? = null
 
     private val support = CommandSupport(
@@ -32,6 +33,7 @@ class AdpCommand(
         scheduler = scheduler,
         chainOfCustody = { chainOfCustody },
         enforcement = { enforcement },
+        serverWarnings = { serverWarningsProvider?.invoke().orEmpty() },
         commandCooldownMs = commandCooldownMs,
         clock = clock
     )

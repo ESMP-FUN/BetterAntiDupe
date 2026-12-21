@@ -179,6 +179,16 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                         append("\n").append(Messages.msgFor(sender, "commands.status.degraded-hooks",
                             "hooks" to stats.degradedHooks.joinToString(", ")))
                     }
+                    val preventionSummary = com.esmpfun.antidupe.metrics.DetectionCounters.formatSessionPreventionSummary()
+                    if (preventionSummary.isNotEmpty()) {
+                        append("\n").append(Messages.msgFor(sender, "commands.status.prevention-blocks",
+                            "summary" to preventionSummary))
+                    }
+                    val serverWarnings = support.serverWarnings()
+                    if (serverWarnings.isNotEmpty()) {
+                        append("\n").append(Messages.msgFor(sender, "commands.status.server-warnings",
+                            "warnings" to serverWarnings.joinToString(", ")))
+                    }
                 })
             })
         }

@@ -38,6 +38,32 @@ A name in `materials.yml` is misspelled, or the item does not exist in your Mine
 
 </details>
 
+<details>
+
+<summary><strong>SQLite says "database is locked" (<code>SQLITE_BUSY</code>)</strong></summary>
+
+BetterAntiDupe already sets a 5-second SQLite busy timeout and enables WAL mode automatically (falling back to rollback mode on network mounts where WAL is unsupported). If you still see lock errors:
+
+1. Keep `ledger.db` on fast local disk rather than NFS or shared network storage.
+2. Make sure no second server process or open DB browser is holding a write lock on the file.
+3. Always stop the server before copying or backing up `ledger.db` (along with `ledger.db-wal` and `ledger.db-shm` if present).
+
+</details>
+
+<details>
+
+<summary><strong>Redis connection, ACL, TLS or temporary disconnect errors</strong></summary>
+
+Check these in `config.yml` under `redis:`:
+
+1. **Authentication:** for Redis 6+ ACL logins or hosted Redis, set both `redis.username` and `redis.password`. Passwords with special characters like `@`, `#`, `/` or spaces are safe as typed.
+2. **Encryption:** set `redis.tls: true` for hosted Redis or Redis on another machine that expects TLS.
+3. **Protocol and forks:** the client negotiates RESP3 and falls back to RESP2 automatically, so Valkey, KeyDB and Dragonfly work as long as standard commands and Lua scripts are enabled.
+4. **Memory policy:** make sure Redis uses `maxmemory-policy noeviction` so records and the shared signing key are never evicted.
+5. **Brief disconnects:** the client reconnects automatically after short network blips. Sustained outages fail writes loudly in the console; restore Redis connectivity and check `/adp ledger status`.
+
+</details>
+
 ## Alerts
 
 <details>
@@ -46,9 +72,12 @@ A name in `materials.yml` is misspelled, or the item does not exist in your Mine
 
 **Fix one or more of these:**
 
-1. **Clear the player** with `/adp ledger clear <player>`. Their suspicion resets, so small differences stop tripping alerts for them.
-2. **Relax the whole server.** Lower `detection.sensitivity` in `config.yml` from `50` to `30`, and restart.
-3. **Relax one item.** Raise that item's number under `alert_thresholds` in `materials.yml`. See [Choosing what gets tracked](../using-it/what-gets-tracked.md).
+1. **Accept legitimate items** with `/adp ledger accept <player> <item> [amount]` if they came from an event, shop, crate or admin gift. This updates the balance and clears the alert so the same items are not flagged again.
+2. **Clear the player** with `/adp ledger clear <player>` if it was just a noisy alert with no balance gap to accept. Their suspicion resets.
+3. **Relax the whole server.** Lower `detection.sensitivity` in `config.yml` from `50` to `30`, and restart.
+4. **Relax one item.** Raise that item's number under `alert_thresholds` in `materials.yml`. See [Choosing what gets tracked](../using-it/what-gets-tracked.md).
+
+If `auto_delete_dupes` already removed legitimate items, check `plugins/BetterAntiDupe/removed-items/` for the saved YAML copy of the removed stacks (including shulker box contents).
 
 Items from shop, kit or crate plugins do not cause alerts, and neither do items players owned before you installed the plugin. If you suspect either, [report it](https://github.com/ESMP-FUN/BetterAntiDupe/issues).
 
@@ -136,11 +165,21 @@ Check these in order:
 
 **What to do:**
 
-1. Copy `plugins/BetterAntiDupe/mark-signing.key` from the server the items come from.
-2. Put it in the same place on this server, replacing the one there.
-3. Restart. Do the same on every server that shares items.
+1. Run `/adp marks` to see which key ID this server is using and whether previous or unsigned marks are trusted.
+2. Copy `plugins/BetterAntiDupe/mark-signing.key` from the server the items come from over SFTP or SCP (never paste it into tickets, chat or git), with owner-only file permissions (`chmod 600`).
+3. Put it in the same place on this server, replacing the one there, and restart. Do the same on every server that shares items.
 
-Servers that share a Redis database do this by themselves.
+Servers that share a Redis database do this by themselves. For full rotation and recovery steps, see [Backups, recovery and rotating the signing key](../reference/settings.md#backups-recovery-and-rotating-the-signing-key).
+
+</details>
+
+<details>
+
+<summary><strong>Players or staff can still see the hidden mark on items</strong></summary>
+
+1. **Check permissions first:** `antidupe.tag.view` lets a player see the mark in their own client. In LuckPerms, wildcard grants like `antidupe.*` or `*` accidentally include it. Remove that node; changes apply within a few seconds without relogging.
+2. **Check packet plugins:** ViaVersion works out of the box, but plugins that rewrite items in packet listeners closer to the network encoder (such as ProtocolLib or PacketEvents) run after BetterAntiDupe strips marks.
+3. **Check `config.yml`:** confirm `hide_tag_from_clients: true` is set, and restart after changing it.
 
 </details>
 
@@ -188,7 +227,7 @@ The plugin only counts a player when nothing they just moved is still being writ
 
 **What to do:**
 
-1. Stop the server and make a copy of `plugins/BetterAntiDupe/ledger.db` (or your Redis data).
+1. Stop the server and make a copy of `plugins/BetterAntiDupe/ledger.db` (plus `ledger.db-wal` and `ledger.db-shm` if present), or back up your Redis data.
 2. The failure message names where the break starts and the last record that was fine. Anything recorded after the break cannot be trusted.
 3. Think about who has access to the database or server files.
 
@@ -205,7 +244,7 @@ The plugin keeps running either way.
 **Fix:**
 
 1. Make sure `mark_plugin_deliveries: true` sits under `ownership:` in `config.yml`, and restart.
-2. For stacks bought earlier, run `/adp fixstacks <player>`.
+2. For stacks bought earlier, run `/adp fixstacks [player]`.
 
 See [Auction houses, shops and other plugins](../using-it/other-plugins.md).
 
@@ -231,4 +270,4 @@ See [Auction houses, shops and other plugins](../using-it/other-plugins.md).
 
 </details>
 
-Still stuck? Open an issue on [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe/issues) with your server software and version, the plugin version, and the console lines around the problem.
+Still stuck? Open an issue on [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe/issues) with your server software and version, the plugin version, your storage backend (`SQLITE` or `REDIS`), and the console lines around the problem. Never paste `redis.password`, webhook URLs or tokens, or `mark-signing.key` into public issues. Found a dupe bypass? [Report it privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new) instead.

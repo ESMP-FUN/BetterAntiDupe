@@ -6,8 +6,8 @@
 
 * [Install it](getting-started/install.md)
 * [Run the setup tour](getting-started/setup-tour.md)
-* [Watch only, or take dupes back](getting-started/watch-or-remove.md)
 * [Your first alert](getting-started/first-alert.md)
+* [Watch only, or take dupes back](getting-started/watch-or-remove.md)
 
 ## Catch a duper
 

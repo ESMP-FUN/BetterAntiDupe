@@ -9,7 +9,7 @@ You do not need to set any of this up. It is all on by default. Open a section t
 These machines copy blocks in the world before any item exists, so there is nothing to count. Instead, the trick each one relies on is simply not allowed. Each has its own switch under `[Blocking]` in `config.yml`.
 
 {% hint style="info" %}
-**Paper and Paper forks only (`config/paper-global.yml`):** if `unsupported-settings.allow-piston-duplication` is `false`, piston-based dupe machines are already stopped by the server itself, so changing the piston toggles below will not re-enable them. Set it to `true` only if you intentionally want piston-powered machines such as TNT dupers allowed. This file does not apply to Spigot.
+**Paper and Paper forks only (`config/paper-global.yml`):** want to intentionally allow TNT, rail or carpet duping farms? Paper blocks piston duping itself by default. Turning a `prevent-*` switch off below is not enough on its own: you also need `unsupported-settings.allow-piston-duplication: true` in `config/paper-global.yml` (and a restart). Leaving `allow-piston-duplication` as `false` keeps those machines blocked by Paper. This file does not apply to Spigot.
 {% endhint %}
 
 When the server starts, the console lists every duping setting you have switched on in `paper-global.yml` and says which of those machines the plugin still blocks.

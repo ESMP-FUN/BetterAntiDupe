@@ -9,6 +9,10 @@ and the tour never asks you to change anything.
 
 ## Step 1 - Start the tour
 
+{% hint style="info" %}
+**Run this in game, not from the console.** `/adp setup` needs a player account with `antidupe.admin` or `antidupe.admin.setup`. Every question is also a line in `config.yml`; the page for each topic names it.
+{% endhint %}
+
 The first time an operator joins after the install, a reminder shows in chat:
 
 <figure><img src="../.gitbook/assets/tour-reminder.png" alt="The chat reminder 'New to BetterAntiDupe? ...' with the green [Start /adp setup] button"><figcaption></figcaption></figure>
@@ -100,11 +104,4 @@ again any time to change an answer.
 
 <figure><img src="../.gitbook/assets/tour-done.png" alt="The 'Setup complete' window with 'All done!' and the Done button"><figcaption></figcaption></figure>
 
-{% hint style="info" %}
-**Can't run the tour?** It needs the `antidupe.admin` or
-`antidupe.admin.setup` permission, and it runs in game only, not from the
-console. Every question is also a line in `config.yml`; the page for each topic
-names it.
-{% endhint %}
-
-Next: [Watch only, or take dupes back](watch-or-remove.md).
+Next: [Your first alert](first-alert.md).

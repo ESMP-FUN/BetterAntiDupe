@@ -30,7 +30,6 @@ class ConfigReloadHelperTest {
         assertEquals(
             mapOf(
                 "detection.sensitivity" to "75",
-                "prevent-tnt-dupers" to "true",
                 "storage.backend" to "REDIS"
             ),
             snap
@@ -40,20 +39,22 @@ class ConfigReloadHelperTest {
     @Test
     fun `boot snapshot detects materials edits and retains drift across repeated reloads`() {
         val boot = YamlConfiguration().apply {
+            set("hopper_tracking", "LOG")
             set("prevent-tnt-dupers", true)
             set("shadow_mode", true)
         }
         val snapshot = BootConfigSnapshot(restartOnlySnapshot(boot), "tracked_materials:\n  - BEACON\n")
 
         val edited = YamlConfiguration().apply {
+            set("hopper_tracking", "BLOCK")
             set("prevent-tnt-dupers", false)
             set("shadow_mode", false)
         }
         val firstDiff = snapshot.diff(edited, "tracked_materials:\n  - ELYTRA\n")
-        assertEquals(listOf("prevent-tnt-dupers", "materials.yml"), firstDiff)
+        assertEquals(listOf("hopper_tracking", "materials.yml"), firstDiff)
 
         val secondDiff = snapshot.diff(edited, "tracked_materials:\n  - ELYTRA\n")
-        assertEquals(listOf("prevent-tnt-dupers", "materials.yml"), secondDiff)
+        assertEquals(listOf("hopper_tracking", "materials.yml"), secondDiff)
 
         val revertedDiff = snapshot.diff(boot, "tracked_materials:\n  - BEACON\n")
         assertEquals(emptyList(), revertedDiff)

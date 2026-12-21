@@ -17,6 +17,7 @@ object DetectionCounters {
         val byMaterial: Map<String, Long>,
         val itemsRemovedByMaterial: Map<String, Long>,
         val preventionBlocks: Map<String, Long>,
+        val preventionReasons: Map<String, Long> = emptyMap(),
         val takenAtNanos: Long
     )
 
@@ -29,6 +30,10 @@ object DetectionCounters {
     private val byMaterial = ConcurrentHashMap<String, AtomicLong>()
     private val itemsRemovedByMaterial = ConcurrentHashMap<String, AtomicLong>()
     private val preventionBlocks = ConcurrentHashMap<String, AtomicLong>()
+    private val preventionReasons = ConcurrentHashMap<String, AtomicLong>()
+    // Non-resetting counts for the current server run (shown in /adp ledger status).
+    private val sessionPreventionBlocks = ConcurrentHashMap<String, AtomicLong>()
+    private val sessionPreventionReasons = ConcurrentHashMap<String, AtomicLong>()
 
     @Volatile private var pendingFlush: Snapshot? = null
 
@@ -72,8 +77,18 @@ object DetectionCounters {
     /**
      * [kind] is one of the stable tags `rail`, `carpet`, `tnt`, `gravity`, `string`,
      * `container_desync`, `hidden_menu`, `reverted_placement`, `disconnect`.
+     * When [reason] is provided, a granular sub-counter `$kind:$reason` is recorded alongside
+     * the top-level rollup.
      */
-    fun recordPreventionBlock(kind: String) = preventionBlocks.bump(kind)
+    fun recordPreventionBlock(kind: String, reason: String? = null) {
+        preventionBlocks.bump(kind)
+        sessionPreventionBlocks.bump(kind)
+        if (!reason.isNullOrBlank()) {
+            val subKey = "$kind:$reason"
+            preventionReasons.bump(subKey)
+            sessionPreventionReasons.bump(subKey)
+        }
+    }
 
     fun detections(): Number = detections.get()
     fun itemsRemoved(): Number = itemsRemoved.get()
@@ -82,6 +97,26 @@ object DetectionCounters {
     fun byMaterial(): Map<String, Number> = byMaterial.mapValues { it.value.get() }
     fun itemsRemovedByMaterial(): Map<String, Number> = itemsRemovedByMaterial.mapValues { it.value.get() }
     fun preventionBlocks(): Map<String, Number> = preventionBlocks.mapValues { it.value.get() }
+    fun preventionReasons(): Map<String, Number> = preventionReasons.mapValues { it.value.get() }
+    fun sessionPreventionBlocks(): Map<String, Long> = sessionPreventionBlocks.mapValues { it.value.get() }
+    fun sessionPreventionReasons(): Map<String, Long> = sessionPreventionReasons.mapValues { it.value.get() }
+
+    /** Compact plain-text summary of blocks during this server run, with sub-reasons in parentheses. */
+    fun formatSessionPreventionSummary(): String {
+        val top = sessionPreventionBlocks()
+        if (top.isEmpty()) return ""
+        val reasons = sessionPreventionReasons()
+        return top.entries
+            .sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
+            .joinToString(", ") { (kind, count) ->
+                val prefix = "$kind:"
+                val subs = reasons.entries
+                    .filter { it.key.startsWith(prefix) && it.value > 0L }
+                    .sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
+                    .map { "${it.key.removePrefix(prefix)}=${it.value}" }
+                if (subs.isEmpty()) "$kind=$count" else "$kind=$count (${subs.joinToString(", ")})"
+            }
+    }
 
     /**
      * Returns one consistent snapshot shared across every FastStats metric supplier during a single
@@ -99,6 +134,7 @@ object DetectionCounters {
             byMaterial = byMaterial.mapValues { it.value.get() },
             itemsRemovedByMaterial = itemsRemovedByMaterial.mapValues { it.value.get() },
             preventionBlocks = preventionBlocks.mapValues { it.value.get() },
+            preventionReasons = preventionReasons.mapValues { it.value.get() },
             takenAtNanos = nowNanos
         )
         pendingFlush = snap
@@ -120,6 +156,7 @@ object DetectionCounters {
         byMaterial.subtract(snap.byMaterial)
         itemsRemovedByMaterial.subtract(snap.itemsRemovedByMaterial)
         preventionBlocks.subtract(snap.preventionBlocks)
+        preventionReasons.subtract(snap.preventionReasons)
     }
 
     @Synchronized
@@ -132,5 +169,8 @@ object DetectionCounters {
         byMaterial.clear()
         itemsRemovedByMaterial.clear()
         preventionBlocks.clear()
+        preventionReasons.clear()
+        sessionPreventionBlocks.clear()
+        sessionPreventionReasons.clear()
     }
 }

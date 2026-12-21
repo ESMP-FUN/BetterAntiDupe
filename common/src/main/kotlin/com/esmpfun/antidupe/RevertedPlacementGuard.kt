@@ -12,8 +12,6 @@ import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.entity.Player
 import org.bukkit.inventory.meta.BlockStateMeta
 import org.bukkit.entity.Item
-import org.bukkit.event.Cancellable
-import org.bukkit.event.Event
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -24,7 +22,6 @@ import org.bukkit.event.entity.ItemMergeEvent
 import org.bukkit.event.entity.ItemSpawnEvent
 import org.bukkit.event.inventory.InventoryPickupItemEvent
 import org.bukkit.inventory.ItemStack
-import org.bukkit.plugin.EventExecutor
 import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
 import java.lang.ref.WeakReference
@@ -98,12 +95,12 @@ class RevertedPlacementGuard(
     fun onSpawn(event: ItemSpawnEvent) {
         val item = event.entity
         if (item.thrower != null || !maySpill(item)) return
-        val source = dropSource() ?: return
-        val roots = source == Source.HOE
+        val source = NmsStackMatcher.revertedDropSource() ?: return
+        val roots = source == NmsStackMatcher.RevertedDropSource.HOE
         if (roots && item.itemStack.type != Material.HANGING_ROOTS) return
         val loc = event.location
         val id = item.uniqueId
-        val spawn = Spawn(spotKey(loc), item.world.gameTime, item.itemStack.clone(), roots, source == Source.CONTENTS)
+        val spawn = Spawn(spotKey(loc), item.world.gameTime, item.itemStack.clone(), roots, source == NmsStackMatcher.RevertedDropSource.CONTENTS)
         drops[id] = spawn
         spawnedEntities[id] = WeakReference(item)
         if (!roots && denied[spawn.spot] == spawn.tick) guarded.add(id)
@@ -180,22 +177,19 @@ class RevertedPlacementGuard(
      * Covers Ender Dragon respawn overwriting containers placed on the End podium when cancelled.
      */
     fun registerPaperListeners(plugin: Plugin) {
-        val eventClass = try {
-            Class.forName("com.destroystokyo.paper.event.block.BlockDestroyEvent").asSubclass(Event::class.java)
-        } catch (_: ClassNotFoundException) {
-            return
-        }
-        val getBlock = try { eventClass.getMethod("getBlock") } catch (_: NoSuchMethodException) { return }
-        val executor = EventExecutor { _, event ->
-            if (!eventClass.isInstance(event)) return@EventExecutor
-            if ((event as? Cancellable)?.isCancelled != true) return@EventExecutor
-            val block = try { getBlock.invoke(event) as? org.bukkit.block.Block } catch (_: Exception) { null } ?: return@EventExecutor
-            if (dropSource() == Source.BLOCK && block.state is BlockInventoryHolder) scheduleRestore(null, block.location, block.type)
-        }
-        try {
-            plugin.server.pluginManager.registerEvent(eventClass, this, EventPriority.MONITOR, executor, plugin, false)
-        } catch (e: Throwable) {
-            logger.fine("[DuperPrevention] Could not listen to BlockDestroyEvent: ${e.message}")
+        PaperCapabilities.registerBlockDestroyListener(
+            plugin = plugin,
+            listener = this,
+            priority = EventPriority.MONITOR,
+            ignoreCancelled = false,
+            logger = logger
+        ) { block, cancelled ->
+            if (!cancelled) return@registerBlockDestroyListener
+            if (NmsStackMatcher.revertedDropSource() == NmsStackMatcher.RevertedDropSource.BLOCK &&
+                block.state is BlockInventoryHolder
+            ) {
+                scheduleRestore(null, block.location, block.type)
+            }
         }
     }
 
@@ -306,16 +300,17 @@ class RevertedPlacementGuard(
             removed += item.itemStack.amount
             item.remove()
         }
-        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement")
+        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement", "roots")
         val chunkKey = "roots|${player.uniqueId}|${spot.world?.name}|${spot.blockX shr 4}|${spot.blockZ shr 4}"
         if (!logThrottle.allow(chunkKey)) return
-        logger.warning("[DuperPrevention] ${player.name} used a hoe on rooted dirt where they may not build, at " +
+        logger.warning("[DuperPrevention] ${player.name} used a hoe on rooted dirt where they may not build [reason=reverted_placement:roots], at " +
             "${spot.world?.name},${spot.blockX},${spot.blockY},${spot.blockZ}. The dirt came back, so the $removed " +
             "hanging roots it dropped were removed.")
     }
 
     internal fun report(player: Player?, type: Material, spot: Location, removed: Int, returned: Int) {
-        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement")
+        val reason = if (player == null) "container_world" else "container"
+        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("reverted_placement", reason)
         val where = "${spot.world?.name},${spot.blockX},${spot.blockY},${spot.blockZ}"
         val chunk = "${spot.world?.name}|${spot.blockX shr 4}|${spot.blockZ shr 4}"
         val actorName = player?.name ?: "world"
@@ -332,7 +327,7 @@ class RevertedPlacementGuard(
             } else {
                 "A blocked placement by ${player.name}"
             }
-            logger.warning("[DuperPrevention] $lead would have copied a $blockName" +
+            logger.warning("[DuperPrevention] $lead would have copied a $blockName [reason=reverted_placement:$reason]" +
                 " at $where. $removed copied item(s) were removed, $returned item(s) went back inside, and the" +
                 " $blockName keeps its contents.")
         }
@@ -350,7 +345,8 @@ class RevertedPlacementGuard(
                 "count" to "$removed",
                 "returned" to "$returned",
                 "material" to blockName,
-                "where" to where
+                "where" to where,
+                "reason" to reason
             )
         ))
     }
@@ -366,33 +362,6 @@ class RevertedPlacementGuard(
         // On Spigot the empty restored box can instead accept the original payload.
         internal fun <T> compatibleContents(restored: List<T?>, dropped: List<T?>): Boolean =
             restored == dropped || (restored.all { it == null } && dropped.size <= restored.size)
-
-        private val walker = StackWalker.getInstance()
-        private val HOES = setOf("HoeItem", "ItemHoe")
-        private val PORTAL_SOURCES = setOf("EnderEyeItem", "ItemEnderEye", "EndDragonFight",
-            "EnderDragonBattle", "DragonRespawnAnimation", "EnumDragonRespawn", "EndPodiumFeature")
-
-        private enum class Source { HOE, BLOCK, CONTENTS }
-
-        // The vanilla drop path distinguishes contents from the block itself. Exclude
-        // plugin-created items even when a plugin runs inside a portal event.
-        private fun dropSource(): Source? = walker.walk { frames ->
-            var loose = false
-            for (frame in frames) {
-                val name = frame.className
-                if (name.startsWith("net.minecraft.")) {
-                    val type = name.substringAfterLast('.').substringBefore('$')
-                    when {
-                        type == "Containers" || type == "InventoryUtils" -> loose = true
-                        type in HOES -> return@walk Source.HOE
-                        type in PORTAL_SOURCES -> return@walk if (loose) Source.CONTENTS else Source.BLOCK
-                        type == "MinecraftServer" -> return@walk null
-                    }
-                } else if (name.startsWith("org.bukkit.craftbukkit.") &&
-                    (frame.methodName.startsWith("dropItem") || frame.methodName.startsWith("spawn"))) return@walk null
-            }
-            null
-        }
 
         /**
          * How much of each dropped stack is a copy of [expected]. Drops are split into random

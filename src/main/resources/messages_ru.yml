@@ -149,6 +149,8 @@ commands:
     suspects: "&7Активных подозреваемых: &c{count}"
     suspect-names: "&7Ники: &e{names}"
     degraded-hooks: "&eНедоступно на этой сборке сервера: &f{hooks}"
+    prevention-blocks: "&7Заблокировано дюпов (за запуск): &f{summary}"
+    server-warnings: "&eПредупреждения конфигурации сервера: &f{warnings}"
 
   balance:
     none: "&7Нет отслеживаемых предметов у &e{player}"

@@ -1,6 +1,6 @@
 <img width="1000" alt="Better Anti-Dupe" src="https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/brand/bad-banner-animated.webp" />
 
-<center><br>
+<div align="center"><br>
 
 **Stops item duplication on your Minecraft server, and tells you who tried.**
 
@@ -10,7 +10,15 @@ It keeps a record of every valuable item a player gains and loses.
 When something's up, you are notified with a list of where <br>
 they put the items, and a **[click to teleport]** there.
 
-Install it and you are protected.<br>The defaults are sensible, and nothing is ever taken from a player until you decide it should be.</center>
+Install it and you are protected.<br>The defaults are sensible, and nothing is ever taken from a player until you decide it should be.</div>
+
+---
+
+### At a glance
+
+- **Blocks dupe machines and catches item exploits.** Not a combat or movement anti-cheat: it focuses purely on keeping duped items out of your economy.
+- **Safe watch-only default (`shadow_mode: true`).** Watches high-value items out of the box (diamond blocks, netherite, shulker boxes and shells, elytra, beacons, nether stars, enchanted golden apples, dragon eggs, heavy cores, maces, totems and tridents, configurable in `materials.yml`). Nothing is removed until you turn it on.
+- **Negligible TPS impact.** Database writes run asynchronously in the background, and periodic balance checks are staggered across ticks.
 
 ---
 
@@ -19,9 +27,9 @@ Install it and you are protected.<br>The defaults are sensible, and nothing is e
 | | |
 |---|---|
 | **Server software** | Paper, Folia, Spigot, or a Paper fork |
-| **Minecraft** | 1.21.x and 26.x (up to 26.4), all with the same download |
+| **Minecraft** | 1.21.x and 26.x (up to 26.4 preview builds), all with the same download |
 | **Java** | 21+ for `1.21.x` or 25+ for `26.x` |
-| **Anything else** | Nothing. Redis is optional. |
+| **Anything else** | Nothing. Uses the server's built-in SQLite; Redis is optional. |
 
 <details>
 <summary><b>Which download do I need?</b></summary>
@@ -36,310 +44,69 @@ More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/bette
 
 ## What it blocks
 
-The classic dupe machines stop working the moment you install the plugin. <br>
-Each one has its own switch, in case you want to allow it.
+The classic dupe machines stop working the moment you install the plugin. Each has its own switch in `config.yml` and reloads live with `/adp reload`:
 
-<details>
-<summary><b>Rail and carpet dupers</b></summary>
-
-One of the oldest dupes in the game. <br>
-All it needs is a piston and a rail or carpet. <br>
-With Better Anti-Dupe, these dupe machines are disabled by default.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>TNT dupers</b></summary>
-
-TNT dupers power world eaters and flying machines. <br>
-They stop working from day one. <br>
-Running an anarchy or tech server? One switch turns them back on.
+- **Rail and carpet dupers:** Pistons keep running around rails and carpets, and any extra copy popped loose is removed.
+- **String dupers (1.21 - 1.21.1):** Stops water or lava from breaking disarmed tripwire to copy string.
+- **TNT dupers:** Prevents pistons from moving TNT (switch off if you allow TNT duper world eaters).
+- **Sand and gravel portal dupers:** Falling blocks cannot travel through portals; pushing sand with pistons still works.
+- **Ghost chest windows:** Closes any open window the moment its chest, shulker box or mount disappears.
+- **Hidden menu dupes:** Stops world actions sent while a cheat client hides an open menu, with a first-second grace window so lag never trips it.
+- **Chest copies from blocked placements:** Restores the container and removes dropped copies when a claim or protection plugin blocks a placement like the last eye of ender.
+- **Disconnect and bundle dupes:** Blocks actions queued after a player has already been saved and removed from the server.
+- **Restart dupes:** Closes every open window when the server starts shutting down.
 
 More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Sand and gravel portal dupers</b></summary>
-
-Sand and gravel can no longer be copied through a portal. <br>
-Farms and flying machines that push sand keep working.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Ghost chest windows</b></summary>
-
-A player can't keep taking items from a chest that's already gone. <br>
-The window simply closes. <br>
-Nobody playing normally will ever notice.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Hidden menu dupes</b></summary>
-
-Most dupes in other plugins (backpacks, ender chests, storage menus) start the same way: a cheat client hides the menu on screen without telling the server it closed. <br>
-Mining, building, hitting, dropping, swapping hands, switching slots, or running a command while a menu is still open is stopped, the menu closes, and staff get an alert. <br>
-Actions in the first second after a menu opens are always allowed so lag never trips it.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Chest copies from blocked placements</b></summary>
-
-When a land-claim or protection plugin blocks a placement that already spilled a container (such as the last eye of ender over a chest in an end portal), the container comes back while a copy drops on the ground. <br>
-Better Anti-Dupe puts everything back and clears the copy, so the container keeps its items and nothing is doubled.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Restart dupes</b></summary>
-
-No machine needed, just good timing during a restart. <br>
-Every open window closes as the server shuts down. <br>
-Nothing is left to copy.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
 
 ## What it catches
 
-Everything else. It notices when a player holds more than possible.
+Everything else. It notices when a player holds more than their record explains:
 
-<details>
-<summary><b>Carrying more than they earned</b></summary>
-
-The heart of the plugin. <br>
-It knows what each player earned, and counts what they hold. <br>
-Shulker boxes, bundles, and sulfur cube buckets included. Holding more? You'll know.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Faked owner marks</b></summary>
-
-Every mark the plugin puts on an item is signed with a secret only your server knows. <br>
-Marks made by hand in creative mode, with an item editor, or by command do not verify, are ignored so nobody's record is touched, and raise an alert to staff.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>The same dropped item picked up twice</b></summary>
-
-Every dropped item is one of a kind. <br>
-If the same one is picked up twice, it was copied. <br>
-This is the most certain alert there is.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>More drops than a block or item frame gave</b></summary>
-
-Breaking a block or a frame drops a known amount. <br>
-Picking up more than that nearby means something was copied.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Small dupes hidden by storing them away</b></summary>
-
-Dupe a few items, hide them in a chest, and hope nobody notices. <br>
-It's an old trick. <br>
-Small amounts are remembered for a day, and they add up to an alert.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Copies made inside a chest</b></summary>
-
-Some dupes never touch a player's inventory. <br>
-The copies simply appear in a chest. <br>
-You're told whose items they were, who took them, and where.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Items washed through hoppers</b></summary>
-
-Dupers pass items through hoppers to make them look clean. <br>
-The route is written down, so you can follow it. <br>
-Or block hoppers from moving watched items at all.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Gaining things impossibly fast</b></summary>
-
-You decide how many of an item anyone could honestly get in a minute. <br>
-Going past it makes a player worth a closer look.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-gets-tracked)
-
-</details>
-
-<details>
-<summary><b>Nobody ever seeing them get anything</b></summary>
-
-Duping usually happens alone. <br>
-A player whose gains nobody ever sees becomes a little more suspicious. <br>
-It never accuses anyone on its own.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
-
-<details>
-<summary><b>Someone editing the records</b></summary>
-
-Every record is sealed to the one before it. <br>
-Even an admin can't quietly change history. <br>
-One command shows exactly where it was touched.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
-
-</details>
+- **Carrying more than earned:** Counts loose items plus shulker boxes, bundles, and 26.2+ sulfur cube buckets against the player's record.
+- **Faked owner marks:** Every mark is signed with a server secret; hand-edited or command-made marks are ignored and reported to staff.
+- **Same dropped item picked up twice:** Flags the exact same item entity being collected more than once.
+- **More drops than a block or frame gave:** Alerts when nearby pickups exceed what was broken.
+- **Small dupes hidden in storage:** Remembers unexplained marked extras for a day so washing small amounts through chests adds up to an alert.
+- **Copies made inside a chest:** Tracks each player's stored items and flags when more come out than went in.
+- **Items washed through hoppers:** Logs hopper routes (or blocks hoppers from moving tracked items if you choose).
+- **Gaining things impossibly fast:** Per-minute earn-rate limits raise suspicion when crossed.
+- **Unwitnessed gains:** Notes when nobody is nearby during repeated gains (never accuses on its own).
+- **Database tampering:** Every record is hash-linked to the previous one; `/adp ledger verify` pinpoints any manual edit.
 
 Crafting, anvils, smithing tables, stonecutters, looms, cartography tables, grindstones, furnaces, villager trades, enchanting, chests, barrels, ender chests, shelves, decorated pots, lecterns, item frames, armor stands, animal chests, and sulfur cubes (26.2+). Everything is monitored.
+
+More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/what-it-blocks-and-catches)
 
 ---
 
 ## Made for staff, not just for detection
 
-<center>
+<div align="center">
 <img width="520" alt="The setup tour asking whether to only watch" src="https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/docs/.gitbook/assets/tour-watch-only.png" />
 <br>
 <img width="520" alt="An alert with its History and Stash buttons" src="https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/docs/.gitbook/assets/alert-chat.png" />
-</center>
+</div>
+
+- **Guided in-game setup (`/adp setup`):** Walk through the main settings one question at a time using native Paper Dialogs (1.21.7+) or clickable chat buttons (Spigot and older builds).
+- **Find the stash:** One command lists where a suspect put tracked items; click the coordinates to teleport there, even across worlds.
+- **Decide in five minutes:** Every alert includes **[History]** and **[Stash]** buttons. Confirm a duper, accept a fair item, clear a false alarm, or take extras back.
+- **Alerts on your phone:** Discord, Telegram, Slack, or your own webhook, with severity filtering and repeat cooldowns.
+- **Watch first, act later:** Nothing is taken until you decide. Even with removal on, only the extras are removed and a YAML backup is saved to `removed-items/`.
+- **Items stack normally:** Auction houses, shops, orders menus, crates, graves and kits automatically pick up the new holder's mark.
+- **Hidden from players:** Mods that inspect hidden item data see nothing (even inside shulker boxes, bundles or sulfur cube buckets).
+- **Six built-in languages:** English, Português do Brasil, Español, Deutsch, Русский and Polski, plus `language: auto`.
+- **Multi-server networks:** Share records across BungeeCord or Velocity through Redis (with ACL username and TLS support).
 
 <details>
-<summary><b>Guided in-game setup (/adp setup)</b></summary>
+<summary><b>More screenshots</b></summary>
 
-Run `/adp setup` in game to walk through the main settings one question at a time, starting with your language. <br>
-On modern Paper servers it opens native Dialog screens; on Spigot and older builds it uses clickable chat buttons. <br>
-Every answer saves to `config.yml` and starts working straight away.
-
-<img width="520" alt="The setup tour asking whether to only watch" src="https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/docs/.gitbook/assets/tour-watch-only.png" />
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/getting-started/setup-tour)
-
-</details>
-
-<details>
-<summary><b>Find the stash</b></summary>
-
-Knowing someone duped is only half the job. <br>
-One command lists where they put the items. <br>
-Click the coordinates and you're there, even in another world.
-
+<div align="center">
 <img width="520" alt="The stash list with clickable coordinates" src="https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/docs/.gitbook/assets/ledger-stash.png" />
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/when-an-alert-comes-in)
-
-</details>
-
-<details>
-<summary><b>Decide in five minutes</b></summary>
-
-Every alert has **[History]** and **[Stash]** buttons. <br>
-Look, decide, done. <br>
-Confirm a duper, clear a false alarm, accept a legitimate item, or take the extras back.
-
-<img width="520" alt="An alert with its History and Stash buttons" src="https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/docs/.gitbook/assets/alert-chat.png" />
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/when-an-alert-comes-in)
-
-</details>
-
-<details>
-<summary><b>Alerts on your phone</b></summary>
-
-You don't have to be online to know. <br>
-Discord, Telegram, Slack, or your own webhook. <br>
-Only the serious alerts, and no spam. One command tests your setup.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/alerts-outside-the-game)
-
-</details>
-
-<details>
-<summary><b>Watch first, act later</b></summary>
-
-Nothing is taken from anyone until you say so. <br>
-Watch the alerts for a while. Once you trust them, turn on automatic removal. <br>
-It only ever takes the extras, never a whole stack.
-
+<br>
 <img width="520" alt="Manual removal preview showing only the extra items" src="https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/docs/.gitbook/assets/ledger-remove.png" />
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/getting-started/watch-or-remove)
-
-</details>
-
-<details>
-<summary><b>Items stack normally (even from other plugins)</b></summary>
-
-Your players won't notice a thing. <br>
-Watched items stack and trade like any other item. <br>
-Items handed out by auction houses, shops, orders menus, crates, graves, or kits automatically pick up the new holder's mark, so they stack right away with items the player already owns.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/other-plugins)
-
-</details>
-
-<details>
-<summary><b>Hidden from players</b></summary>
-
-Mods that show hidden item data see nothing, even inside shulker boxes, bundles, or sulfur cube buckets. <br>
-A duper testing on two accounts can't tell which items are watched.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/reference/settings)
-
-</details>
-
-<details>
-<summary><b>Available in your language</b></summary>
-
-English, Português do Brasil, Español, Deutsch, Русский and Polski are built in. <br>
-Every message can be changed to your liking.
-
+<br>
 <img width="520" alt="Language selection in the setup tour" src="https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/docs/.gitbook/assets/tour-language.png" />
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/language-and-messages)
-
-</details>
-
-<details>
-<summary><b>Several servers?</b></summary>
-
-Items travel between servers on a network. <br>
-Share records through Redis, and a dupe on one server is spotted on another.
-
-More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/getting-started/storage)
+</div>
 
 </details>
 
@@ -362,26 +129,28 @@ Every command starts with `/adp`.
 
 | Command | What it does |
 |---|---|
-| `/adp setup` | Guided tour of the main settings (`/adp setup continue` resumes) |
+| `/adp setup` | Guided tour of the main settings (`/adp setup continue` resumes, `chat` uses chat buttons) |
+| `/adp ledger status` | Mode, storage, tracked item count, chain tip, suspects and session block counts |
+| `/adp ledger balance <player>` | How many of each tracked item their record says they should have |
 | `/adp ledger suspects` | Everyone currently suspected, worst first |
 | `/adp ledger reconcile <player>` | Check what an online player carries right now |
 | `/adp ledger history <player>` | Their last 15 records |
 | `/adp ledger stash <player>` | Where they put the items, with click-to-teleport |
-| `/adp ledger remove <player>` | Take back only the extras, after you confirm |
+| `/adp ledger remove <player> [confirm]` | Preview and take back only the extras |
 | `/adp ledger accept <player> <item> [amount]` | Record an item they earned fairly and clear its alert |
 | `/adp ledger confirm <player>` | Mark a real duper |
 | `/adp ledger clear <player>` | Mark a false alarm |
-| `/adp ledger verify` | Check nobody has edited the records |
+| `/adp ledger verify [player]` | Check nobody has edited the records |
 | `/adp fixstacks [player]` | Re-mark items so identical stacks merge again |
 | `/adp marks` | Check owner mark signing status |
-| `/adp reload` | Reload messages, alerts, and removal settings |
+| `/adp reload` | Reload messages, alerts, removal settings and blocking switches |
 | `/adp test alert` | Send a test alert to chat and enabled channels |
 | `/adp update check` / `download` | Check for updates and stage the next version |
 
 `antidupe.alerts` only sees alerts. <br>
-`antidupe.ledger` can use `/adp ledger` commands. <br>
-`antidupe.admin.setup` can run `/adp setup`. <br>
-`antidupe.admin` gets all of the above, plus reload, marks, fixstacks, test alerts, and updates.
+`antidupe.ledger.view` gives read-only ledger access; `antidupe.ledger` grants all five ledger permissions (`view`, `manage`, `remove`, `verify`, `tp`). <br>
+`antidupe.admin.setup` runs `/adp setup`; `antidupe.admin.update` runs `/adp update`. <br>
+`antidupe.admin` gets all of the above, plus reload, marks, fixstacks and test alerts.
 
 More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/reference/commands-and-permissions)
 
@@ -403,7 +172,8 @@ Knowing that helps me fight dupes on those versions first.
 - **Kept private.** Public numbers would help dupers pick unprotected servers.
 - **Error reports** are cleaned of passwords, tokens and ids before they leave your server.
 
-Set `metrics.enabled: false` to send nothing at all. <br>
+Turn statistics off with `metrics.enabled: false`. <br>
+Turn error reporting off separately with `metrics.error_reporting: false`. <br>
 Nothing is ever shared, sold, or made public.
 
 More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/reference/settings)
@@ -418,5 +188,7 @@ More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/bette
 
 - **Guide**: [esmp-fun.gitbook.io/plugins/better-anti-dupe](https://esmp-fun.gitbook.io/plugins/better-anti-dupe)
 - **Troubleshooting**: [common problems](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/help/troubleshooting)
+- **Developer API**: [API docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/developers/api)
 - **Source and issues**: [github.com/ESMP-FUN/BetterAntiDupe](https://github.com/ESMP-FUN/BetterAntiDupe)
+- **Security / dupe bypass reports**: [report privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new)
 - **Changelog**: [CHANGELOG.md](https://github.com/ESMP-FUN/BetterAntiDupe/blob/master/CHANGELOG.md)

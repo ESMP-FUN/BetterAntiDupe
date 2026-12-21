@@ -166,4 +166,142 @@ class PreventionGuardsTest {
         assertTrue(guard.hasClicked(player))
         assertFalse(guard.isSessionInGrace(player, now = 1_300L, pingMs = 50))
     }
+
+    @Test
+    fun `KeyedThrottle remove allows immediate reuse`() {
+        var now = 1_000L
+        val throttle = KeyedThrottle(windowMs = 10_000L, clock = { now })
+        assertTrue(throttle.allow("alice"))
+        assertFalse(throttle.allow("alice"))
+        throttle.remove("alice")
+        assertTrue(throttle.allow("alice"))
+        now += 10_000L
+        assertTrue(throttle.allow("alice"))
+    }
+
+    @Test
+    fun `NmsStackMatcher distinguishes client packets, reverted drops, and missing symbols`() {
+        val packetFrame = NmsStackMatcher.FrameInfo(
+            className = "net.minecraft.server.network.ServerGamePacketListenerImpl",
+            simpleName = "ServerGamePacketListenerImpl",
+            methodName = "handleUseItem",
+            returnType = Void.TYPE,
+            parameterTypes = emptyList()
+        )
+        val craftChat = NmsStackMatcher.FrameInfo(
+            className = "org.bukkit.craftbukkit.entity.CraftPlayer",
+            simpleName = "CraftPlayer",
+            methodName = "chat",
+            returnType = Void.TYPE,
+            parameterTypes = listOf(String::class.java)
+        )
+        assertTrue(NmsStackMatcher.matchesClientPacketFrames(sequenceOf(packetFrame)))
+        assertFalse(NmsStackMatcher.matchesClientPacketFrames(sequenceOf(craftChat, packetFrame)))
+
+        val hoeFrame = NmsStackMatcher.FrameInfo(
+            className = "net.minecraft.world.item.HoeItem",
+            simpleName = "HoeItem",
+            methodName = "useOn",
+            returnType = Void.TYPE,
+            parameterTypes = emptyList()
+        )
+        val containersFrame = NmsStackMatcher.FrameInfo(
+            className = "net.minecraft.world.Containers",
+            simpleName = "Containers",
+            methodName = "dropContents",
+            returnType = Void.TYPE,
+            parameterTypes = emptyList()
+        )
+        val eyeFrame = NmsStackMatcher.FrameInfo(
+            className = "net.minecraft.world.item.EnderEyeItem",
+            simpleName = "EnderEyeItem",
+            methodName = "useOn",
+            returnType = Void.TYPE,
+            parameterTypes = emptyList()
+        )
+        val craftDrop = NmsStackMatcher.FrameInfo(
+            className = "org.bukkit.craftbukkit.CraftWorld",
+            simpleName = "CraftWorld",
+            methodName = "dropItem",
+            returnType = Void.TYPE,
+            parameterTypes = emptyList()
+        )
+        assertEquals(NmsStackMatcher.RevertedDropSource.HOE, NmsStackMatcher.matchRevertedDropFrames(sequenceOf(hoeFrame)))
+        assertEquals(NmsStackMatcher.RevertedDropSource.BLOCK, NmsStackMatcher.matchRevertedDropFrames(sequenceOf(eyeFrame)))
+        assertEquals(NmsStackMatcher.RevertedDropSource.CONTENTS, NmsStackMatcher.matchRevertedDropFrames(sequenceOf(containersFrame, eyeFrame)))
+        assertEquals(null, NmsStackMatcher.matchRevertedDropFrames(sequenceOf(craftDrop, eyeFrame)))
+
+        val missing = NmsStackMatcher.probeRuntimeSymbols { it == "net.minecraft.server.MinecraftServer" }
+        assertFalse(missing.healthy)
+        assertEquals(2, missing.missingDescriptions.size)
+
+        val outsideServer = NmsStackMatcher.probeRuntimeSymbols { false }
+        assertTrue(outsideServer.healthy)
+    }
+
+    @Test
+    fun `PreventionGuardManager live reloads changed guards while keeping unchanged ones`() {
+        val registered = mutableListOf<org.bukkit.event.Listener>()
+        val unregistered = mutableListOf<org.bukkit.event.Listener>()
+        val tempRoot = java.nio.file.Files.createTempDirectory("adp-guards-test").toFile()
+        try {
+            val plugin = java.lang.reflect.Proxy.newProxyInstance(
+                org.bukkit.plugin.Plugin::class.java.classLoader,
+                arrayOf(org.bukkit.plugin.Plugin::class.java)
+            ) { _, _, _ -> null } as org.bukkit.plugin.Plugin
+            val scheduler = com.esmpfun.antidupe.platform.PlatformScheduler(
+                plugin,
+                object : com.esmpfun.antidupe.platform.PlatformScheduler.Backend {
+                    override val isFolia = false
+                    override val platformName = "Paper"
+                    override fun ownsMainThread() = true
+                    override fun ownsEntity(entity: org.bukkit.entity.Entity) = true
+                    override fun ownsLocation(location: org.bukkit.Location) = true
+                    override fun scheduleMain(plugin: org.bukkit.plugin.Plugin, task: Runnable) = task.run()
+                    override fun scheduleEntity(plugin: org.bukkit.plugin.Plugin, entity: org.bukkit.entity.Entity, task: Runnable, onRetired: Runnable?) = true
+                    override fun scheduleEntityLater(plugin: org.bukkit.plugin.Plugin, entity: org.bukkit.entity.Entity, delayTicks: Long, task: Runnable, onRetired: Runnable?) = true
+                    override fun scheduleLocation(plugin: org.bukkit.plugin.Plugin, location: org.bukkit.Location, task: Runnable) = task.run()
+                    override fun scheduleLocationLater(plugin: org.bukkit.plugin.Plugin, location: org.bukkit.Location, delayTicks: Long, task: Runnable) = task.run()
+                    override fun scheduleAsync(plugin: org.bukkit.plugin.Plugin, task: Runnable) = task.run()
+                },
+                java.util.logging.Logger.getLogger("test")
+            )
+            val manager = PreventionGuardManager(
+                plugin = plugin,
+                scheduler = scheduler,
+                logger = java.util.logging.Logger.getLogger("test"),
+                alert = {},
+                serverRoot = tempRoot,
+                platform = ServerConfigAuditor.ServerPlatform.PAPER,
+                onlineMode = true,
+                registerListener = { registered += it },
+                unregisterListener = { unregistered += it },
+                registerPaperHooks = {},
+                onlinePlayers = { emptyList() }
+            )
+
+            val initial = org.bukkit.configuration.file.YamlConfiguration()
+            manager.apply(initial)
+            assertEquals(4, registered.size)
+            assertEquals(10, manager.activeGuardLabels.size)
+            val initialHidden = registered.first { it is HiddenMenuGuard }
+
+            // Flipping only disconnect should leave HiddenMenuGuard untouched and unregister DisconnectGuard.
+            val toggled = org.bukkit.configuration.file.YamlConfiguration().apply {
+                set("prevent-disconnect-dupers", false)
+            }
+            manager.apply(toggled, logAlways = false)
+            assertEquals(1, unregistered.size)
+            assertTrue(unregistered.single() is DisconnectGuard)
+            assertFalse(unregistered.any { it === initialHidden })
+            assertEquals(9, manager.activeGuardLabels.size)
+            assertFalse("disconnect" in manager.activeGuardLabels)
+
+            manager.shutdown()
+            assertEquals(4, unregistered.size)
+            assertTrue(manager.activeGuardLabels.isEmpty())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

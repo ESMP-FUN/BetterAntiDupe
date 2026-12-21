@@ -109,6 +109,9 @@ class BetterAntiDupe : JavaPlugin() {
     private var setupController: com.esmpfun.antidupe.setup.SetupController? = null
     @Volatile private var notifier: AlertNotifier? = null
     @Volatile private var enforcement: com.esmpfun.antidupe.enforce.EnforcementService? = null
+    private var serverAdapter: com.esmpfun.antidupe.adapter.ServerAdapter? = null
+    private var preventionGuards: PreventionGuardManager? = null
+    private var nmsCheckResult: NmsStackMatcher.SymbolCheckResult? = null
 
     override fun onEnable() {
         @Suppress("DEPRECATION")
@@ -141,10 +144,9 @@ class BetterAntiDupe : JavaPlugin() {
             )
             scheduler = PlatformScheduler(this)
             logger.info("✓ Scheduler ready (${scheduler.platformName} mode)")
-            com.esmpfun.antidupe.ledger.SulfurCubeAccess.install(
-                com.esmpfun.antidupe.adapter.ServerAdapters.pick(logger),
-                logger
-            )
+            val adapter = com.esmpfun.antidupe.adapter.ServerAdapters.pick(logger)
+            serverAdapter = adapter
+            com.esmpfun.antidupe.ledger.SulfurCubeAccess.install(adapter, logger)
 
             saveDefaultConfig()
             refreshLiveSettings()
@@ -164,7 +166,8 @@ class BetterAntiDupe : JavaPlugin() {
                 language = { liveLanguage },
                 shadowMode = { liveShadowMode },
                 autoDelete = { liveAutoDelete },
-                tagStripperStatus = { liveTagStripperStatus }
+                tagStripperStatus = { liveTagStripperStatus },
+                activePreventionGuards = { preventionGuards?.activeGuardLabels?.toTypedArray() ?: emptyArray() }
             )
 
             // Created before item tracking so duper-machine guards and /adp test alert still
@@ -224,6 +227,7 @@ class BetterAntiDupe : JavaPlugin() {
 
             shutdownTracker?.markStarted()
 
+            emitStartupSummary()
             if (chainOfCustody != null) {
                 logger.info("=== BetterAntiDupe enabled successfully ===")
             } else {
@@ -276,6 +280,10 @@ class BetterAntiDupe : JavaPlugin() {
             runDisableStep("close inventories") {
                 shutdownInventories?.close(server.onlinePlayers.toList())
             }
+        }
+        runDisableStep("unregister prevention guards") {
+            preventionGuards?.shutdown()
+            preventionGuards = null
         }
         runDisableStep("unregister API") {
             api?.close()
@@ -666,6 +674,7 @@ class BetterAntiDupe : JavaPlugin() {
         enforcement?.settings = enforcementSettings()
         chainOfCustody?.reconciliationEngine?.healLogLevel = Level.FINE
         chainOfCustody?.reconciliationEngine?.alertOnLeavingCreative = alertOnLeavingCreative()
+        preventionGuards?.apply(config, logAlways = false)
 
         val liveValidation = validateLiveConfig(config)
         liveValidation.warnings.forEach { logger.warning(it) }
@@ -730,93 +739,78 @@ class BetterAntiDupe : JavaPlugin() {
     }
 
     private fun registerDuperPrevention() {
-        val rail = config.getBoolean("prevent-rail-dupers", true)
-        val carpet = config.getBoolean("prevent-carpet-dupers", true)
-        val gravity = config.getBoolean("prevent-gravity-dupers", true)
-        val tnt = config.getBoolean("prevent-tnt-dupers", true)
-        val stringDuper = config.getBoolean("prevent-string-dupers", true)
-        val desync = config.getBoolean("prevent-container-desync-dupers", true)
-        val hiddenMenu = config.getBoolean("prevent-hidden-menu-dupers", true)
-        val reverted = config.getBoolean("prevent-reverted-placement-dupers", true)
-        val disconnect = config.getBoolean("prevent-disconnect-dupers", true)
-        val pistonDuping = reportPaperDupeSettings(rail, carpet, gravity, tnt)
-        if (rail || carpet || gravity || tnt || desync || stringDuper) {
-            val listener = DuperPreventionListener(rail, carpet, gravity, tnt, desync, scheduler, logger, pistonDuping, stringDuper)
-            server.pluginManager.registerEvents(listener, this)
-            listener.registerPaperListeners(this)
-            listener.seedOpenContainers(server.onlinePlayers)
+        val check = NmsStackMatcher.probeRuntimeSymbols()
+        nmsCheckResult = check
+        if (!check.healthy) {
+            logger.warning(
+                "Some server internals expected by prevention guards were not found: " +
+                    check.missingDescriptions.joinToString("; ") +
+                    ". Affected guards may silently stay quiet on this server build."
+            )
         }
-        if (hiddenMenu) server.pluginManager.registerEvents(HiddenMenuGuard(logger, ::dispatchAlert, scheduler), this)
-        if (reverted) {
-            val guard = RevertedPlacementGuard(scheduler, logger, ::dispatchAlert)
-            server.pluginManager.registerEvents(guard, this)
-            guard.registerPaperListeners(this)
-        }
-        if (disconnect) server.pluginManager.registerEvents(DisconnectGuard(logger, ::dispatchAlert), this)
-        val active = listOfNotNull(
-            "rail".takeIf { rail }, "carpet".takeIf { carpet },
-            "gravity".takeIf { gravity }, "tnt".takeIf { tnt },
-            "string".takeIf { stringDuper },
-            "container-desync".takeIf { desync }, "hidden-menu".takeIf { hiddenMenu },
-            "reverted-placement".takeIf { reverted }, "disconnect".takeIf { disconnect }
+        val serverRoot = ServerConfigAuditor.resolveServerRoot(dataFolder)
+        val platform = ServerConfigAuditor.detectPlatform(
+            isFolia = scheduler.isFolia,
+            isPurpur = PaperCapabilities.isPurpur,
+            isPaper = PaperCapabilities.isPaper,
+            serverRoot = serverRoot
         )
-        if (active.isEmpty()) logger.info("Duper prevention fully disabled in config")
-        else logger.info("✓ Duper prevention active: ${active.joinToString(", ")}")
+        val manager = PreventionGuardManager(
+            plugin = this,
+            scheduler = scheduler,
+            logger = logger,
+            alert = ::dispatchAlert,
+            serverRoot = serverRoot,
+            platform = platform,
+            onlineMode = server.onlineMode
+        )
+        manager.apply(config, logAlways = true)
+        preventionGuards = manager
+        adpCommand.serverWarningsProvider = { preventionGuards?.lastAudit?.statusWarnings.orEmpty() }
     }
 
-    /**
-     * Paper switches several vanilla dupes off and lets owners turn them back on in
-     * config/paper-global.yml. Owners who did that on purpose should see which of them this
-     * plugin still blocks, and owners who forgot should be reminded they are on. Returns whether
-     * pistons can duplicate blocks at all: always on Spigot, on Paper only with that setting on.
-     */
-    private fun reportPaperDupeSettings(rail: Boolean, carpet: Boolean, gravity: Boolean, tnt: Boolean): Boolean {
-        val isPaper = runCatching { Class.forName("io.papermc.paper.event.player.AsyncChatEvent") }.isSuccess
-        val file = File("config", "paper-global.yml")
-        if (!file.isFile) return !isPaper
-        val paper = try {
-            YamlConfiguration.loadConfiguration(file)
-        } catch (e: Exception) {
-            logger.log(Level.FINE, "Could not read config/paper-global.yml: ${e.message}", e)
-            return !isPaper
-        }
-        fun on(key: String) = paper.getBoolean("unsupported-settings.$key", false)
-        val infoLines = mutableListOf<String>()
-        val warnLines = mutableListOf<String>()
-        if (on("allow-piston-duplication")) {
-            val blocked = listOfNotNull("TNT".takeIf { tnt }, "rail".takeIf { rail }, "carpet".takeIf { carpet })
-            if (blocked.isEmpty()) {
-                warnLines += "allow-piston-duplication is on in config/paper-global.yml and BetterAntiDupe is not blocking TNT, rail, or carpet dupers." +
-                    " Set unsupported-settings.allow-piston-duplication: false in config/paper-global.yml (and restart), or turn prevent-tnt-dupers," +
-                    " prevent-rail-dupers, and prevent-carpet-dupers back on in config.yml."
-            } else {
-                val msg = "allow-piston-duplication is on in config/paper-global.yml. BetterAntiDupe still blocks the ${blocked.joinToString(", ")} ones;" +
-                    " turn its prevent- settings off for any you want to allow."
-                if (blocked.size == 3) infoLines += msg else warnLines += msg
+    private fun emitStartupSummary() {
+        val coc = chainOfCustody
+        val marks = coc?.ownershipManager
+        val serverRoot = ServerConfigAuditor.resolveServerRoot(dataFolder)
+        val platform = ServerConfigAuditor.detectPlatform(
+            isFolia = scheduler.isFolia,
+            isPurpur = PaperCapabilities.isPurpur,
+            isPaper = PaperCapabilities.isPaper,
+            serverRoot = serverRoot
+        )
+        val degradedReasons = buildList {
+            if (nmsCheckResult?.healthy == false) add("NMS guard symbols missing")
+            if (serverAdapter?.sulfurCubeContents == null &&
+                runCatching { Material.matchMaterial("SULFUR_CUBE_BUCKET") != null }.getOrDefault(false)
+            ) {
+                add("sulfur cube inspection unavailable")
             }
         }
-        if (on("allow-unsafe-end-portal-teleportation")) {
-            if (gravity) {
-                infoLines += "allow-unsafe-end-portal-teleportation is on in config/paper-global.yml, which lets sand and gravel be duplicated through end portals." +
-                    " BetterAntiDupe still blocks that (prevent-gravity-dupers)."
-            } else {
-                warnLines += "allow-unsafe-end-portal-teleportation is on in config/paper-global.yml and prevent-gravity-dupers is off." +
-                    " Set unsupported-settings.allow-unsafe-end-portal-teleportation: false in config/paper-global.yml (and restart), or enable prevent-gravity-dupers."
-            }
+        val notes = buildList {
+            preventionGuards?.lastAudit?.statusWarnings?.let { addAll(it) }
+            if (nmsCheckResult?.healthy == false) addAll(nmsCheckResult!!.missingDescriptions)
         }
-        if (on("skip-tripwire-hook-placement-validation")) {
-            warnLines += "skip-tripwire-hook-placement-validation is on in config/paper-global.yml, so tripwire hook duping machines work." +
-                " BetterAntiDupe leaves them working. Set unsupported-settings.skip-tripwire-hook-placement-validation: false in config/paper-global.yml and restart to stop them."
-        }
-        if (infoLines.isNotEmpty()) {
-            logger.info("Paper has some duplication glitches switched back on in config/paper-global.yml:")
-            infoLines.forEach { logger.info("  - $it") }
-        }
-        if (warnLines.isNotEmpty()) {
-            logger.warning("Unprotected duplication settings found in config/paper-global.yml:")
-            warnLines.forEach { logger.warning("  - $it") }
-        }
-        return !isPaper || on("allow-piston-duplication")
+        val snapshot = StartupSummary.StartupSnapshot(
+            trackingActive = coc != null,
+            platformName = platform.displayName,
+            mcVersion = server.bukkitVersion.substringBefore('-'),
+            javaVersion = Runtime.version().toString(),
+            adapterVersions = serverAdapter?.versions ?: "unknown",
+            storageBackend = coc?.storageBackendName,
+            trackedMaterials = trackedMaterialCount,
+            signedMarks = marks?.signing == true,
+            signingKeyId = marks?.signingKeyId?.takeIf { it.isNotBlank() },
+            shadowMode = liveShadowMode,
+            autoDelete = liveAutoDelete,
+            activeGuards = preventionGuards?.activeGuardLabels?.size ?: 0,
+            totalGuards = 10,
+            tagStripperStatus = liveTagStripperStatus,
+            alertTargets = notifier?.targets.orEmpty(),
+            notes = notes,
+            degradedReasons = degradedReasons
+        )
+        StartupSummary.emit(snapshot, logger)
     }
 
     /**

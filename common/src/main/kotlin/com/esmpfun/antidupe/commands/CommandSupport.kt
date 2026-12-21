@@ -35,6 +35,7 @@ internal class CommandSupport(
     val scheduler: PlatformScheduler,
     val chainOfCustody: () -> ChainOfCustody?,
     val enforcement: () -> EnforcementService?,
+    val serverWarnings: () -> List<String> = { emptyList() },
     private val commandCooldownMs: Long = DEFAULT_COOLDOWN_MS,
     private val clock: () -> Long = System::currentTimeMillis
 ) {

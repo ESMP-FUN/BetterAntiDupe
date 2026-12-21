@@ -149,6 +149,8 @@ commands:
     suspects: "&7Suspeitos ativos: &c{count}"
     suspect-names: "&7Nicks: &e{names}"
     degraded-hooks: "&eIndisponível nesta versão do servidor: &f{hooks}"
+    prevention-blocks: "&7Dupes bloqueados (nesta sessão): &f{summary}"
+    server-warnings: "&eAvisos de configuração do servidor: &f{warnings}"
 
   balance:
     none: "&7Nenhum item vigiado para &e{player}"

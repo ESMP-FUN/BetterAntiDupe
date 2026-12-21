@@ -232,4 +232,28 @@ class DocsIntegrityTest {
         val allAssets = File(docsDir, ".gitbook/assets").listFiles()?.filter { it.isFile }?.map { it.name }?.toSet().orEmpty()
         assertEquals(emptySet(), allAssets - referencedAssets, "Unused assets in docs/.gitbook/assets")
     }
+
+    @Test
+    fun `api md matches current plugin version and top-level docs stay clean`() {
+        val pluginYml = bundledYaml("plugin.yml", pathSeparator = '/')
+        val version = pluginYml.getString("version")
+        assertNotNull(version, "plugin.yml should declare version")
+
+        val apiDoc = File(docsDir, "developers/api.md").readText(Charsets.UTF_8)
+        assertTrue(
+            apiDoc.contains("com.github.ESMP-FUN:BetterAntiDupe:v$version"),
+            "docs/developers/api.md Gradle snippet should match v$version"
+        )
+        assertTrue(
+            apiDoc.contains("<version>v$version</version>"),
+            "docs/developers/api.md Maven snippet should match v$version"
+        )
+
+        listOf("README.md", "MODRINTH.md", "SPIGOT.md", "CONTRIBUTING.md", "RELEASING.md").forEach { name ->
+            val text = File(name).readText(Charsets.UTF_8)
+            assertFalse(text.contains('—'), "$name contains an em-dash")
+        }
+        assertFalse(File("MODRINTH.md").readText(Charsets.UTF_8).contains("<center>"), "MODRINTH.md should not use <center>")
+        assertFalse(File("SPIGOT.md").readText(Charsets.UTF_8).contains("[COLOR=#0000ff]"), "SPIGOT.md should not use #0000ff")
+    }
 }

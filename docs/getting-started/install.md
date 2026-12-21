@@ -39,8 +39,8 @@ Inside `plugins/BetterAntiDupe/`:
 | `config.yml`    | Everything the plugin does. It opens with a short menu, so you can jump to the part you need. |
 | `materials.yml` | Which items are watched, and how many of each is too many. See [Choosing what gets tracked](../using-it/what-gets-tracked.md). |
 | `messages.yml`  | Every message players and admins see. See [Language and messages](../using-it/language-and-messages.md). |
-| `ledger.db`        | The records themselves. Leave it alone, and back it up with the rest of your server. |
-| `mark-signing.key` | The secret used to sign item owner marks. Back it up alongside `ledger.db` and never delete it, share it publicly, or commit it to git. |
+| `ledger.db`        | The records themselves. Leave it alone, and back it up with `mark-signing.key` while the server is stopped. See [Backups, recovery and rotating the signing key](../reference/settings.md#backups-recovery-and-rotating-the-signing-key). |
+| `mark-signing.key` | The secret used to sign item owner marks. Back it up alongside `ledger.db` and never delete it, share it publicly, or commit it to git. See [Backups, recovery and rotating the signing key](../reference/settings.md#backups-recovery-and-rotating-the-signing-key). |
 | `ownership-key`    | Remembers old owner mark names if you rename `ownership.namespace` or `ownership.key` in `config.yml`. Leave it alone. |
 
 ## Updating

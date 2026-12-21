@@ -55,7 +55,6 @@ class DisconnectGuard(
     private val logThrottle = KeyedThrottle(10_000L)
     private val alertThrottle = KeyedThrottle(30_000L)
     private val left = ConcurrentHashMap<UUID, WeakReference<Player>>()
-    @Volatile private var clearActiveItemSupported = true
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onQuit(event: PlayerQuitEvent) {
@@ -158,10 +157,11 @@ class DisconnectGuard(
         if (left[player.uniqueId]?.get() !== player || player.isOnline) return false
         if (ApiEvents.stepAside(Protection.DISCONNECT, player, player.location)) return false
         event.isCancelled = true
-        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("disconnect")
+        val reason = action.replace('-', '_')
+        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("disconnect", reason)
         val doing = CONSOLE_ACTIONS[action] ?: action
         if (logThrottle.allow("${player.uniqueId}|$action")) {
-            logger.warning("[DuperPrevention] ${player.name} tried to $doing after leaving the server. Their game " +
+            logger.warning("[DuperPrevention] ${player.name} tried to $doing after leaving the server [reason=disconnect:$reason]. Their game " +
                 "held the connection open past the save, which is how the bundle dupe works. The action was stopped.")
         }
         if (alertThrottle.allow(player.uniqueId.toString())) {
@@ -181,14 +181,7 @@ class DisconnectGuard(
     }
 
     private fun stopUsing(player: Player) {
-        if (!clearActiveItemSupported) return
-        try {
-            if (player.activeItem.type.isAir) return
-            player.clearActiveItem()
-        } catch (_: NoSuchMethodError) {
-            // Spigot has no way to stop an item in use.
-            clearActiveItemSupported = false
-        }
+        PaperCapabilities.clearActiveItem(player)
     }
 
     private companion object {

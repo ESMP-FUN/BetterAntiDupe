@@ -69,7 +69,7 @@ Possible outcomes:
 
 <figure><img src="../.gitbook/assets/ledger-history.png" alt="The history lines with + and - entries"><figcaption></figcaption></figure>
 
-Their last 15 records, newest first. A `+` is something gained, a `-` something lost. `[3W]` at the end means three other players were nearby to see it.
+Their last 15 records, newest first. A `+` is something gained, a `-` something lost. A `RECONCILE +0 AIR` line marks a routine balance check that came back clean with no items gained or lost. When other players were nearby during a gain, a tag like `[3W]` appears at the end (here, three witnesses).
 
 ## 4. Find the stash
 

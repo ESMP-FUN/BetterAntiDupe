@@ -29,6 +29,10 @@ internal class KeyedThrottle(
         }
         return allowed
     }
+
+    fun remove(key: String) {
+        lastAllowed.remove(key)
+    }
 }
 
 /** Converts an enum constant such as `SHULKER_BOX` into plain English (`Shulker Box`). */

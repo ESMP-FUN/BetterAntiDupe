@@ -66,7 +66,7 @@ class HiddenMenuGuard(
     }
 
     private val sessions = ConcurrentHashMap<UUID, OpenSession>()
-    private val lastAlertAt = ConcurrentHashMap<UUID, Long>()
+    private val alertThrottle = KeyedThrottle(ALERT_EVERY_MS)
 
     internal fun recordOpen(playerId: UUID, menu: Any, now: Long = System.currentTimeMillis()) {
         sessions[playerId] = OpenSession(now, WeakReference(menu))
@@ -114,7 +114,7 @@ class HiddenMenuGuard(
     @EventHandler(priority = EventPriority.MONITOR)
     fun onQuit(event: PlayerQuitEvent) {
         sessions.remove(event.player.uniqueId)
-        lastAlertAt.remove(event.player.uniqueId)
+        alertThrottle.remove(event.player.uniqueId.toString())
     }
 
     // Not ignoreCancelled: Bukkit reports every click into the air as already cancelled.
@@ -250,16 +250,14 @@ class HiddenMenuGuard(
         event.isCancelled = true
         player.closeInventory()
         sessions.remove(player.uniqueId, session)
-        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("hidden_menu")
+        com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("hidden_menu", action)
 
-        val last = lastAlertAt[player.uniqueId]
-        if (last != null && now - last < ALERT_EVERY_MS) return
-        lastAlertAt[player.uniqueId] = now
+        if (!alertThrottle.allow(player.uniqueId.toString())) return
         val held = player.inventory.itemInMainHand.type
         val doing = CONSOLE_ACTIONS[action] ?: action
         val menuName = humanizeEnumName(menu.name)
         logger.warning("[DuperPrevention] ${player.name} tried to $doing while a $menuName menu was still " +
-            "open on the server. Their game hid the menu without closing it, which is how most plugin menu " +
+            "open on the server [reason=hidden_menu:$action]. Their game hid the menu without closing it, which is how most plugin menu " +
             "dupes start. The action was stopped and the menu closed.")
         alert(DupeAlert(
             type = AlertType.HIDDEN_MENU,
@@ -278,28 +276,6 @@ class HiddenMenuGuard(
     }
 
     companion object {
-        private val PACKET_LISTENERS = setOf("ServerGamePacketListenerImpl", "PlayerConnection")
-
-        /** Client packet handlers a vanilla client cannot trigger while a menu screen is open. */
-        private val WORLD_ACTION_HANDLERS = setOf(
-            "handleUseItemOn", "handleUseItem", "handleInteract", "handleAttack", "handlePunch",
-            "handleAnimate", "handlePlayerAction", "handleSetCarriedItem", "handlePickItemFromBlock",
-            "handlePickItemFromEntity", "performUnsignedChatCommand", "performSignedChatCommand",
-            "handleChatCommand", "handleSignedChatCommand", "handlePlayerInput", "handlePlayerCommand",
-            "handleEditBook", "handleSignUpdate", "updateSignText",
-            // The book edit runs later as a server task, so only these two are on the stack then.
-            "updateBookContents", "signBook"
-        )
-
-        /** The same handlers' packets, for Spigot before 26.1, where every handler is named a(). */
-        private val WORLD_ACTION_PACKETS = setOf(
-            "PacketPlayInUseItem", "PacketPlayInBlockPlace", "PacketPlayInUseEntity", "PacketPlayInBlockDig",
-            "PacketPlayInHeldItemSlot", "PacketPlayInArmAnimation", "ServerboundPickItemFromBlockPacket",
-            "ServerboundPickItemFromEntityPacket", "ServerboundChatCommandSignedPacket", "ServerboundChatCommandPacket",
-            "ServerboundPlayerInputPacket", "ServerboundPlayerCommandPacket", "PacketPlayInEntityAction",
-            "ServerboundEditBookPacket", "PacketPlayInBEdit", "ServerboundSignUpdatePacket", "PacketPlayInUpdateSign"
-        )
-
         /** Console lines stay English whatever the server language. */
         private val CONSOLE_ACTIONS = mapOf(
             "use" to "use an item or block", "hit" to "hit something", "break" to "break a block",
@@ -361,53 +337,11 @@ class HiddenMenuGuard(
         fun inGrace(openedAt: Long, now: Long, pingMs: Int, clickedInMenu: Boolean): Boolean =
             !clickedInMenu && now - openedAt < graceMs(pingMs)
 
-        private val walker = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
-
-        /**
-         * True when the event comes straight from one of those client packets. A plugin running
-         * a command through Player.chat goes through the same handler, so that is ruled out.
-         * On a server with other names nothing matches, and the guard stays silent.
-         */
-        internal fun matchesClientPacketFrames(frames: Sequence<FrameInfo>): Boolean {
-            var client = false
-            for (frame in frames) {
-                if (frame.simpleName == "CraftPlayer" && frame.className.startsWith("org.bukkit.craftbukkit.")) {
-                    if (frame.methodName == "chat" || frame.methodName == "performCommand") return false
-                    continue
-                }
-                if (client || frame.simpleName !in PACKET_LISTENERS) continue
-                if (frame.methodName in WORLD_ACTION_HANDLERS) {
-                    client = true
-                    continue
-                }
-                val params = frame.parameterTypes
-                val voidReturn = frame.returnType == Void.TYPE
-                client = (params.isNotEmpty() && params[0].simpleName in WORLD_ACTION_PACKETS) ||
-                    // Older Spigot's unsigned command handler: private void b(String).
-                    (frame.simpleName == "PlayerConnection" && voidReturn &&
-                        params.size == 1 && params[0] == String::class.java) ||
-                    // Older Spigot's deferred book-edit callbacks: updateBookContents(List, int) and signBook(FilteredText, List, int).
-                    (frame.simpleName == "PlayerConnection" && voidReturn &&
-                        params.size == 2 && params[0] == List::class.java && params[1] == Int::class.javaPrimitiveType) ||
-                    (frame.simpleName == "PlayerConnection" && voidReturn &&
-                        params.size == 3 && params[0].simpleName == "FilteredText" &&
-                        params[1] == List::class.java && params[2] == Int::class.javaPrimitiveType)
-            }
-            return client
-        }
-
-        private fun fromClientPacket(): Boolean = walker.walk { frames ->
-            matchesClientPacketFrames(frames.iterator().asSequence().map { frame ->
-                val cls = frame.declaringClass
-                val type = frame.methodType
-                FrameInfo(
-                    className = cls.name,
-                    simpleName = cls.simpleName,
-                    methodName = frame.methodName,
-                    returnType = type.returnType(),
-                    parameterTypes = type.parameterArray().toList()
-                )
+        internal fun matchesClientPacketFrames(frames: Sequence<FrameInfo>): Boolean =
+            NmsStackMatcher.matchesClientPacketFrames(frames.map {
+                NmsStackMatcher.FrameInfo(it.className, it.simpleName, it.methodName, it.returnType, it.parameterTypes)
             })
-        }
+
+        private fun fromClientPacket(): Boolean = NmsStackMatcher.fromClientPacket()
     }
 }

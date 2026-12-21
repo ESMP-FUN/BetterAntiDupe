@@ -121,4 +121,4 @@ This only runs when **you** confirm someone. The plugin never bans anyone on its
 
 </details>
 
-Next: [Your first alert](first-alert.md).
+Next: [When an alert comes in](../using-it/when-an-alert-comes-in.md).

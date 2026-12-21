@@ -17,6 +17,9 @@ internal val DEFAULT_TRACKED_MATERIALS = listOf(
 val LIVE_KEYS = listOf(
     "language", "notifications", "shadow_mode", "auto_delete_dupes", "enforcement",
     "on_confirm_command", "detection.on_confirm_command", "console_log_level", "leaving_creative_mode",
+    "prevent-rail-dupers", "prevent-carpet-dupers", "prevent-string-dupers",
+    "prevent-gravity-dupers", "prevent-tnt-dupers", "prevent-container-desync-dupers",
+    "prevent-hidden-menu-dupers", "prevent-reverted-placement-dupers", "prevent-disconnect-dupers",
     "prevent-shutdown-dupers", "setup"
 )
 

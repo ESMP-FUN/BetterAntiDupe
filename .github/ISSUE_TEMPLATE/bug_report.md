@@ -1,34 +1,42 @@
 ---
 name: Bug Report
-about: Create a report to help us fix bugs or errors in the Minecraft plugin.
+about: Report a bug or error in BetterAntiDupe.
 title: '[BUG] '
 labels: bug
 assignees: ''
 
 ---
 
+> **Found an active dupe bypass or security issue?** Do NOT post it here.
+> [Report it privately via GitHub Security Advisories](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new).
+
+> **Before posting:** NEVER paste `redis.password`, Discord/Telegram/Slack webhook URLs or tokens, or `plugins/BetterAntiDupe/mark-signing.key`. Remove secrets from any log or config snippet first.
+
 **Describe the bug**
-A clear and concise description of what the bug is in the game or console.
+A clear and concise description of what happened in game or in the console.
 
 **Minecraft & Server Environment**
-* Server Software / Core (e.g., Paper, Purpur, Spigot):
-* Server Version (e.g., 1.20.4, 26.1.2, 26.3):
-* Server Java Version (e.g., JDK21, JDK25):
-* Plugin Version (e.g., 1.0.2):
-* Kotlin Runtime Version (if external):
+* Server Software (Paper, Folia, Purpur, Spigot, other):
+* Minecraft Version (e.g., 1.21.11, 26.3, 26.4):
+* Java Version (e.g., Java 21, Java 25):
+* BetterAntiDupe Version (e.g., 4.11.0):
+* Storage Backend (`SQLITE` or `REDIS`):
 
 **Steps to Reproduce**
-Steps to reproduce the behavior:
 1. Go to '...'
-2. Click on '....'
-3. Run command '....'
+2. Click on '...'
+3. Run command '...'
 4. See error
 
 **Expected Behavior**
-A clear and concise description of what you expected to happen.
+What you expected to happen.
 
 **Console Logs / Error Stack Trace**
-If applicable, paste the relevant server console log or error stack trace here (please use code blocks):
+Paste the relevant redacted server console lines inside code blocks:
+
+```text
+
+```
 
 **Additional Context**
-Add any other context about the problem here (e.g., conflicts with other plugins like WorldGuard or EssentialsX).
+Add any other context (for example, output of `/adp ledger status`, or related plugins such as WorldGuard, ViaVersion, Geyser, or shop plugins).

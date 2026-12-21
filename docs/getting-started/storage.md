@@ -2,7 +2,7 @@
 
 **One server?** You are already done. The plugin keeps its records in a file called `ledger.db` and needs nothing else. Skip this page.
 
-**Several servers behind BungeeCord or Velocity?** Read on. When players carry items from one server to another, every server needs to see the same records. Otherwise a diamond block duped on one survival server and carried to another looks brand new when it arrives. Redis is how the servers share.
+**Several servers behind BungeeCord or Velocity?** Read on. When players carry items from one server to another, every server needs to see the same records. Otherwise a diamond block duped on Survival-1 and carried to Survival-2 looks brand new when it arrives. Redis is how the servers share.
 
 * **When you need Redis:** if your servers share player inventories (through a plugin such as HuskSync or MySQLPlayerDataBridge), point all of them at one shared Redis. If each server has completely separate inventories and players never carry items between them, each server can stay on its own `SQLITE` file (or use its own `redis.database` / `redis.key_prefix`).
 * **Confirmed dupers are per server:** `/adp ledger confirm` verdicts are stored locally in `confirmed-dupers.txt` on each server, so confirm a duper on every server where they should stay under close watch.

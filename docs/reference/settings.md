@@ -2,7 +2,7 @@
 
 `config.yml` explains every setting right above its line, and opens with a short menu so you can jump to the part you need. This page lists the ones people change most.
 
-After editing, run `/adp reload`. Messages, language, alerts and removal settings apply straight away. For anything else, the reload tells you which of your changes still need a restart.
+After editing, run `/adp reload`. Messages, language, alerts, removal settings, and the blocking switches apply straight away. For anything else, the reload tells you which of your changes still need a restart.
 
 {% hint style="info" %}
 **Searching this page?** Your browser's Ctrl+F cannot see inside closed sections. Use the search bar at the top of the docs (or Ctrl+K) instead.
@@ -198,6 +198,7 @@ The secret is made on the first start, in `plugins/BetterAntiDupe/mark-signing.k
 * Keep that file private, and never delete it. Marks signed with a lost secret stop counting.
 * If this server shares items with others, for example through an inventory sync plugin, copy the file over SFTP or SCP with owner-only permissions (`chmod 600`) to each of them and restart.
 * Servers that share a Redis database share the secret by themselves.
+* Need to back up, recover, or rotate the key? See [Backups, recovery and rotating the signing key](#backups-recovery-and-rotating-the-signing-key) below.
 
 </details>
 
@@ -255,6 +256,40 @@ Items players get from other plugins (an auction house, a shop, an orders board,
 Restart the server after changing it. Two plugins need a setting of their own changed as well, see [Auction houses, shops and other plugins](../using-it/other-plugins.md).
 
 </details>
+
+## Backups, recovery and rotating the signing key
+
+### What to back up together
+
+Stop the server first so SQLite finishes writing, then back up these files from `plugins/BetterAntiDupe/` together:
+
+* `ledger.db` (plus `ledger.db-wal` and `ledger.db-shm` if present)
+* `mark-signing.key`
+* `ownership-key`
+* `confirmed-dupers.txt` (if present)
+* `config.yml` and `materials.yml`
+
+Never paste `mark-signing.key` or `config.yml` containing passwords or webhook URLs into public tickets or git repositories.
+
+### Rotating `mark-signing.key`
+
+Owner marks support multiple keys in `plugins/BetterAntiDupe/mark-signing.key`: the first `key=` line signs new marks, and any `previous=` lines continue verifying older marks and automatically re-signing them as players move them.
+
+1. Generate a new 32-byte Base64 secret (for example, `openssl rand -base64 32`).
+2. Stop the server (on a Redis network, stop every server sharing that Redis).
+3. Open `plugins/BetterAntiDupe/mark-signing.key`, change the existing `key=...` line to `previous=...`, and add the new `key=...` line above it. Keep file permissions owner-only (`chmod 600`).
+4. **If using Redis:** delete the shared key entry (`ledger:secret:mark-signing-key`, or `<key_prefix>:ledger:secret:mark-signing-key` if you set `redis.key_prefix`) while all servers are stopped, then copy the updated `mark-signing.key` to every server over SFTP or SCP (`chmod 600`).
+5. Start the server(s). Run `/adp marks` to confirm the new key ID is active and older keys are listed as previous.
+6. After a few weeks, once old items have been re-signed, you may remove the `previous=` line on the next restart.
+
+If the old key was leaked and you want to revoke it immediately, omit the `previous=` line instead. Marks signed with the leaked key will stop being trusted and players' items will be re-signed as they are moved or when you run `/adp fixstacks [player]`.
+
+### Recovering a lost or corrupted key
+
+* **Backup available:** stop the server, restore `mark-signing.key` with `chmod 600`, and start again.
+* **Redis network:** if one server lost its local `mark-signing.key`, restarting it restores the active key from Redis automatically.
+* **Corrupted file:** BetterAntiDupe moves an unreadable file aside as `mark-signing.key.unreadable-<timestamp>` and logs the exact line that failed. Fix the line from your backup or that saved file, move it back to `mark-signing.key`, and restart.
+* **Permanently lost everywhere:** the plugin generates a new key on startup. Existing items count as unmarked (`OTHER_KEY`). If you had `ownership.flag_unknown_keys_as_forged: true`, set it to `false` temporarily so old items do not trigger forged-mark alerts while players re-sign them or you run `/adp fixstacks [player]`.
 
 ## Setup tour
 
