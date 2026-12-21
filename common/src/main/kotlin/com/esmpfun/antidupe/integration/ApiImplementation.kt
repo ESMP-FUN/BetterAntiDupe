@@ -127,6 +127,7 @@ class ApiImplementation internal constructor(
             OwnershipManager.MarkState.UNSIGNED -> MarkState.UNSIGNED
             OwnershipManager.MarkState.FORGED -> MarkState.FORGED
             OwnershipManager.MarkState.OTHER_KEY -> MarkState.OTHER_KEY
+            OwnershipManager.MarkState.RETIRED_KEY -> MarkState.RETIRED_KEY
         }
     }
 

@@ -46,11 +46,16 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
             name = "history",
             permission = "antidupe.ledger.view",
             execute = { sender, coc, args ->
-                if (args.size < 2) support.usage(sender, "/adp ledger history <player>")
-                else ledgerHistory(sender, coc, args[1])
+                if (args.size < 2) support.usage(sender, "/adp ledger history <player> [filter]")
+                else ledgerHistory(sender, coc, args[1], args.getOrNull(2))
             },
             tabComplete = { sender, _, args ->
-                if (args.size == 3) support.suspectAndOnlineNames(sender, args[2]) else emptyList()
+                when (args.size) {
+                    3 -> support.suspectAndOnlineNames(sender, args[2])
+                    4 -> listOf("plugin", "grant", "container", "hopper", "creative", "reconcile", "dupe")
+                        .filter { it.startsWith(args[3].lowercase()) }
+                    else -> emptyList()
+                }
             }
         ),
         LedgerSubcommand(
@@ -112,6 +117,22 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
             }
         ),
         LedgerSubcommand(
+            name = "quarantine",
+            permission = "antidupe.ledger.view",
+            execute = { sender, _, args -> ledgerQuarantine(sender, args.getOrNull(1)) },
+            tabComplete = { sender, _, args ->
+                if (args.size == 3) support.suspectAndOnlineNames(sender, args[2]) else emptyList()
+            }
+        ),
+        LedgerSubcommand(
+            name = "inspect",
+            permission = "antidupe.ledger.view",
+            execute = { sender, _, args ->
+                if (args.size < 2) support.usage(sender, "/adp ledger inspect <caseId>")
+                else ledgerInspect(sender, args[1])
+            }
+        ),
+        LedgerSubcommand(
             name = "help",
             permission = null,
             execute = { sender, _, _ -> showLedgerHelp(sender) }
@@ -133,7 +154,8 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                         line.contains("/adp ledger confirm") ||
                         line.contains("/adp ledger clear") ||
                         line.contains("/adp ledger accept") -> canManage
-                    line.contains("/adp ledger remove") -> canRemove
+                    line.contains("/adp ledger remove") ||
+                        line.contains("/adp ledger restore") -> canRemove
                     line.contains("/adp ledger verify") -> canVerify
                     else -> canView
                 }
@@ -154,6 +176,8 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
         }
         return Messages.msgFor(sender, key)
     }
+
+    fun showStatus(sender: CommandSender, coc: ChainOfCustody) = ledgerStatus(sender, coc)
 
     private fun ledgerStatus(sender: CommandSender, coc: ChainOfCustody) {
         support.launchReplying(sender) {
@@ -189,6 +213,14 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                         append("\n").append(Messages.msgFor(sender, "commands.status.server-warnings",
                             "warnings" to serverWarnings.joinToString(", ")))
                     }
+                    support.tagStripStatus()?.let { ts ->
+                        append("\n").append(Messages.msgFor(sender, "commands.status.tag-stripper",
+                            "state" to ts.state,
+                            "inspected" to ts.packetsInspected,
+                            "stripped" to ts.itemsStripped,
+                            "blocks" to ts.blockEntityTagsStripped,
+                            "failures" to ts.failures))
+                    }
                 })
             })
         }
@@ -213,13 +245,30 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
         }
     }
 
-    private fun ledgerHistory(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
+    private fun ledgerHistory(sender: CommandSender, coc: ChainOfCustody, playerName: String, filterRaw: String? = null) {
+        val filter = filterRaw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         support.resolvePlayer(playerName, sender) { uuid, resolvedName ->
             support.launchReplying(sender) {
-                val history = coc.getPlayerHistory(uuid, limit = 15)
+                val limit = if (filter != null) 100 else 15
+                val rawHistory = coc.getPlayerHistory(uuid, limit = limit)
+                val history = if (filter == null) rawHistory else rawHistory.filter { entry ->
+                    val note = entry.metadata.notes.orEmpty().lowercase()
+                    val action = entry.action.name.lowercase()
+                    when (filter) {
+                        "plugin" -> note.contains("plugin") || note.contains("source=") || note.contains("via=") || note.contains("system_grant:")
+                        "grant" -> note.contains("system_grant") || action == "admin_give"
+                        "container" -> action.startsWith("container_") || action.startsWith("frame_") || action.startsWith("entity_")
+                        "hopper" -> action == "hopper_transfer" || note.contains("hopper")
+                        "creative" -> action == "left_creative"
+                        "reconcile" -> action == "reconcile"
+                        "dupe" -> note.contains("enforced_removal") || note.contains("washed_surplus") || action == "reconcile"
+                        else -> action.contains(filter) || note.contains(filter) || entry.material.name.lowercase().contains(filter)
+                    }
+                }.take(15)
                 support.scheduler.runMain(Runnable {
                     if (history.isEmpty()) {
-                        sender.sendMessage(Messages.msgFor(sender, "commands.history.none", "player" to resolvedName))
+                        val key = if (filter != null) "commands.history.filter-none" else "commands.history.none"
+                        sender.sendMessage(Messages.msgFor(sender, key, "player" to resolvedName, "filter" to (filter ?: "")))
                         return@Runnable
                     }
                     sender.sendMessage(Messages.msgFor(sender, "commands.history.header", "player" to resolvedName))
@@ -230,9 +279,11 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                         else Messages.msgFor(sender, "commands.history.qty-loss", "n" to entry.quantity)
                         val witness = entry.metadata.witnessCount
                             ?.let { Messages.msgFor(sender, "commands.history.witness-suffix", "count" to it) } ?: ""
+                        val attribution = entry.metadata.notes?.takeIf { it.isNotBlank() && (it.contains("source=") || it.contains("via=") || it.startsWith("SYSTEM_GRANT:") || it.startsWith("ENFORCED_REMOVAL:") || it.startsWith("quarantine")) }
+                            ?.let { Messages.msgFor(sender, "commands.history.attribution", "note" to it.take(64)) } ?: ""
                         sender.sendMessage(Messages.msgFor(sender, "commands.history.line",
                             "time" to time, "action" to support.actionLabel(sender, entry.action), "qty" to qty,
-                            "material" to entry.material.name, "witness" to witness))
+                            "material" to entry.material.name, "witness" to witness) + attribution)
                     }
                 })
             }
@@ -262,22 +313,96 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
 
     private fun ledgerSuspects(sender: CommandSender, coc: ChainOfCustody) {
         val suspects = coc.getSuspects()
-        if (suspects.isEmpty()) {
+        val suspectsById = suspects.associateBy { it.playerId }
+        val verdicts = coc.allSuspicionRecords().associateBy { it.playerId }
+        val allIds = LinkedHashSet<java.util.UUID>().apply {
+            addAll(suspectsById.keys)
+            addAll(verdicts.keys)
+        }
+        if (allIds.isEmpty()) {
             sender.sendMessage(Messages.msgFor(sender, "commands.suspects.none"))
             return
         }
-        sender.sendMessage(Messages.msgFor(sender, "commands.suspects.header", "count" to suspects.size))
+        sender.sendMessage(Messages.msgFor(sender, "commands.suspects.header", "count" to allIds.size))
         sender.sendMessage(Messages.msgFor(sender, "commands.suspects.legend"))
-        suspects.sortedByDescending { it.violationCount }.forEach { s ->
-            val top = s.getTotalExcess().maxByOrNull { it.value }
+        val orderedIds = allIds.sortedWith(
+            compareByDescending<java.util.UUID> { verdicts[it]?.confirmed == true }
+                .thenByDescending { suspectsById[it]?.violationCount ?: 0 }
+                .thenByDescending { verdicts[it]?.floor ?: 0.0 }
+        )
+        for (id in orderedIds) {
+            val s = suspectsById[id]
+            val rec = verdicts[id]
+            val playerName = s?.playerName
+                ?: Bukkit.getPlayer(id)?.name
+                ?: runCatching { Bukkit.getOfflinePlayer(id).name }.getOrNull()
+                ?: id.toString().take(8)
+            val violations = s?.violationCount ?: 0
+            val top = s?.getTotalExcess()?.maxByOrNull { it.value }
             val topSuffix = top?.let {
                 Messages.msgFor(sender, "commands.suspects.entry-top-material",
                     "material" to it.key.name, "excess" to it.value)
             } ?: ""
+            val verdictSuffix = if (rec?.confirmed == true) {
+                Messages.msgFor(sender, "commands.suspects.verdict-confirmed",
+                    "by" to (rec.confirmedBy ?: "staff"),
+                    "reason" to (rec.reason ?: "-"))
+            } else if (rec != null && rec.floor > 0.0) {
+                Messages.msgFor(sender, "commands.suspects.verdict-floor", "floor" to rec.floor.toInt())
+            } else ""
             sender.sendMessage(Messages.msgFor(sender, "commands.suspects.entry",
-                "player" to s.playerName, "violations" to s.violationCount) + topSuffix)
+                "player" to playerName, "violations" to violations) + topSuffix + verdictSuffix)
         }
         sender.sendMessage(Messages.msgFor(sender, "commands.suspects.hint"))
+    }
+
+    private fun ledgerQuarantine(sender: CommandSender, playerFilter: String?) {
+        val vault = support.enforcement()?.quarantineVault ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+            return
+        }
+        fun render(cases: List<com.esmpfun.antidupe.enforce.QuarantineVault.CaseMeta>) {
+            if (cases.isEmpty()) {
+                sender.sendMessage(Messages.msgFor(sender, "commands.quarantine.none"))
+                return
+            }
+            sender.sendMessage(Messages.msgFor(sender, "commands.quarantine.header", "count" to cases.size))
+            for (c in cases) {
+                val time = CommandSupport.formatTimestamp(c.createdAt)
+                sender.sendMessage(Messages.msgFor(sender, "commands.quarantine.entry",
+                    "id" to c.caseId, "player" to c.playerName,
+                    "amount" to c.amount, "material" to c.material.name,
+                    "time" to time, "reason" to c.reason))
+            }
+        }
+        if (playerFilter.isNullOrBlank()) {
+            render(vault.listRecent(limit = 20))
+        } else {
+            support.resolvePlayer(playerFilter, sender) { uuid, _ ->
+                render(vault.listForPlayer(uuid, limit = 20))
+            }
+        }
+    }
+
+    private fun ledgerInspect(sender: CommandSender, caseId: String) {
+        val vault = support.enforcement()?.quarantineVault ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+            return
+        }
+        val record = vault.findCase(caseId) ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.inspect.not-found", "id" to caseId))
+            return
+        }
+        val m = record.meta
+        val state = if (m.isRestored) Messages.msgFor(sender, "commands.inspect.state-restored",
+            "by" to (m.restoredBy ?: "staff")) else Messages.msgFor(sender, "commands.inspect.state-open")
+        sender.sendMessage(Messages.msgFor(sender, "commands.inspect.header", "id" to m.caseId))
+        sender.sendMessage(Messages.msgFor(sender, "commands.inspect.summary",
+            "player" to m.playerName, "amount" to m.amount, "material" to m.material.name, "state" to state))
+        sender.sendMessage(Messages.msgFor(sender, "commands.inspect.meta",
+            "time" to CommandSupport.formatTimestamp(m.createdAt),
+            "expires" to CommandSupport.formatTimestamp(m.expiresAt),
+            "reason" to m.reason, "stacks" to record.items.size))
     }
 
     private fun ledgerStash(sender: CommandSender, coc: ChainOfCustody, playerName: String) {

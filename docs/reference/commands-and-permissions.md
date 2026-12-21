@@ -14,18 +14,24 @@ Names of players who have logged off work as well, except for `reconcile` and `r
 
 | Command                                     | Permission              | What it does |
 | ------------------------------------------- | ----------------------- | ------------ |
-| `/adp ledger suspects`                      | `antidupe.ledger.view`  | Everyone currently suspected, worst first |
-| `/adp ledger history <player>`              | `antidupe.ledger.view`  | Their last 15 records |
+| `/adp status`                               | `antidupe.ledger.view`  | Same summary as `/adp ledger status`, including tag-hiding health and counters |
+| `/adp stats`                                | `antidupe.ledger.view`  | Session detection, removal, and prevention counts since startup |
+| `/adp diag hoppers`                         | `antidupe.ledger.view`  | Hopper tracking mode, trail usage, counters, and busiest chunks |
+| `/adp ledger suspects`                      | `antidupe.ledger.view`  | Everyone currently suspected or carrying a confirmed verdict, worst first |
+| `/adp ledger history <player> [filter]`     | `antidupe.ledger.view`  | Their recent records, optionally filtered (`plugin`, `grant`, `container`, `hopper`, `creative`, `reconcile`, `dupe`, or keyword) |
 | `/adp ledger stash <player>`                | `antidupe.ledger.view`  | Their last 20 times putting tracked items away, with clickable coordinates to teleport there |
 | `/adp ledger balance <player>`              | `antidupe.ledger.view`  | How many of each tracked item their record says they should have |
 | `/adp ledger witness <player>`              | `antidupe.ledger.view`  | How often other players were nearby when they gained things |
 | `/adp ledger trust <player>`                | `antidupe.ledger.view`  | Their trust score out of 100 |
-| `/adp ledger status`                        | `antidupe.ledger.view`  | Summary (mode, storage, tracked count), chain tip ID and hash, active suspects, and any unavailable hooks on this server build |
+| `/adp ledger quarantine [player]`           | `antidupe.ledger.view`  | List recent saved quarantine cases (all players or filtered to one player) |
+| `/adp ledger inspect <caseId>`              | `antidupe.ledger.view`  | View details, status, and stack count of a saved quarantine case |
+| `/adp ledger status`                        | `antidupe.ledger.view`  | Summary (mode, storage, tracked count), chain tip ID and hash, active suspects, tag-hiding status, and any unavailable hooks on this server build |
 | `/adp ledger reconcile <player>`            | `antidupe.ledger.manage`| Run a full balance check now (can send alerts, add suspicion, and remove qualifying surplus when auto-removal is on) |
-| `/adp ledger confirm <player>`              | `antidupe.ledger.manage`| Mark them as a real duper. Runs your punishment command if you set one. |
+| `/adp ledger confirm <player> [reason]`     | `antidupe.ledger.manage`| Mark them as a real duper with an optional reason. Runs your punishment command if you set one. |
 | `/adp ledger clear <player>`                | `antidupe.ledger.manage`| Mark a false alarm. Resets their suspicion. |
 | `/adp ledger accept <player> <item> [amount]` | `antidupe.ledger.manage` | Record items a player received honestly (reward, shop, crate or admin gift) and clear their alert |
 | `/adp ledger remove <player> [confirm]`     | `antidupe.ledger.remove`| Without `confirm`, shows a quiet preview of extra items (with a **[Remove]** button in game). With `confirm`, counts again and removes only what is extra right now, even in shadow mode. |
+| `/adp ledger restore <caseId>`              | `antidupe.ledger.remove`| Restore a saved quarantine case back to its online owner, re-tag nested items, and credit the ledger |
 | `/adp ledger verify [player]`               | `antidupe.ledger.verify`| Check nobody has edited the records by hand (for one player or everyone) |
 | `/adp ledger tp <world> <x> <y> <z>`        | `antidupe.ledger.tp`    | Internal target of the clickable stash coordinates. Teleports the caller to any valid world and coordinates. |
 
@@ -36,14 +42,16 @@ Not sure how these fit together? [When an alert comes in](../using-it/when-an-al
 | Command                  | Permission             | What it does |
 | ------------------------ | ---------------------- | ------------ |
 | `/adp fixstacks [player]` | `antidupe.admin`       | Fixes items in an online player's inventory (exact name match) that look the same but will not stack. Leave the name out to fix your own; required from console. Unmarked items are given the player's mark and added to their record. Items marked to someone else are left as they are. |
-| `/adp marks`             | `antidupe.admin`       | How owner mark signing is doing: the key in use, whether old marks are trusted, and how many were signed or found faked since the last start |
+| `/adp marks [rotate confirm \| retire <keyId> confirm]` | `antidupe.admin` | Show mark-signing diagnostics and readiness hints, rotate to a new active key, or retire an old previous key |
+| `/adp backup [file]`      | `antidupe.admin`       | Save a consistent live SQLite backup inside `plugins/BetterAntiDupe/backups/` |
 | `/adp reload`            | `antidupe.admin`       | Apply changes to `messages.yml`, alerts and removal settings without a restart. It tells you if anything you changed still needs one. |
 | `/adp test alert`        | `antidupe.admin`       | Send a test alert to your chat and to every Discord, Telegram, Slack or webhook you turned on |
 | `/adp setup [continue\|chat\|pause\|stop]` | `antidupe.admin.setup` | A guided tour of the main settings, one at a time. Your answers are saved to `config.yml` and work straight away. Use `chat` for clickable chat buttons instead of Paper dialogs, `continue` after a pause, `pause` to pause the current step, or `stop` to end it. |
-| `/adp update check`      | `antidupe.admin.update`| See whether a newer version is out |
-| `/adp update download`   | `antidupe.admin.update`| Download it, ready for the next restart |
+| `/adp update check`      | `antidupe.admin.update`| Check for newer Core and Better Anti-Dupe Plus releases |
+| `/adp update download`   | `antidupe.admin.update`| Download the Core update, ready for the next restart |
+| `/adp update [plus] ignore <version>` | `antidupe.admin.update`| Hide notifications for a specific Core or Plus version until a newer release |
 | `/adp update restore`    | `antidupe.admin.update`| Go back to the version you had before |
-| `/adp update status`     | `antidupe.admin.update`| Show the current update state |
+| `/adp update status`     | `antidupe.admin.update`| Show the current Core and Better Anti-Dupe Plus update state |
 
 ## Permissions
 

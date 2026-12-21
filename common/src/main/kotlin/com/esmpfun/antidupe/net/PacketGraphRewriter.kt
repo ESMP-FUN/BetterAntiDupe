@@ -25,6 +25,8 @@ internal class PacketGraphRewriter(
     private val onPacketError: (kind: String, packetName: String, cause: Throwable) -> Unit,
     private val onUnknownItemPacket: (packetName: String) -> Unit,
     private val onRebuildFailed: (packetName: String) -> Unit,
+    private val onPacketInspected: () -> Unit = {},
+    private val onTagStripped: () -> Unit = {},
 ) {
     internal enum class PacketRoute { BUNDLE, TAG, ITEM, IGNORE_EXPECTED, IGNORE_UNKNOWN }
 
@@ -64,6 +66,7 @@ internal class PacketGraphRewriter(
         return when (classify(cls)) {
             PacketRoute.BUNDLE -> {
                 if (bundleDepth >= MAX_BUNDLE_DEPTH) return msg
+                onPacketInspected()
                 try {
                     rewriteBundle(msg, bundleDepth) ?: msg
                 } catch (e: Throwable) {
@@ -71,17 +74,23 @@ internal class PacketGraphRewriter(
                     msg
                 }
             }
-            PacketRoute.TAG -> try {
-                rewriteTagPacket(msg) ?: msg
-            } catch (e: Throwable) {
-                onPacketError("tag", cls.simpleName, e)
-                msg
+            PacketRoute.TAG -> {
+                onPacketInspected()
+                try {
+                    rewriteTagPacket(msg) ?: msg
+                } catch (e: Throwable) {
+                    onPacketError("tag", cls.simpleName, e)
+                    msg
+                }
             }
-            PacketRoute.ITEM -> try {
-                rewritePacket(msg) ?: msg
-            } catch (e: Throwable) {
-                onPacketError("item", cls.simpleName, e)
-                msg
+            PacketRoute.ITEM -> {
+                onPacketInspected()
+                try {
+                    rewritePacket(msg) ?: msg
+                } catch (e: Throwable) {
+                    onPacketError("item", cls.simpleName, e)
+                    msg
+                }
             }
             PacketRoute.IGNORE_EXPECTED -> msg
             PacketRoute.IGNORE_UNKNOWN -> {
@@ -232,6 +241,7 @@ internal class PacketGraphRewriter(
         val tagField = fields.firstOrNull { it.type == tagType }
         if (tagField != null) {
             val stripped = stripTag(tagField.get(msg) ?: return null) ?: return null
+            onTagStripped()
             return if (cls.isRecord) reconstructRecord(msg, cls, mapOf(tagField.name to stripped))
             else reconstructOrForward(msg, cls, fields, mapOf(tagField.name to stripped))
         }
@@ -269,6 +279,7 @@ internal class PacketGraphRewriter(
                 val raw = infoLayout.tagField.get(info)
                 val tag = if (infoLayout.optional) (raw as? Optional<*>)?.orElse(null) else raw
                 val stripped = stripTag(tag ?: continue) ?: continue
+                onTagStripped()
                 val value = if (infoLayout.optional) Optional.of(stripped) else stripped
                 val rebuilt = if (infoCls.isRecord) {
                     reconstructRecord(info, infoCls, mapOf(infoLayout.tagField.name to value))

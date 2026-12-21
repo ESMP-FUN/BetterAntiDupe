@@ -83,6 +83,26 @@ How many seconds to wait before sending the same kind of alert about the same pl
 
 <details>
 
+<summary>Label alerts with your server name (<code>notifications.server_name</code>)</summary>
+
+**Default:** empty
+
+Optional label included in outgoing webhook alerts and digest messages so staff running multiple servers can tell where an alert came from.
+
+</details>
+
+<details>
+
+<summary>Batch alert storms into a digest (<code>notifications.digest_window_seconds</code>)</summary>
+
+**Default:** `0` (send immediately)
+
+When set above `0` (up to `3600`), alerts arriving inside that window are combined into a single digest summary instead of sending one message per alert.
+
+</details>
+
+<details>
+
 <summary>Anything else: n8n, Zapier, your own bot</summary>
 
 Turn on `generic` and set `url`. Always use `https://` and include an unguessable secret path or token in the URL, because no separate authentication header is sent:
@@ -92,7 +112,10 @@ notifications:
   generic:
     enabled: true
     url: "https://your-service.example/hook/replace-with-random-secret"
+    signing_secret: ""
 ```
+
+When `notifications.generic.signing_secret` is set, outgoing requests include `X-BetterAntiDupe-Timestamp` and `X-BetterAntiDupe-Signature` (HMAC-SHA256) headers so your receiver can verify the request came from your server.
 
 Every alert is sent there as a POST with this body:
 

@@ -349,4 +349,57 @@ class MarkSignerTest {
         MarkKeyring.load(Files.createTempDirectory("shared-bad").toFile(), MemoryLedgerStorage(sharedCapture, shared), sharedCapture)
         assertTrue(sharedMessages.any { it.contains("'mark-signing-key'") && it.contains("not valid Base64") })
     }
+
+    @Test
+    fun `rotate, retire, grace auto-retirement, RETIRED_KEY and multi-key sync work cleanly`() = runBlocking {
+        val shared = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val dirA = Files.createTempDirectory("rotate-a").toFile()
+        val dirB = Files.createTempDirectory("rotate-b").toFile()
+        val storageA = MemoryLedgerStorage(logger, shared)
+        val storageB = MemoryLedgerStorage(logger, shared)
+
+        val initial = MarkKeyring.load(dirA, storageA, logger)
+        val oldKeyId = initial.signer.currentKeyId
+        val oldSig = initial.signer.sign(alice, Material.DIAMOND_BLOCK)
+
+        val rotated = MarkKeyring.rotate(dirA, storageA, logger)
+        assertTrue(rotated.newKeyId != oldKeyId)
+        assertEquals(MarkSigner.Verdict.VALID, rotated.signer.verify(alice, Material.DIAMOND_BLOCK, oldSig))
+
+        // Server B loads from shared JSON keyring and recognizes both new and previous keys.
+        val serverB = MarkKeyring.load(dirB, storageB, logger)
+        assertEquals(rotated.newKeyId, serverB.signer.currentKeyId)
+        assertEquals(MarkSigner.Verdict.VALID, serverB.signer.verify(alice, Material.DIAMOND_BLOCK, oldSig))
+
+        // Cannot retire active key; retiring previous marks it RETIRED_KEY.
+        assertTrue(MarkKeyring.retire(dirA, storageA, logger, rotated.newKeyId) is MarkKeyring.RetireResult.Rejected)
+        val retired = MarkKeyring.retire(dirA, storageA, logger, oldKeyId) as MarkKeyring.RetireResult.Retired
+        assertEquals(MarkSigner.Verdict.RETIRED_KEY, retired.signer.verify(alice, Material.DIAMOND_BLOCK, oldSig))
+
+        // Grace-period auto-retirement retires keys added before cutoff.
+        val graceContents = MarkKeyFile.Contents(
+            keys = listOf(MarkSigner.newSecret(), MarkSigner.newSecret()),
+            legacyMarks = MarkKeyFile.LegacyMarks.IGNORE,
+            created = "",
+            previousAddedAt = emptyMap()
+        )
+        val prevId = MarkSigner.idOf(graceContents.keys[1])
+        val aged = MarkKeyFile.Contents(
+            keys = graceContents.keys,
+            legacyMarks = graceContents.legacyMarks,
+            created = graceContents.created,
+            previousAddedAt = mapOf(prevId to "2020-01-01T00:00:00Z")
+        )
+        val (afterGrace, retiredNow) = MarkKeyring.applyGraceRetirement(aged, graceDays = 7)
+        assertEquals(listOf(prevId), retiredNow)
+        assertTrue(prevId in afterGrace.retiredKeyIds)
+
+        // Readiness guidance highlights clean migration and unknown keys.
+        val cleanDiag = OwnershipManager.MarkDiagnostics(0, 0, 0, 0, 0, 0, 0, 0, 0, emptyMap(), trustsUnsigned = true, acceptsV1 = true)
+        assertTrue(OwnershipManager.evaluateReadinessGuidance(cleanDiag).any { it.contains("safe to tighten") })
+        val unknownDiag = OwnershipManager.MarkDiagnostics(0, 0, 0, 0, 0, 0, 0, 2, 1, mapOf("abcd" to 2L), trustsUnsigned = false, acceptsV1 = false)
+        val hints = OwnershipManager.evaluateReadinessGuidance(unknownDiag)
+        assertTrue(hints.any { it.contains("abcd") })
+        assertTrue(hints.any { it.contains("retired key") })
+    }
 }

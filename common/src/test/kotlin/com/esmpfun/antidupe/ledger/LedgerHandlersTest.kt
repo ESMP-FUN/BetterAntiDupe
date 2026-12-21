@@ -152,7 +152,10 @@ class LedgerHandlersTest {
         }
     }
 
-    private class Harness(tracked: Set<Material> = setOf(Material.DIAMOND_BLOCK, Material.NETHERITE_INGOT, Material.ENCHANTED_GOLDEN_APPLE, Material.BOOK, Material.ENCHANTED_BOOK, Material.LAPIS_LAZULI, Material.ARMOR_STAND)) {
+    private class Harness(
+        tracked: Set<Material> = setOf(Material.DIAMOND_BLOCK, Material.NETHERITE_INGOT, Material.ENCHANTED_GOLDEN_APPLE, Material.BOOK, Material.ENCHANTED_BOOK, Material.LAPIS_LAZULI, Material.ARMOR_STAND),
+        hopperMode: LedgerEventHandler.HopperMode = LedgerEventHandler.HopperMode.LOG
+    ) {
         val logger = Logger.getAnonymousLogger()
         val server = proxy<Server> { _, _ -> null }
         val plugin = proxy<Plugin> { m, _ ->
@@ -190,7 +193,7 @@ class LedgerHandlersTest {
         val core = LedgerFlowCore(
             plugin, storage, ownership, engine, witness, tracked, logger, scope, scheduler,
             reconcileOnPickup = false, reconcileOnInventoryClose = false, flagSuspiciousPatterns = false,
-            hopperMode = LedgerEventHandler.HopperMode.LOG, blockCollectToCursor = true,
+            hopperMode = hopperMode, blockCollectToCursor = true,
             settle = settle, worldStock = worldStock,
         )
         val containerStation = ContainerStationListener(core)
@@ -734,6 +737,34 @@ class LedgerHandlersTest {
             assertNotNull(match)
             assertEquals(0, match.excess)
             assertEquals(1, runBlocking { h.storage.adjustWorldStock(alice, Material.DIAMOND_BLOCK, 0) })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `hopper diagnostics report counters and BLOCK_SHULKERS only cancels containers`() {
+        val h = Harness(
+            tracked = setOf(Material.DIAMOND_BLOCK, Material.SHULKER_BOX),
+            hopperMode = LedgerEventHandler.HopperMode.BLOCK_SHULKERS
+        )
+        try {
+            val inv = proxy<Inventory> { m, _ -> if (m == "getType") InventoryType.CHEST else null }
+            val listener = h.hopperAutomation.createModeListener()!!
+            val method = listener.javaClass.getDeclaredMethod("onMove", org.bukkit.event.inventory.InventoryMoveItemEvent::class.java)
+            method.isAccessible = true
+
+            val loose = org.bukkit.event.inventory.InventoryMoveItemEvent(inv, FakeStack(Material.DIAMOND_BLOCK, 1), inv, true)
+            method.invoke(listener, loose)
+            assertFalse(loose.isCancelled, "Loose items must pass under BLOCK_SHULKERS")
+
+            val box = org.bukkit.event.inventory.InventoryMoveItemEvent(inv, FakeStack(Material.SHULKER_BOX, 1), inv, true)
+            method.invoke(listener, box)
+            assertTrue(box.isCancelled, "Shulker boxes must be blocked under BLOCK_SHULKERS")
+
+            val diag = h.hopperAutomation.diagnostics()
+            assertEquals(LedgerEventHandler.HopperMode.BLOCK_SHULKERS, diag.mode)
+            assertEquals(1L, diag.eventsBlocked)
         } finally {
             h.close()
         }

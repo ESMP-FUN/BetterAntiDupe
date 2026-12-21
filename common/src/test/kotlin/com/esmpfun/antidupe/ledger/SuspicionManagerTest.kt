@@ -79,4 +79,50 @@ class SuspicionManagerTest {
         s.confirm(player)
         assertEquals(SuspicionManager.CONFIRM_FLOOR, s.floor(player))
     }
+
+    @Test
+    fun `verdict TTL expires immediately in suspicion and floor and hydration migrates legacy entries`() {
+        val file = java.io.File.createTempFile("legacy-confirmed", ".txt").also { it.delete() }
+        try {
+            val legacyId = UUID.fromString("00000000-0000-0000-0000-0000000000d1")
+            val persistedId = UUID.fromString("00000000-0000-0000-0000-0000000000d2")
+            file.writeText("$legacyId\n")
+            val manager = SuspicionManager(confirmedFile = file)
+            val now = 1_000_000L
+
+            val toMigrate = manager.hydrate(
+                listOf(
+                    SuspicionRecord(
+                        playerId = persistedId,
+                        floor = 10.0,
+                        lastFloorBump = now,
+                        confirmed = true,
+                        confirmedBy = "Mod",
+                        confirmedAt = now,
+                        expiresAt = now + 5_000L,
+                        reason = "proof"
+                    )
+                ),
+                now = now
+            )
+            assertEquals(listOf(legacyId), toMigrate.map { it.playerId })
+            assertEquals(SuspicionManager.CONFIRM_FLOOR, manager.suspicion(persistedId, now = now))
+            assertEquals(SuspicionManager.CONFIRM_FLOOR, manager.floor(persistedId, now = now))
+
+            // Expired verdict stops pinning immediately even before decay() runs.
+            assertEquals(10.0, manager.suspicion(persistedId, now = now + 5_000L))
+            assertEquals(10.0, manager.floor(persistedId, now = now + 5_000L))
+
+            // Remote update and clear propagate state cleanly.
+            manager.applyRemoteUpdate(
+                SuspicionRecord(player, floor = 30.0, lastFloorBump = now, confirmed = true, confirmedBy = "NodeB", confirmedAt = now, reason = "net"),
+                now = now
+            )
+            assertEquals("NodeB", manager.recordOf(player, now = now)?.confirmedBy)
+            manager.applyRemoteClear(player)
+            assertEquals(0.0, manager.suspicion(player, now = now))
+        } finally {
+            file.delete()
+        }
+    }
 }

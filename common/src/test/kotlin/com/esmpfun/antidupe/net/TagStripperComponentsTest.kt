@@ -155,4 +155,55 @@ class TagStripperComponentsTest {
         assertFalse(newSecond.tag.map.containsKey("mark"))
         assertTrue(errors.isEmpty())
     }
+
+    @Test
+    fun `NbtTreeStripper strict mode keeps top-level block-entity PublicBukkitValues and strips inside custom_data`() {
+        val stripper = nbtStripper()
+        val blockEntityTag = FakeCompound(mutableMapOf(
+            "PublicBukkitValues" to FakeCompound(mutableMapOf("otherplugin:block_flag" to "keep-me")),
+            "minecraft:custom_data" to FakeCompound(mutableMapOf(
+                "PublicBukkitValues" to FakeCompound(mutableMapOf("otherplugin:item_data" to "strip-me"))
+            ))
+        ))
+        val result = assertNotNull(
+            stripper.strippedCopy(blockEntityTag, strict = true) { key, isStrict ->
+                key == "antidupepro:adp_owner" || (isStrict && key.startsWith("otherplugin:"))
+            }
+        ) as FakeCompound
+        assertTrue(result.map.containsKey("PublicBukkitValues"), "Top-level block-entity PublicBukkitValues must stay intact")
+        assertFalse(result.map.containsKey("minecraft:custom_data"), "Nested custom_data should be stripped and removed when empty")
+    }
+
+    @Test
+    fun `PacketGraphRewriter invokes inspection and strip callbacks`() {
+        var inspected = 0
+        var stripped = 0
+        val rewriter = PacketGraphRewriter(
+            nmsItemClass = FakeItem::class.java,
+            compoundTagClass = FakeCompound::class.java,
+            targetPackets = setOf("NarrowCtorPacket"),
+            tagPackets = setOf("FakeTagPacket"),
+            unstrippedUnlessStrict = emptySet(),
+            stripAll = false,
+            stripItem = { obj ->
+                val item = obj as FakeItem
+                if (item.marked) FakeItem(item.id, marked = false) else null
+            },
+            stripTag = { obj ->
+                val c = obj as FakeCompound
+                if (c.map.containsKey("mark")) FakeCompound(LinkedHashMap(c.map).apply { remove("mark") }) else null
+            },
+            looksItemBearing = { false },
+            onPacketError = { _, _, _ -> },
+            onUnknownItemPacket = {},
+            onRebuildFailed = {},
+            onPacketInspected = { inspected++ },
+            onTagStripped = { stripped++ }
+        )
+        rewriter.rewriteOutgoing(NarrowCtorPacket(arrayListOf(FakeItem("a", false))))
+        rewriter.rewriteOutgoing(NarrowCtorPacket(arrayListOf(FakeItem("b", true))))
+        rewriter.rewriteOutgoing(FakeTagPacket(FakeCompound(mutableMapOf("mark" to true))))
+        assertEquals(3, inspected)
+        assertEquals(1, stripped)
+    }
 }

@@ -1,5 +1,5 @@
 # PluginPulse updater configuration.
-# https://github.com/darkstarworks/PluginPulse
+# https://github.com/ESMP-FUN/PluginPulse
 #
 # Modrinth is the primary source; GitHub Releases is the fallback.
 modrinth: betterantidupe
@@ -15,3 +15,10 @@ prefix: "<gold>[AntiDupe]</gold>"
 # `update:` section in BetterAntiDupe's own config.yml.
 mode: notify
 check-interval-hours: 6
+
+# Companion paid edition check (read-only notice when Plus is ahead of Core).
+plus:
+  releases-url: https://api.esmp.fun/v2/releases
+  product: adplus
+  fallback-page: https://esmp.fun/plugins/better-anti-dupe-plus
+  prefix: "<gold>[Better Anti-Dupe Plus]</gold>"

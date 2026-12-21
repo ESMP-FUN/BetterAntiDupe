@@ -20,6 +20,14 @@ internal class ExpectedDropRegistry(
     private val dropMatchRadiusSq = dropMatchRadius * dropMatchRadius
     private val dropChunkRadius = Math.ceil(dropMatchRadius / 16.0).toInt()
 
+    enum class DropSourceCategory(val radius: Double, val windowMs: Long) {
+        MINED(12.0, 180_000L),
+        CONTAINER_SPILL(16.0, 180_000L),
+        MOB_OR_PLAYER_DEATH(20.0, 240_000L),
+        WORLD_LOOT(16.0, 180_000L),
+        DEFAULT(24.0, 300_000L),
+    }
+
     data class ExpectedDrop(
         val material: Material,
         val expectedAmount: Int,
@@ -31,6 +39,7 @@ internal class ExpectedDropRegistry(
         val sourceContext: String?,
         val createdAt: Long,
         val expiresAt: Long,
+        val matchRadiusSq: Double = 24.0 * 24.0,
         val matchedAmount: AtomicInteger = AtomicInteger(0),
     ) {
         val remaining: Int get() = (expectedAmount - matchedAmount.get()).coerceAtLeast(0)
@@ -73,6 +82,7 @@ internal class ExpectedDropRegistry(
     private data class Candidate(val deque: ConcurrentLinkedDeque<ExpectedDrop>, val drop: ExpectedDrop, val distSq: Double)
 
     private val authorizedDrops = ConcurrentHashMap<String, ConcurrentLinkedDeque<ExpectedDrop>>()
+    private val entityDrops = ConcurrentHashMap<UUID, ExpectedDrop>()
     private val thrownQuantities = ConcurrentHashMap<UUID, ThrownEntry>()
     private val partialEntityConsumed = ConcurrentHashMap<UUID, PartialPickupState>()
     private val pendingReceipts = ConcurrentHashMap<UUID, MutableSet<PickupReceipt>>()
@@ -80,16 +90,69 @@ internal class ExpectedDropRegistry(
     private fun chunkKey(worldName: String, blockX: Int, blockZ: Int): String =
         "$worldName:${blockX shr 4}:${blockZ shr 4}"
 
+    fun authorizeEntityDrop(
+        entityUuid: UUID,
+        material: Material,
+        amount: Int,
+        loc: Location,
+        sourcePlayer: UUID?,
+        sourceContext: String? = null,
+        category: DropSourceCategory = DropSourceCategory.DEFAULT,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val world = loc.world ?: return
+        authorizeEntityDrop(entityUuid, material, amount, world.name, loc.x, loc.y, loc.z, sourcePlayer, sourceContext, category, now)
+    }
+
+    fun authorizeEntityDrop(
+        entityUuid: UUID,
+        material: Material,
+        amount: Int,
+        worldName: String,
+        x: Double,
+        y: Double,
+        z: Double,
+        sourcePlayer: UUID?,
+        sourceContext: String? = null,
+        category: DropSourceCategory = DropSourceCategory.DEFAULT,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        if (amount <= 0) return
+        if (entityDrops.size >= maxTrackedEntities) {
+            entityDrops.entries.removeIf { it.value.expiresAt < now || it.value.remaining <= 0 }
+            if (entityDrops.size >= maxTrackedEntities) {
+                authorizeDrop(material, amount, worldName, x, y, z, sourcePlayer, sourceContext, category, now)
+                return
+            }
+        }
+        val window = if (category == DropSourceCategory.DEFAULT) dropWindowMs else category.windowMs
+        val radius = if (category == DropSourceCategory.DEFAULT) dropMatchRadius else category.radius
+        entityDrops[entityUuid] = ExpectedDrop(
+            material = material,
+            expectedAmount = amount,
+            worldName = worldName,
+            x = x,
+            y = y,
+            z = z,
+            sourcePlayer = sourcePlayer,
+            sourceContext = sourceContext,
+            createdAt = now,
+            expiresAt = now + window,
+            matchRadiusSq = radius * radius,
+        )
+    }
+
     fun authorizeDrop(
         material: Material,
         amount: Int,
         loc: Location,
         sourcePlayer: UUID?,
         sourceContext: String? = null,
+        category: DropSourceCategory = DropSourceCategory.DEFAULT,
         now: Long = System.currentTimeMillis(),
     ) {
         val world = loc.world ?: return
-        authorizeDrop(material, amount, world.name, loc.x, loc.y, loc.z, sourcePlayer, sourceContext, now)
+        authorizeDrop(material, amount, world.name, loc.x, loc.y, loc.z, sourcePlayer, sourceContext, category, now)
     }
 
     fun authorizeDrop(
@@ -101,9 +164,12 @@ internal class ExpectedDropRegistry(
         z: Double,
         sourcePlayer: UUID?,
         sourceContext: String? = null,
+        category: DropSourceCategory = DropSourceCategory.DEFAULT,
         now: Long = System.currentTimeMillis(),
     ) {
         if (amount <= 0) return
+        val window = if (category == DropSourceCategory.DEFAULT) dropWindowMs else category.windowMs
+        val radius = if (category == DropSourceCategory.DEFAULT) dropMatchRadius else category.radius
         val key = chunkKey(worldName, Math.floor(x).toInt(), Math.floor(z).toInt())
         val drop = ExpectedDrop(
             material = material,
@@ -115,7 +181,8 @@ internal class ExpectedDropRegistry(
             sourcePlayer = sourcePlayer,
             sourceContext = sourceContext,
             createdAt = now,
-            expiresAt = now + dropWindowMs,
+            expiresAt = now + window,
+            matchRadiusSq = radius * radius,
         )
         authorizedDrops.compute(key) { _, existing ->
             val deque = existing ?: ConcurrentLinkedDeque()
@@ -143,9 +210,17 @@ internal class ExpectedDropRegistry(
         amount: Int,
         loc: Location,
         now: Long = System.currentTimeMillis(),
+    ): DropMatch? = matchPickup(null, material, amount, loc, now)
+
+    fun matchPickup(
+        entityUuid: UUID?,
+        material: Material,
+        amount: Int,
+        loc: Location,
+        now: Long = System.currentTimeMillis(),
     ): DropMatch? {
         val world = loc.world ?: return null
-        return matchPickup(material, amount, world.name, loc.x, loc.y, loc.z, now)
+        return matchPickup(entityUuid, material, amount, world.name, loc.x, loc.y, loc.z, now)
     }
 
     fun matchPickup(
@@ -156,8 +231,43 @@ internal class ExpectedDropRegistry(
         y: Double,
         z: Double,
         now: Long = System.currentTimeMillis(),
+    ): DropMatch? = matchPickup(null, material, amount, worldName, x, y, z, now)
+
+    fun matchPickup(
+        entityUuid: UUID?,
+        material: Material,
+        amount: Int,
+        worldName: String,
+        x: Double,
+        y: Double,
+        z: Double,
+        now: Long = System.currentTimeMillis(),
     ): DropMatch? {
         if (amount <= 0) return null
+        var remaining = amount
+        var matchedAny = false
+        val contexts = LinkedHashSet<String>()
+
+        if (entityUuid != null) {
+            val direct = entityDrops[entityUuid]
+            if (direct != null) {
+                if (direct.expiresAt < now || direct.remaining <= 0) {
+                    entityDrops.remove(entityUuid, direct)
+                } else if (direct.material == material) {
+                    val taken = direct.tryConsume(remaining)
+                    if (taken > 0) {
+                        matchedAny = true
+                        remaining -= taken
+                        direct.sourceContext?.let { ctx ->
+                            ctx.split(", ").filter { it.isNotBlank() }.forEach { contexts.add(it) }
+                        }
+                        if (direct.remaining <= 0) entityDrops.remove(entityUuid, direct)
+                        if (remaining <= 0) return DropMatch(excess = 0, sourceContexts = contexts.toList())
+                    }
+                }
+            }
+        }
+
         val cx = Math.floor(x).toInt() shr 4
         val cz = Math.floor(z).toInt() shr 4
 
@@ -176,17 +286,17 @@ internal class ExpectedDropRegistry(
                     val dy = drop.y - y
                     val dz = drop.z - z
                     val distSq = dx * dx + dy * dy + dz * dz
-                    if (distSq > dropMatchRadiusSq) continue
+                    val allowedDistSq = minOf(dropMatchRadiusSq, drop.matchRadiusSq)
+                    if (distSq > allowedDistSq) continue
                     candidates.add(Candidate(deque, drop, distSq))
                 }
             }
         }
-        if (candidates.isEmpty()) return null
+        if (candidates.isEmpty()) {
+            return if (matchedAny) DropMatch(excess = remaining, sourceContexts = contexts.toList()) else null
+        }
 
         candidates.sortWith(compareBy<Candidate>({ it.distSq }, { -it.drop.createdAt }))
-        var remaining = amount
-        var matchedAny = false
-        val contexts = LinkedHashSet<String>()
         for (c in candidates) {
             if (remaining <= 0) break
             val taken = c.drop.tryConsume(remaining)
@@ -211,11 +321,14 @@ internal class ExpectedDropRegistry(
             }
         }
         val entityCutoff = now - dropWindowMs * 2
+        entityDrops.entries.removeIf { it.value.expiresAt < now || it.value.remaining <= 0 }
         thrownQuantities.entries.removeIf { it.value.seenAt < entityCutoff || it.value.amount.get() <= 0 }
         partialEntityConsumed.entries.removeIf { it.value.seenAt < entityCutoff }
     }
 
     fun chunkCount(): Int = authorizedDrops.size
+
+    fun entityDropCount(): Int = entityDrops.size
 
     fun dropCountInChunk(worldName: String, blockX: Int, blockZ: Int): Int =
         authorizedDrops[chunkKey(worldName, blockX, blockZ)]?.size ?: 0
@@ -270,6 +383,33 @@ internal class ExpectedDropRegistry(
                 existingTarget.seenAt = now
             } else if (thrownQuantities.size < maxTrackedEntities) {
                 thrownQuantities[targetUuid] = ThrownEntry(AtomicInteger(totalThrown), now)
+            }
+        }
+        val sourceDrop = entityDrops.remove(sourceUuid)?.takeIf { it.expiresAt >= now && it.remaining > 0 }
+        if (sourceDrop != null) {
+            entityDrops.compute(targetUuid) { _, existing ->
+                if (existing == null || existing.expiresAt < now || existing.remaining <= 0) {
+                    sourceDrop
+                } else if (existing.material == sourceDrop.material) {
+                    val combined = LinkedHashSet<String>()
+                    existing.sourceContext?.split(", ")?.filter { it.isNotBlank() }?.forEach { combined.add(it) }
+                    sourceDrop.sourceContext?.split(", ")?.filter { it.isNotBlank() }?.forEach { combined.add(it) }
+                    ExpectedDrop(
+                        material = existing.material,
+                        expectedAmount = existing.remaining + sourceDrop.remaining,
+                        worldName = existing.worldName,
+                        x = existing.x,
+                        y = existing.y,
+                        z = existing.z,
+                        sourcePlayer = existing.sourcePlayer ?: sourceDrop.sourcePlayer,
+                        sourceContext = combined.joinToString(", ").ifBlank { null },
+                        createdAt = maxOf(existing.createdAt, sourceDrop.createdAt),
+                        expiresAt = maxOf(existing.expiresAt, sourceDrop.expiresAt),
+                        matchRadiusSq = maxOf(existing.matchRadiusSq, sourceDrop.matchRadiusSq),
+                    )
+                } else {
+                    existing
+                }
             }
         }
     }

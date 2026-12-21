@@ -20,6 +20,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.LongAdder
 import java.util.logging.Level
 import java.util.logging.Logger
 
@@ -201,6 +202,13 @@ class ReflectiveTagStripper(
         deepCopy = { tag -> compoundCopy?.invoke(tag) }
     )
 
+    private val packetsInspected = LongAdder()
+    private val itemsStripped = LongAdder()
+    private val blockEntityTagsStripped = LongAdder()
+    private val fastPathSkips = LongAdder()
+    private val failures = LongAdder()
+    private val unknownPackets = ConcurrentHashMap.newKeySet<String>()
+
     /** Plain-English reasons why concealment is running in degraded mode (empty when fully active). */
     val degradedReasons: List<String> = buildList {
         if (compoundTagClass == null || compoundEntriesField == null || compoundCopy == null) {
@@ -248,9 +256,14 @@ class ReflectiveTagStripper(
         unstrippedUnlessStrict = unstrippedUnlessStrict,
         stripAll = policy.stripAll,
         stripItem = ::stripItem,
-        stripTag = { tag -> nbtStripper.strippedCopy(tag) { policy.matchesKeyName(it, strictNow.get()) } },
+        stripTag = { tag ->
+            nbtStripper.strippedCopy(tag, strict = strictNow.get()) { name, effectiveStrict ->
+                policy.matchesKeyName(name, effectiveStrict)
+            }
+        },
         looksItemBearing = ::looksItemBearing,
         onPacketError = { kind, packetName, cause ->
+            failures.increment()
             val summary = when (kind) {
                 "tag" -> "Could not remove hidden owner marks from block-entity data sent to players, so marks on blocks may be visible in game clients."
                 "bundle" -> "Could not inspect part of a bundled packet sent to players, so hidden owner marks may be visible in game clients."
@@ -260,17 +273,21 @@ class ReflectiveTagStripper(
             logOnce("$kind:$packetName", "$summary (packet: $packetName)", cause)
         },
         onUnknownItemPacket = { packetName ->
+            unknownPackets.add(packetName)
             logOnce(
                 "unknown:$packetName",
                 "This server sends some item data in a packet type this version of BetterAntiDupe does not recognize yet, so hidden owner marks may appear in game clients. (packet: $packetName)"
             )
         },
         onRebuildFailed = { packetName ->
+            failures.increment()
             logOnce(
                 "rebuild:$packetName",
                 "Could not safely copy a packet before removing hidden owner marks, so that packet was sent unchanged and marks may appear in game clients. (packet: $packetName)"
             )
-        }
+        },
+        onPacketInspected = { packetsInspected.increment() },
+        onTagStripped = { blockEntityTagsStripped.increment() }
     )
 
     private fun logOnce(key: String, summary: String, cause: Throwable? = null) {
@@ -408,6 +425,29 @@ class ReflectiveTagStripper(
         handlers[id]?.creative = creative
     }
 
+    override fun status(): TagStripStatus {
+        val injected = handlers.size
+        val exempt = handlers.values.count { it.exempt }
+        val creative = handlers.values.count { it.creative }
+        return TagStripStatus(
+            state = if (degradedReasons.isEmpty()) "active" else "degraded",
+            strictMode = policy.stripAll,
+            fastPathActive = componentsPatch != null && (patchIsEmpty != null || emptyPatchInstance != null),
+            componentFilterActive = patchEntrySet != null,
+            blockEntityStrippingActive = degradedReasons.isEmpty(),
+            injectedPlayers = injected,
+            exemptPlayers = exempt,
+            creativePlayers = creative,
+            packetsInspected = packetsInspected.sum(),
+            itemsStripped = itemsStripped.sum(),
+            blockEntityTagsStripped = blockEntityTagsStripped.sum(),
+            fastPathSkips = fastPathSkips.sum(),
+            failures = failures.sum(),
+            unknownItemPackets = unknownPackets.toSet(),
+            degradedReasons = degradedReasons
+        )
+    }
+
     override fun close() {
         closed = true
         handlers.values.forEach { it.active = false }
@@ -444,6 +484,7 @@ class ReflectiveTagStripper(
                 strictNow.set(policy.stripAll && !creative)
                 rewriter.rewriteOutgoing(msg, 0)
             } catch (e: Throwable) {
+                failures.increment()
                 logOnce("outer", "Could not inspect outgoing packet data sent to a player, so hidden owner marks may appear in game clients.", e)
                 msg
             } finally {
@@ -455,9 +496,13 @@ class ReflectiveTagStripper(
 
     /** @return a fresh NMS item with the offending keys removed, or null if nothing to strip. */
     private fun stripItem(nmsItem: Any): Any? {
-        if (canSkipItem(nmsItem)) return null
+        if (canSkipItem(nmsItem)) {
+            fastPathSkips.increment()
+            return null
+        }
         val bukkit = asBukkitCopy.invoke(null, nmsItem) as ItemStack
         if (!stripBukkitStack(bukkit, 0)) return null
+        itemsStripped.increment()
         return asNMSCopy.invoke(null, bukkit)
     }
 

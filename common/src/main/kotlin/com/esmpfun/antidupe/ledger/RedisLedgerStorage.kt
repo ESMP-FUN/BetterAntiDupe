@@ -29,13 +29,18 @@ class RedisLedgerStorage internal constructor(
     private val connection: StatefulRedisConnection<String, String>,
     private val redis: RedisCoroutinesCommands<String, String>,
     logger: Logger,
-    keyPrefix: String = ""
+    keyPrefix: String = "",
+    pubSubSync: Boolean = true
 ) : LedgerStorage(logger) {
 
     override val backendName: String = "Redis"
     override val sharedBackend: Boolean = true
     private val instanceId: String = UUID.randomUUID().toString()
     private val pfx: String = normalizePrefix(keyPrefix)
+    @Volatile private var eventBusListener: EventBusListener? = null
+    private val eventBus: RedisEventBus? = if (pubSubSync) {
+        RedisEventBus(pfx, instanceId, logger, connection, client) { eventBusListener }
+    } else null
 
     private val keyEntry = "${pfx}ledger:entry:"
     private val keySecret = "${pfx}ledger:secret:"
@@ -52,6 +57,8 @@ class RedisLedgerStorage internal constructor(
     /** Per player, the materials they have a balance key for, so reading them needs no SCAN. */
     private val keyBalanceIndex = "${pfx}ledger:balance-index:"
     private val keyPickup = "${pfx}pickup:"
+    private val keyPendingEnforce = "${pfx}ledger:pending-enforce:"
+    private val keySuspicion = "${pfx}ledger:suspicion"
 
     companion object {
         /** In the index once it was filled from a SCAN, which covers balances written before it existed. */
@@ -151,7 +158,7 @@ class RedisLedgerStorage internal constructor(
         suspend fun create(
             host: String, port: Int, password: String?, database: Int,
             timeoutSeconds: Long, logger: Logger, username: String? = null, tls: Boolean = false,
-            keyPrefix: String = ""
+            keyPrefix: String = "", pubSubSync: Boolean = true
         ): RedisLedgerStorage {
             val cmdTimeout = java.time.Duration.ofSeconds(timeoutSeconds.coerceAtLeast(1))
             val normalizedPrefix = normalizePrefix(keyPrefix)
@@ -191,7 +198,7 @@ class RedisLedgerStorage internal constructor(
                             " never deletes ledger records or the shared mark-signing key when memory fills up."
                     )
                 }
-                return RedisLedgerStorage(client, connection, coroutines, logger, normalizedPrefix)
+                return RedisLedgerStorage(client, connection, coroutines, logger, normalizedPrefix, pubSubSync)
             } catch (t: Throwable) {
                 runCatching { connection?.close() }
                 runCatching { client.shutdown(100, 500, TimeUnit.MILLISECONDS) }
@@ -309,7 +316,188 @@ class RedisLedgerStorage internal constructor(
         return redis.get(key) ?: candidate
     }
 
+    override suspend fun readSharedValue(name: String): String? =
+        redis.get(keySecret + name)
+
+    override suspend fun writeSharedValue(name: String, value: String) {
+        redis.set(keySecret + name, value)
+    }
+
+    override fun setEventBusListener(listener: EventBusListener?) {
+        eventBusListener = listener
+    }
+
+    override suspend fun publishAlertEvent(alert: DupeAlert) {
+        eventBus?.publishAlert(alert)
+    }
+
+    override suspend fun publishSuspicionEvent(record: SuspicionRecord?, playerId: UUID) {
+        eventBus?.publishSuspicion(playerId, record)
+    }
+
+    override suspend fun publishKeyringEvent() {
+        eventBus?.publishKeyringUpdate()
+    }
+
+    override suspend fun savePendingEnforcement(record: PendingEnforcement) {
+        val key = keyPendingEnforce + record.playerId
+        val existingRaw = redis.hget(key, record.material.name)
+        val merged = if (existingRaw != null) {
+            val prev = runCatching { JSONObject(existingRaw) }.getOrNull()
+            if (prev != null) {
+                val prevSev = runCatching { Severity.valueOf(prev.optString("severity", "HIGH")) }.getOrDefault(Severity.HIGH)
+                record.copy(
+                    wanted = maxOf(prev.optInt("wanted", 0), record.wanted),
+                    severity = if (prevSev.ordinal > record.severity.ordinal) prevSev else record.severity,
+                    createdAt = maxOf(prev.optLong("createdAt", 0L), record.createdAt)
+                )
+            } else record
+        } else record
+        val json = JSONObject()
+            .put("playerName", merged.playerName)
+            .put("wanted", merged.wanted)
+            .put("severity", merged.severity.name)
+            .put("messageKey", merged.messageKey)
+            .put("createdAt", merged.createdAt)
+            .toString()
+        redis.hset(key, merged.material.name, json)
+        redis.expire(key, 86_400L)
+    }
+
+    override suspend fun getPendingEnforcements(player: UUID): List<PendingEnforcement> {
+        val key = keyPendingEnforce + player
+        val items = redis.hgetall(key).toList()
+        return items.mapNotNull { kv ->
+            val raw = kv.getValueOrElse(null) ?: return@mapNotNull null
+            val mat = LedgerEntry.materialOrNull(kv.key) ?: return@mapNotNull null
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@mapNotNull null
+            val sev = runCatching { Severity.valueOf(obj.optString("severity", "HIGH")) }.getOrDefault(Severity.HIGH)
+            PendingEnforcement(
+                playerId = player,
+                playerName = obj.optString("playerName", player.toString()),
+                material = mat,
+                wanted = obj.optInt("wanted", 0),
+                severity = sev,
+                messageKey = obj.optString("messageKey", ""),
+                createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+            )
+        }
+    }
+
+    override suspend fun deletePendingEnforcement(player: UUID, material: Material) {
+        redis.hdel(keyPendingEnforce + player, material.name)
+    }
+
+    override suspend fun clearPendingEnforcements(player: UUID) {
+        redis.del(keyPendingEnforce + player)
+    }
+
+    override suspend fun saveSuspicionRecord(record: SuspicionRecord) {
+        val json = JSONObject()
+            .put("floor", record.floor)
+            .put("lastFloorBump", record.lastFloorBump)
+            .put("confirmed", record.confirmed)
+            .put("confirmedBy", record.confirmedBy ?: JSONObject.NULL)
+            .put("confirmedAt", record.confirmedAt)
+            .put("expiresAt", record.expiresAt)
+            .put("reason", record.reason ?: JSONObject.NULL)
+            .toString()
+        redis.hset(keySuspicion, record.playerId.toString(), json)
+    }
+
+    override suspend fun loadSuspicionRecord(player: UUID): SuspicionRecord? {
+        val raw = redis.hget(keySuspicion, player.toString()) ?: return null
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        return RedisEventBus.decodeSuspicion(player, obj)
+    }
+
+    override suspend fun loadAllSuspicionRecords(): List<SuspicionRecord> {
+        val all = redis.hgetall(keySuspicion).toList()
+        return all.mapNotNull { kv ->
+            val raw = kv.getValueOrElse(null) ?: return@mapNotNull null
+            val id = runCatching { UUID.fromString(kv.key) }.getOrNull() ?: return@mapNotNull null
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@mapNotNull null
+            RedisEventBus.decodeSuspicion(id, obj)
+        }
+    }
+
+    override suspend fun deleteSuspicionRecord(player: UUID) {
+        redis.hdel(keySuspicion, player.toString())
+    }
+
+    override suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult {
+        val players = getTrackedPlayers()
+        var playersCompacted = 0
+        var entriesPruned = 0
+        val archiveLines = ArrayList<String>()
+
+        for (player in players) {
+            val chainKey = "${keyPlayerEntries}$player:chain"
+            val entriesKey = "${keyPlayerEntries}$player:entries"
+            val ids = redis.lrange(chainKey, 0, -1).toList()
+            if (ids.isEmpty()) continue
+            val entries = fetchEntriesBatched(ids)
+            val prefix = entries.takeWhile { it.timestamp < cutoffMs }
+            val prunable = prefix.filterNot { it.isChainReset() }
+            if (prunable.isEmpty()) continue
+
+            val lastPruned = prunable.last()
+            val remaining = entries.filterNot { e -> prunable.any { it.id == e.id } }
+            val firstRemainingIsReset = remaining.firstOrNull()?.isChainReset() == true
+            val removeCount = prefix.size
+            val idsToUnlink = prunable.map { "$keyEntry${it.id}" }.toTypedArray()
+
+            if (!firstRemainingIsReset) {
+                val checkpoint = LedgerEntry.create(
+                    player = player,
+                    action = LedgerAction.CHAIN_RESET,
+                    material = Material.AIR,
+                    quantity = 0,
+                    metadata = LedgerMetadata(notes = "COMPACT:pruned=${prunable.size}|prefixTip=${lastPruned.hash}"),
+                    prevHash = null
+                )
+                redis.set("$keyEntry${checkpoint.id}", checkpoint.toJson())
+                redis.ltrim(chainKey, removeCount.toLong(), -1L)
+                redis.lpush(chainKey, checkpoint.id.toString())
+                redis.zadd(entriesKey, checkpoint.timestamp.toDouble(), checkpoint.id.toString())
+                if (remaining.isEmpty()) {
+                    val tipJson = JSONObject()
+                        .put("lastEntryId", checkpoint.id.toString())
+                        .put("lastHash", checkpoint.hash)
+                        .put("timestamp", checkpoint.timestamp)
+                        .toString()
+                    redis.set("$keyPlayerTip$player", tipJson)
+                }
+            } else {
+                val keepFrom = entries.indexOfFirst { it.id == remaining.first().id }.coerceAtLeast(0)
+                redis.ltrim(chainKey, keepFrom.toLong(), -1L)
+            }
+            @Suppress("DEPRECATION")
+            connection.async().zremrangebyscore(entriesKey, Range.create(Double.NEGATIVE_INFINITY, (cutoffMs - 1).toDouble())).await()
+            if (idsToUnlink.isNotEmpty()) {
+                for (chunk in idsToUnlink.toList().chunked(500)) {
+                    redis.unlink(*chunk.toTypedArray())
+                }
+            }
+            if (archiveDir != null) {
+                prunable.forEach { archiveLines.add(it.toJson()) }
+            }
+            playersCompacted++
+            entriesPruned += prunable.size
+        }
+        val archiveFile = if (archiveDir != null && archiveLines.isNotEmpty()) {
+            archiveDir.mkdirs()
+            val file = java.io.File(archiveDir, "ledger-archive-${System.currentTimeMillis()}.jsonl.gz")
+            java.util.zip.GZIPOutputStream(file.outputStream().buffered()).bufferedWriter(Charsets.UTF_8).use { writer ->
+                archiveLines.forEach { line -> writer.write(line); writer.newLine() }
+            }
+            file
+        } else null
+        return CompactionResult(playersCompacted, entriesPruned, archiveFile)
+    }
+
     override fun close() {
+        runCatching { eventBus?.close() }
         try { connection.close() } catch (e: Exception) { logger.warning("[Ledger] connection close: ${e.message}") }
         try { client.shutdown(100, 500, TimeUnit.MILLISECONDS) } catch (e: Exception) { logger.warning("[Ledger] client shutdown: ${e.message}") }
     }

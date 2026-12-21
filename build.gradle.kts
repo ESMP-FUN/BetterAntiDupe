@@ -60,7 +60,7 @@ allprojects {
         maven("https://repo.papermc.io/repository/maven-public/")
         maven("https://hub.spigotmc.org/nexus/content/repositories/snapshots/")
         maven("https://jitpack.io") {
-            content { includeGroup("com.github.darkstarworks.PluginPulse") }
+            content { includeGroup("com.github.ESMP-FUN.PluginPulse") }
         }
         maven("https://repo.faststats.dev/releases") {
             content { includeGroupByRegex("dev\\.faststats.*") }
@@ -130,7 +130,7 @@ project(":common") {
         "compileOnly"("org.xerial:sqlite-jdbc:3.49.1.0")
         "implementation"("org.json:json:20260814")
         // Update checking and verified install staging. Falls back to plain text without Adventure.
-        "implementation"("com.github.darkstarworks.PluginPulse:pluginpulse-core:v0.8.0")
+        "implementation"("com.github.ESMP-FUN.PluginPulse:pluginpulse-core:v0.13.0")
         // Anonymous usage metrics and error reporting (both on by default, switchable in config.yml).
         "implementation"("dev.faststats.metrics:bukkit:0.33.0")
     }

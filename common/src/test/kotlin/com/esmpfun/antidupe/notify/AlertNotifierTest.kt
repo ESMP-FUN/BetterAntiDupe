@@ -155,4 +155,49 @@ class AlertNotifierTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `generic webhook includes server name, digest payload, and HMAC signature headers`() = runBlocking {
+        val cfg = YamlConfiguration().apply {
+            set("server_name", "survival-1")
+            set("generic.enabled", true)
+            set("generic.url", "https://example.invalid/hook")
+            set("generic.signing_secret", "top-secret-key")
+        }
+        val logger = CapturingLogger()
+        val capturedHeaders = CopyOnWriteArrayList<Map<String, String>>()
+        val capturedBodies = CopyOnWriteArrayList<String>()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val notifier = AlertNotifier(
+                config = cfg,
+                scope = scope,
+                logger = logger,
+                clock = { 1_700_000_000_000L },
+                httpPostWithHeaders = { _, body, headers ->
+                    capturedBodies.add(body)
+                    capturedHeaders.add(headers)
+                    AlertNotifier.HttpOutcome(200)
+                }
+            )
+            val alert = sampleAlert()
+            notifier.handle(alert)
+            delay(200)
+
+            assertEquals(1, capturedBodies.size)
+            val payload = JSONObject(capturedBodies.single())
+            assertEquals("survival-1", payload.getString("server"))
+            val headers = capturedHeaders.single()
+            assertEquals("1700000000", headers["X-BetterAntiDupe-Timestamp"])
+            assertTrue(headers["X-BetterAntiDupe-Signature"]?.startsWith("sha256=") == true)
+
+            val digest = JSONObject(notifier.genericDigestPayload(listOf(AlertNotifier.DigestItem(alert, 2)), totalSuppressed = 2))
+            assertEquals("DIGEST", digest.getString("type"))
+            assertEquals("survival-1", digest.getString("server"))
+            assertEquals(2, digest.getInt("suppressedRepeats"))
+            assertEquals(1, digest.getJSONArray("alerts").length())
+        } finally {
+            scope.cancel()
+        }
+    }
 }

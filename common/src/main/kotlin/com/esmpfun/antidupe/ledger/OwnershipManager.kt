@@ -29,7 +29,7 @@ class OwnershipManager(
     private val plugin: Plugin,
     primaryKey: NamespacedKey? = null,
     legacyKeys: List<NamespacedKey> = emptyList(),
-    private val signer: MarkSigner? = null,
+    @Volatile private var signer: MarkSigner? = null,
     private val acceptUnsigned: Boolean = true,
 ) {
 
@@ -59,6 +59,37 @@ class OwnershipManager(
         internal const val MAX_RECURSION_DEPTH = 10
         internal const val MAX_CONTAINER_STACKS = 4_096
         internal const val MAX_INVENTORY_STACKS = 16_384
+        internal const val MAX_UNKNOWN_KEY_IDS = 64
+
+        /** Plain-English readiness hints derived from runtime mark diagnostics. */
+        fun evaluateReadinessGuidance(diag: MarkDiagnostics): List<String> = buildList {
+            val noLegacySeen = diag.unsignedAccepted == 0L && diag.v1Verified == 0L && diag.legacyPdcRead == 0L
+            if (noLegacySeen && (diag.trustsUnsigned || diag.acceptsV1)) {
+                add("No unsigned, v1, or legacy-key marks seen since startup; safe to tighten unsigned_marks and accept_v1_marks to IGNORE.")
+            } else {
+                if (diag.unsignedAccepted > 0L && diag.trustsUnsigned) {
+                    add("Still seeing unsigned marks (${diag.unsignedAccepted} accepted); wait until they settle before setting unsigned_marks to IGNORE.")
+                }
+                if (diag.v1Verified > 0L && diag.acceptsV1) {
+                    add("Still upgrading v1 marks (${diag.v1Verified} verified); keep accept_v1_marks enabled until counts reach zero.")
+                }
+                if (diag.legacyPdcRead > 0L) {
+                    add("Still reading old PDC key names (${diag.legacyPdcRead} seen); keep legacy_keys configured until migration finishes.")
+                }
+            }
+            when {
+                diag.unknownKeyIds.size == 1 -> {
+                    val (id, count) = diag.unknownKeyIds.entries.first()
+                    add("Seen $count item(s) with unknown key '$id'; copy mark-signing.key from the server using key '$id' if you run multiple servers.")
+                }
+                diag.unknownKeyIds.size > 1 -> {
+                    add("Seen ${diag.unknownKeyIds.size} distinct unknown key IDs (${diag.otherKeySeen} total); investigate possible forgery probing or unsynced servers.")
+                }
+            }
+            if (diag.retiredKeySeen > 0L) {
+                add("Seen ${diag.retiredKeySeen} item(s) carrying an intentionally retired key.")
+            }
+        }
 
         internal fun safeMultiply(a: Int, b: Int): Int {
             if (a <= 0 || b <= 0) return 0
@@ -109,7 +140,22 @@ class OwnershipManager(
         }
     }
 
-    enum class MarkState { NONE, SIGNED, UNSIGNED, FORGED, OTHER_KEY }
+    data class MarkDiagnostics(
+        val resigned: Long,
+        val forgedReported: Long,
+        val unsignedAccepted: Long,
+        val unsignedRejected: Long,
+        val v1Verified: Long,
+        val transmutedVerified: Long,
+        val legacyPdcRead: Long,
+        val otherKeySeen: Long,
+        val retiredKeySeen: Long,
+        val unknownKeyIds: Map<String, Long>,
+        val trustsUnsigned: Boolean,
+        val acceptsV1: Boolean
+    )
+
+    enum class MarkState { NONE, SIGNED, UNSIGNED, FORGED, OTHER_KEY, RETIRED_KEY }
 
     /** [claimed] is whoever the mark names; [trusted] is that owner only when the mark is believed. */
     class Mark(val state: MarkState, val claimed: UUID?, val trusted: UUID?, val outdated: Boolean = false)
@@ -135,7 +181,14 @@ class OwnershipManager(
     val signing: Boolean get() = signer != null
     val signingKeyId: String? get() = signer?.currentKeyId
     val previousSigningKeys: Int get() = signer?.previousKeyCount ?: 0
+    val previousSigningKeyIds: List<String> get() = signer?.previousKeyIds ?: emptyList()
+    val retiredSigningKeyIds: Set<String> get() = signer?.retiredIds ?: emptySet()
     val trustsUnsigned: Boolean get() = signer == null || acceptUnsigned
+    val acceptsV1: Boolean get() = signer?.acceptV1 ?: false
+
+    fun updateSigner(next: MarkSigner) {
+        signer = next
+    }
 
     /** A faked mark is about to be replaced: (the player it now goes to, who the mark claimed, the item). */
     @Volatile var onForgedMark: ((UUID, UUID, ItemStack) -> Unit)? = null
@@ -143,9 +196,46 @@ class OwnershipManager(
     /** A mark signed with a key this server does not have; usually a missing copy of the key file. */
     @Volatile var onOtherKey: (() -> Unit)? = null
 
+    /** Detailed callback for unknown keys: (keyId, material). */
+    @Volatile var onOtherKeyDetail: ((String, Material) -> Unit)? = null
+
     val resigned = java.util.concurrent.atomic.AtomicLong()
     /** Stacks with a fake mark that staff were told about. */
     val forgedReported = java.util.concurrent.atomic.AtomicLong()
+    val unsignedAccepted = java.util.concurrent.atomic.AtomicLong()
+    val unsignedRejected = java.util.concurrent.atomic.AtomicLong()
+    val v1Verified = java.util.concurrent.atomic.AtomicLong()
+    val transmutedVerified = java.util.concurrent.atomic.AtomicLong()
+    val legacyPdcRead = java.util.concurrent.atomic.AtomicLong()
+    val otherKeySeen = java.util.concurrent.atomic.AtomicLong()
+    val retiredKeySeen = java.util.concurrent.atomic.AtomicLong()
+    private val unknownKeyIds = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+
+    fun diagnostics(): MarkDiagnostics = MarkDiagnostics(
+        resigned = resigned.get(),
+        forgedReported = forgedReported.get(),
+        unsignedAccepted = unsignedAccepted.get(),
+        unsignedRejected = unsignedRejected.get(),
+        v1Verified = v1Verified.get(),
+        transmutedVerified = transmutedVerified.get(),
+        legacyPdcRead = legacyPdcRead.get(),
+        otherKeySeen = otherKeySeen.get(),
+        retiredKeySeen = retiredKeySeen.get(),
+        unknownKeyIds = unknownKeyIds.mapValues { it.value.get() },
+        trustsUnsigned = trustsUnsigned,
+        acceptsV1 = acceptsV1
+    )
+
+    private fun recordUnknownKey(keyId: String) {
+        val normalized = keyId.lowercase()
+        unknownKeyIds[normalized]?.let {
+            it.incrementAndGet()
+            return
+        }
+        if (unknownKeyIds.size < MAX_UNKNOWN_KEY_IDS) {
+            unknownKeyIds.computeIfAbsent(normalized) { java.util.concurrent.atomic.AtomicLong() }.incrementAndGet()
+        }
+    }
 
     fun readMark(item: ItemStack): Mark {
         if (item.type.isAir || !item.hasItemMeta()) return NO_MARK
@@ -160,20 +250,47 @@ class OwnershipManager(
             for ((i, key) in legacyOwnerKeys.withIndex()) {
                 raw = pdc.get(key, PersistentDataType.STRING) ?: continue
                 sigKey = legacySigKeys[i]
+                legacyPdcRead.incrementAndGet()
                 break
             }
         }
         if (raw == null) return NO_MARK
         val owner = try { UUID.fromString(raw) } catch (e: IllegalArgumentException) { return NO_MARK }
-        val signer = signer ?: return Mark(MarkState.SIGNED, owner, owner)
+        val activeSigner = signer ?: return Mark(MarkState.SIGNED, owner, owner)
         val signature = pdc.get(sigKey, PersistentDataType.STRING)
-            ?: return Mark(MarkState.UNSIGNED, owner, if (acceptUnsigned) owner else null)
-        return when (signer.verify(owner, material, signature)) {
-            MarkSigner.Verdict.VALID -> Mark(MarkState.SIGNED, owner, owner, signer.isOutdatedMaterialBound(signature))
-            MarkSigner.Verdict.FORGED -> transmuted(signer, owner, material, signature) ?: Mark(MarkState.FORGED, owner, null)
+        if (signature == null) {
+            if (acceptUnsigned) {
+                unsignedAccepted.incrementAndGet()
+                return Mark(MarkState.UNSIGNED, owner, owner)
+            }
+            unsignedRejected.incrementAndGet()
+            return Mark(MarkState.UNSIGNED, owner, null)
+        }
+        return when (activeSigner.verify(owner, material, signature)) {
+            MarkSigner.Verdict.VALID -> {
+                if (activeSigner.isV1Signature(signature)) v1Verified.incrementAndGet()
+                Mark(MarkState.SIGNED, owner, owner, activeSigner.isOutdatedMaterialBound(signature))
+            }
+            MarkSigner.Verdict.FORGED -> {
+                val tx = transmuted(activeSigner, owner, material, signature)
+                if (tx != null) {
+                    transmutedVerified.incrementAndGet()
+                    tx
+                } else {
+                    Mark(MarkState.FORGED, owner, null)
+                }
+            }
             MarkSigner.Verdict.OTHER_KEY -> {
+                otherKeySeen.incrementAndGet()
+                val keyId = activeSigner.extractKeyId(signature) ?: "unknown"
+                recordUnknownKey(keyId)
+                onOtherKeyDetail?.invoke(keyId, material)
                 onOtherKey?.invoke()
                 Mark(MarkState.OTHER_KEY, owner, null)
+            }
+            MarkSigner.Verdict.RETIRED_KEY -> {
+                retiredKeySeen.incrementAndGet()
+                Mark(MarkState.RETIRED_KEY, owner, null)
             }
         }
     }
@@ -232,6 +349,53 @@ class OwnershipManager(
         }
         writeMark(pdc, owner, item.type)
         item.itemMeta = meta
+    }
+
+    /**
+     * Marks [item] and every nested stack inside containers, bundles, and sulfur cube buckets
+     * as owned by [owner], bounded by [MAX_RECURSION_DEPTH] and [MAX_CONTAINER_STACKS].
+     */
+    fun setOwnerDeep(item: ItemStack, owner: UUID) {
+        val budget = ScanBudget(MAX_CONTAINER_STACKS)
+        setOwnerDeepRecursive(item, owner, depth = 0, budget = budget)
+        noteTruncation(budget, "setOwnerDeep")
+    }
+
+    private fun setOwnerDeepRecursive(stack: ItemStack, owner: UUID, depth: Int, budget: ScanBudget): Boolean {
+        if (stack.type.isAir || depth >= MAX_RECURSION_DEPTH || !budget.tryConsume()) return false
+        val meta = stack.itemMeta ?: return false
+        val pdc = meta.persistentDataContainer
+        if (signer != null) {
+            val previous = readMark(pdc, stack.type)
+            if (previous.state == MarkState.FORGED && previous.claimed != null) {
+                onForgedMark?.invoke(owner, previous.claimed, stack.clone())
+            }
+        }
+        writeMark(pdc, owner, stack.type)
+        return mutateHolderWithChildren(
+            holder = stack,
+            meta = meta,
+            metaAlreadyChanged = true,
+            childDepth = depth + 1,
+            budget = budget,
+            onChild = { inner, childDepth -> setOwnerDeepRecursive(inner, owner, childDepth, budget) }
+        )
+    }
+
+    /** Counts every tracked material carried in [item] including nested container/bundle/sulfur cube contents. */
+    fun collectTrackedCountsDeep(item: ItemStack, tracked: Set<Material>): Map<Material, Int> {
+        val counts = LinkedHashMap<Material, Int>()
+        val budget = ScanBudget(MAX_CONTAINER_STACKS)
+        walkStackReadOnly(item, depth = 0, budget = budget) { stack, _, multiplier ->
+            if (stack.type in tracked) {
+                val qty = safeMultiply(stack.amount, multiplier)
+                if (qty > 0) {
+                    counts[stack.type] = (counts[stack.type] ?: 0) + qty
+                }
+            }
+        }
+        noteTruncation(budget, "collectTrackedCountsDeep")
+        return counts
     }
 
     private fun writeMark(pdc: PersistentDataContainer, owner: UUID, material: Material) {
@@ -762,8 +926,8 @@ class OwnershipManager(
                         // Leave the fake mark untouched for staff/reconciliation instead of laundering it.
                         if (mark.claimed != null) onForgedMark?.invoke(owner, mark.claimed, inner.clone())
                     }
-                    mark.state == MarkState.OTHER_KEY -> {
-                        // Unknown-key marks stay untouched so they are not silently signed as ours.
+                    mark.state == MarkState.OTHER_KEY || mark.state == MarkState.RETIRED_KEY -> {
+                        // Unknown-key and retired-key marks stay untouched so they are not silently signed as ours.
                     }
                     mark.state == MarkState.UNSIGNED && mark.trusted == null -> {
                         // Rejected unsigned marks stay untouched.

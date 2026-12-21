@@ -30,6 +30,113 @@ class MemoryLedgerStorage(
     override suspend fun sharedSecret(name: String, candidate: String): String =
         sharedSecrets?.putIfAbsent(name, candidate) ?: candidate
 
+    override suspend fun readSharedValue(name: String): String? =
+        sharedSecrets?.get(name)
+
+    override suspend fun writeSharedValue(name: String, value: String) {
+        sharedSecrets?.set(name, value)
+    }
+
+    private val pendingEnforcements = ConcurrentHashMap<Pair<UUID, Material>, PendingEnforcement>()
+    private val suspicionRecords = ConcurrentHashMap<UUID, SuspicionRecord>()
+
+    override suspend fun savePendingEnforcement(record: PendingEnforcement) {
+        pendingEnforcements.compute(record.playerId to record.material) { _, existing ->
+            if (existing == null) record
+            else record.copy(
+                wanted = maxOf(existing.wanted, record.wanted),
+                severity = if (existing.severity.ordinal > record.severity.ordinal) existing.severity else record.severity
+            )
+        }
+    }
+
+    override suspend fun getPendingEnforcements(player: UUID): List<PendingEnforcement> =
+        pendingEnforcements.values.filter { it.playerId == player }
+
+    override suspend fun deletePendingEnforcement(player: UUID, material: Material) {
+        pendingEnforcements.remove(player to material)
+    }
+
+    override suspend fun clearPendingEnforcements(player: UUID) {
+        pendingEnforcements.keys.removeIf { it.first == player }
+    }
+
+    override suspend fun prunePendingEnforcements(olderThanMs: Long) {
+        val cutoff = System.currentTimeMillis() - olderThanMs
+        pendingEnforcements.entries.removeIf { it.value.createdAt < cutoff }
+    }
+
+    override suspend fun saveSuspicionRecord(record: SuspicionRecord) {
+        suspicionRecords[record.playerId] = record
+    }
+
+    override suspend fun loadSuspicionRecord(player: UUID): SuspicionRecord? = suspicionRecords[player]
+
+    override suspend fun loadAllSuspicionRecords(): List<SuspicionRecord> = suspicionRecords.values.toList()
+
+    override suspend fun deleteSuspicionRecord(player: UUID) {
+        suspicionRecords.remove(player)
+    }
+
+    override suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult {
+        var playersCompacted = 0
+        var entriesPruned = 0
+        val archivedLines = ArrayList<String>()
+        for (player in byPlayer.keys.toList()) {
+            lockFor(player).withLock {
+                val list = byPlayer[player] ?: return@withLock
+                val (oldEntries, kept) = synchronized(list) {
+                    val prefix = list.takeWhile { it.timestamp < cutoffMs }
+                    val prunable = prefix.filterNot { it.isChainReset() }
+                    if (prunable.isEmpty()) return@withLock
+                    val oldIds = prunable.mapTo(HashSet()) { it.id }
+                    val remaining = list.filter { it.id !in oldIds }.toMutableList()
+                    val firstRemainingIsReset = remaining.firstOrNull()?.isChainReset() == true
+                    val lastPruned = prunable.last()
+                    if (!firstRemainingIsReset) {
+                        val checkpoint = LedgerEntry.create(
+                            player = player,
+                            action = LedgerAction.CHAIN_RESET,
+                            material = Material.AIR,
+                            quantity = 0,
+                            metadata = LedgerMetadata(notes = "COMPACT:pruned=${prunable.size}|prefixTip=${lastPruned.hash}"),
+                            prevHash = null
+                        )
+                        // Remove any earlier reset markers in the pruned prefix so checkpoint sits cleanly at index 0.
+                        while (remaining.isNotEmpty() && remaining.first().isChainReset() && remaining.first().timestamp < cutoffMs) {
+                            entries.remove(remaining.removeFirst().id)
+                        }
+                        remaining.add(0, checkpoint)
+                        entries[checkpoint.id] = checkpoint
+                        if (remaining.size == 1) {
+                            playerTips[player] = ChainTip(checkpoint.id, checkpoint.hash, checkpoint.timestamp)
+                            globalTip.set(ChainTip(checkpoint.id, checkpoint.hash, checkpoint.timestamp))
+                        }
+                    }
+                    list.clear()
+                    list.addAll(remaining)
+                    prunable to remaining
+                }
+                for (old in oldEntries) entries.remove(old.id)
+                if (archiveDir != null) {
+                    oldEntries.forEach { archivedLines.add(it.toJson()) }
+                }
+                if (kept.isEmpty()) playerTips.remove(player)
+                playersCompacted++
+                entriesPruned += oldEntries.size
+            }
+        }
+        val archiveFile = if (archiveDir != null && archivedLines.isNotEmpty()) {
+            archiveDir.mkdirs()
+            val file = java.io.File(archiveDir, "ledger-archive-${System.currentTimeMillis()}.jsonl.gz")
+            java.util.zip.GZIPOutputStream(file.outputStream().buffered()).bufferedWriter(Charsets.UTF_8).use { writer ->
+                archivedLines.forEach { line -> writer.write(line); writer.newLine() }
+            }
+            file
+        } else null
+        return CompactionResult(playersCompacted, entriesPruned, archiveFile)
+    }
+
     private val entries = ConcurrentHashMap<UUID, LedgerEntry>()
     private val byPlayer = ConcurrentHashMap<UUID, MutableList<LedgerEntry>>()
     private val balances = ConcurrentHashMap<UUID, ConcurrentHashMap<Material, AtomicInteger>>()

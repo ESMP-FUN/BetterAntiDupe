@@ -24,7 +24,10 @@ class AdpCommand(
     private var enforcement: EnforcementService? = null
     var onReload: (() -> List<String>)? = null
     var onTestAlert: ((CommandSender) -> Unit)? = null
+    var onUpdate: ((CommandSender, Array<String>) -> Unit)? = null
+    var updateTabComplete: ((Array<String>) -> List<String>)? = null
     var serverWarningsProvider: (() -> List<String>)? = null
+    var tagStripStatusProvider: (() -> com.esmpfun.antidupe.net.TagStripStatus?)? = null
     var setup: SetupCommand? = null
 
     private val support = CommandSupport(
@@ -34,13 +37,14 @@ class AdpCommand(
         chainOfCustody = { chainOfCustody },
         enforcement = { enforcement },
         serverWarnings = { serverWarningsProvider?.invoke().orEmpty() },
+        tagStripStatus = { tagStripStatusProvider?.invoke() },
         commandCooldownMs = commandCooldownMs,
         clock = clock
     )
 
     private val queryCommands = LedgerQueryCommands(support)
     private val actionCommands = LedgerActionCommands(support)
-    private val adminCommands = AdminCommands(support, { onReload }, { onTestAlert })
+    private val adminCommands = AdminCommands(support, { onReload }, { onTestAlert }, { onUpdate })
 
     private val ledgerSubcommands: List<LedgerSubcommand> =
         queryCommands.subcommands() + actionCommands.subcommands()
@@ -66,7 +70,17 @@ class AdpCommand(
             "setup" -> setup?.execute(sender, args.drop(1))
                 ?: sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
             "reload" -> if (support.requireAdmin(sender)) adminCommands.reload(sender)
-            "marks" -> if (support.requireAdmin(sender)) adminCommands.showMarks(sender)
+            "status" -> if (support.requireLedgerPerm(sender, "antidupe.ledger.view")) {
+                val coc = chainOfCustody ?: run {
+                    sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+                    return true
+                }
+                queryCommands.showStatus(sender, coc)
+            }
+            "stats" -> if (support.requireLedgerPerm(sender, "antidupe.ledger.view")) adminCommands.showStats(sender)
+            "diag" -> if (support.requireLedgerPerm(sender, "antidupe.ledger.view")) adminCommands.showDiag(sender, args)
+            "backup" -> if (support.requireAdmin(sender)) adminCommands.backup(sender, args.getOrNull(1))
+            "marks" -> if (support.requireAdmin(sender)) adminCommands.showMarks(sender, args)
             "fixstacks" -> if (support.requireAdmin(sender)) adminCommands.fixStacks(sender, args.getOrNull(1))
             "test" -> if (support.requireAdmin(sender)) adminCommands.test(sender, args)
             "help", "?" -> adminCommands.showHelp(sender)
@@ -80,7 +94,8 @@ class AdpCommand(
         if (args.size == 1) {
             val subs = mutableListOf<String>()
             if (support.hasAnyLedgerPermission(sender) && chainOfCustody != null) subs.add("ledger")
-            if (sender.hasPermission("antidupe.admin")) subs.addAll(listOf("fixstacks", "marks", "reload", "test"))
+            if (sender.hasPermission("antidupe.ledger.view")) subs.addAll(listOf("diag", "stats", "status"))
+            if (sender.hasPermission("antidupe.admin")) subs.addAll(listOf("backup", "fixstacks", "marks", "reload", "test"))
             if (sender.hasPermission("antidupe.admin.update")) subs.add("update")
             if (sender.hasPermission(SetupReminderService.PERMISSION)) subs.add("setup")
             subs.add("help")
@@ -94,12 +109,33 @@ class AdpCommand(
         if (args.size == 2 && args[0].lowercase() == "test" && sender.hasPermission("antidupe.admin")) {
             return listOf("alert").filter { it.startsWith(args[1].lowercase()) }
         }
+        if (args.size == 2 && args[0].lowercase() == "diag" && sender.hasPermission("antidupe.ledger.view")) {
+            return listOf("hoppers").filter { it.startsWith(args[1].lowercase()) }
+        }
+        if (args[0].lowercase() == "marks" && sender.hasPermission("antidupe.admin")) {
+            val coc = chainOfCustody
+            return when (args.size) {
+                2 -> listOf("rotate", "retire").filter { it.startsWith(args[1].lowercase()) }
+                3 -> when (args[1].lowercase()) {
+                    "rotate" -> listOf("confirm").filter { it.startsWith(args[2].lowercase()) }
+                    "retire" -> coc?.ownershipManager?.previousSigningKeyIds.orEmpty()
+                        .filter { it.startsWith(args[2].lowercase()) }
+                    else -> emptyList()
+                }
+                4 -> if (args[1].lowercase() == "retire") {
+                    listOf("confirm").filter { it.startsWith(args[3].lowercase()) }
+                } else emptyList()
+                else -> emptyList()
+            }
+        }
         if (args.size == 2 && args[0].lowercase() == "fixstacks" && sender.hasPermission("antidupe.admin")) {
             return support.onlineNames(sender, args[1])
         }
         if (args.size >= 2 && args[0].lowercase() == "update") {
             if (!sender.hasPermission("antidupe.admin.update")) return emptyList()
-            if (args.size == 2) return listOf("check", "download", "restore", "status")
+            val tail = args.copyOfRange(1, args.size).map { it }.toTypedArray()
+            updateTabComplete?.let { return it(tail) }
+            if (args.size == 2) return listOf("check", "download", "ignore", "unignore", "restore", "status", "plus")
                 .filter { it.startsWith(args[1].lowercase()) }
             return emptyList()
         }

@@ -346,4 +346,85 @@ class EnforcementServiceTest {
             h.close()
         }
     }
+
+    @Test
+    fun `escalation ladder dispatches command only when items were actually removed and substitutes placeholders`() = runBlocking {
+        val alice = UUID.randomUUID()
+        val slots = arrayOfNulls<ItemStack>(41)
+        val commands = CopyOnWriteArrayList<String>()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val logger = CapturingLogger()
+        val plugin = proxy<Plugin> { m, _ ->
+            when (m) {
+                "getName" -> "BetterAntiDupe"
+                "isEnabled" -> true
+                "getLogger" -> logger
+                else -> null
+            }
+        }
+        val ownership = OwnershipManager(plugin, primaryKey = NamespacedKey("antidupepro", "adp_owner"), acceptUnsigned = true)
+        val scheduler = PlatformScheduler(
+            plugin,
+            object : PlatformScheduler.Backend {
+                override val isFolia = false
+                override val platformName = "Paper"
+                override fun ownsMainThread() = true
+                override fun ownsEntity(entity: Entity) = true
+                override fun ownsLocation(location: Location) = true
+                override fun scheduleMain(plugin: Plugin, task: Runnable) = task.run()
+                override fun scheduleEntity(plugin: Plugin, entity: Entity, task: Runnable, onRetired: Runnable?) = run { task.run(); true }
+                override fun scheduleEntityLater(plugin: Plugin, entity: Entity, delayTicks: Long, task: Runnable, onRetired: Runnable?) = true
+                override fun scheduleLocation(plugin: Plugin, location: Location, task: Runnable) = task.run()
+                override fun scheduleLocationLater(plugin: Plugin, location: Location, delayTicks: Long, task: Runnable) = task.run()
+                override fun scheduleAsync(plugin: Plugin, task: Runnable) = task.run()
+            },
+            logger
+        )
+        var online: Player? = null
+        var allowRemoval = false
+        val service = EnforcementService(
+            settings = EnforcementService.Settings(
+                shadowMode = false,
+                autoDelete = true,
+                minSeverity = Severity.MEDIUM,
+                notifyPlayer = false,
+                escalation = EnforcementService.EscalationConfig(
+                    enabled = true,
+                    medium = EnforcementService.EscalationAction.ALERT,
+                    high = EnforcementService.EscalationAction.QUARANTINE_AND_COMMAND,
+                    critical = EnforcementService.EscalationAction.QUARANTINE_AND_COMMAND,
+                    command = "/warn {player} {uuid} {material} {amount} {excess} {severity} {case_id}",
+                    commandCooldownSeconds = 60L
+                )
+            ),
+            ownershipManager = ownership,
+            scheduler = scheduler,
+            scope = scope,
+            logger = logger,
+            backupDir = null,
+            playerLookup = { online },
+            removalAllowedCheck = { _, _, _, _ -> allowRemoval },
+            commandDispatcher = { commands.add(it) }
+        )
+        try {
+            val h = Harness()
+            slots[10] = FakeStack(Material.DIAMOND_BLOCK, 3).also { ownership.setOwner(it, alice) }
+            val (player, _, _) = h.player(alice, "Alice", slots)
+            h.close()
+            online = player
+
+            // Denied removal must not dispatch the escalation command.
+            service.handle(DupeAlert(AlertType.BALANCE_DISCREPANCY, alice, "Alice", Material.DIAMOND_BLOCK, "x", Severity.HIGH, 0L, excess = 3, messageKey = "alerts.entity-dupe"))
+            delay(80)
+            assertTrue(commands.isEmpty())
+
+            // Allowed removal runs command with all placeholders substituted and leading '/' stripped.
+            allowRemoval = true
+            service.handle(DupeAlert(AlertType.BALANCE_DISCREPANCY, alice, "Alice", Material.DIAMOND_BLOCK, "x", Severity.HIGH, 0L, excess = 3, messageKey = "alerts.entity-dupe"))
+            delay(80)
+            assertEquals(listOf("warn Alice $alice DIAMOND_BLOCK 3 3 HIGH none"), commands.toList())
+        } finally {
+            scope.cancel()
+        }
+    }
 }

@@ -34,10 +34,13 @@ internal class LedgerFlowCore(
     val blockCollectToCursor: Boolean,
     val settle: SettleTracker,
     val worldStock: WorldStock?,
+    val hopperLogWindowMs: Long = 60_000L,
+    val maxHopperTrailEntries: Int = 10_000,
 ) {
     val dropRegistry = ExpectedDropRegistry()
     val stockQueue = SerialQueue(scope)
     val stationCredits = StationCredits()
+    val sideDiffCoordinator = SideDiffCoordinator(this)
 
     @Volatile var shuttingDown = false
 
@@ -50,20 +53,6 @@ internal class LedgerFlowCore(
         open fun acceptsMaterial(material: Material): Boolean = true
     }
 
-    class PendingSideDiff(
-        val materials: Set<Material>,
-        val label: String,
-        val location: Location,
-        val ceiling: Map<Material, Int>,
-        val isEntity: Boolean,
-        val pre: Map<Material, MarkCounts>,
-        val ownersBefore: Map<Pair<UUID, Material>, Int>,
-        val trackStock: Boolean = true,
-    ) : SideWindow() {
-        @Volatile var settled = false
-        override fun acceptsMaterial(material: Material): Boolean = material in materials
-    }
-
     class PendingRetag(val material: Material, val amount: Int) {
         @Volatile var done = false
     }
@@ -73,7 +62,8 @@ internal class LedgerFlowCore(
     }
 
     private val sideWindows = ConcurrentHashMap<UUID, MutableSet<SideWindow>>()
-    val pendingSides = ConcurrentHashMap<UUID, PendingSideDiff>()
+    val pendingSides: ConcurrentHashMap<UUID, SideDiffCoordinator.PendingSideDiff>
+        get() = sideDiffCoordinator.pendingSides
     val pendingRetags = ConcurrentHashMap<UUID, MutableSet<PendingRetag>>()
     private val flushHandlers = java.util.concurrent.CopyOnWriteArrayList<(Player, Boolean) -> Unit>()
 
@@ -84,7 +74,7 @@ internal class LedgerFlowCore(
     /** Synchronously settles all pending windows and retags before a quit save or death drop. */
     fun flushAllPending(player: Player, fromQuit: Boolean) {
         val id = player.uniqueId
-        pendingSides[id]?.let { settleSideDiffNow(player, it, fromQuit = fromQuit) }
+        sideDiffCoordinator.flushAll(player, fromQuit = fromQuit)
         for (handler in flushHandlers) handler(player, fromQuit)
         pendingRetags[id]?.toList()?.forEach { runRetag(player, it) }
     }
@@ -327,14 +317,27 @@ internal class LedgerFlowCore(
         }
     }
 
+    fun authorizeEntityDrop(
+        entityUuid: UUID,
+        material: Material,
+        amount: Int,
+        loc: Location,
+        sourcePlayer: UUID?,
+        sourceContext: String? = null,
+        category: ExpectedDropRegistry.DropSourceCategory = ExpectedDropRegistry.DropSourceCategory.DEFAULT,
+    ) {
+        dropRegistry.authorizeEntityDrop(entityUuid, material, amount, loc, sourcePlayer, sourceContext, category)
+    }
+
     fun authorizeDrop(
         material: Material,
         amount: Int,
         loc: Location,
         sourcePlayer: UUID?,
         sourceContext: String? = null,
+        category: ExpectedDropRegistry.DropSourceCategory = ExpectedDropRegistry.DropSourceCategory.DEFAULT,
     ) {
-        dropRegistry.authorizeDrop(material, amount, loc, sourcePlayer, sourceContext)
+        dropRegistry.authorizeDrop(material, amount, loc, sourcePlayer, sourceContext, category)
     }
 
     fun authorizeItemAndContents(
@@ -342,9 +345,15 @@ internal class LedgerFlowCore(
         loc: Location,
         sourcePlayer: UUID?,
         sourceContext: String?,
+        category: ExpectedDropRegistry.DropSourceCategory = ExpectedDropRegistry.DropSourceCategory.DEFAULT,
     ) {
-        if (isTracked(stack.type)) authorizeDrop(stack.type, stack.amount, loc, sourcePlayer, sourceContext)
-        for ((m, c) in containedTracked(stack)) authorizeDrop(m, c, loc, sourcePlayer, sourceContext)
+        if (isTracked(stack.type)) {
+            authorizeDrop(stack.type, stack.amount, loc, sourcePlayer, sourceContext, category)
+            return
+        }
+        for ((m, c) in containedTracked(stack)) {
+            authorizeDrop(m, c, loc, sourcePlayer, sourceContext, category)
+        }
     }
 
     fun markEntityConsumedAsync(entityUuid: UUID, playerUuid: UUID, material: Material, amount: Int) {
@@ -381,7 +390,8 @@ internal class LedgerFlowCore(
                     ownershipManager.reportForged(id, mark, stack)
                     return
                 }
-                mark.state == OwnershipManager.MarkState.OTHER_KEY -> return
+                mark.state == OwnershipManager.MarkState.OTHER_KEY ||
+                    mark.state == OwnershipManager.MarkState.RETIRED_KEY -> return
                 mark.state == OwnershipManager.MarkState.UNSIGNED && mark.trusted == null -> return
                 mark.trusted == id -> return
             }
@@ -471,82 +481,23 @@ internal class LedgerFlowCore(
         isEntity: Boolean,
         trackStock: Boolean = true,
     ) {
-        val id = player.uniqueId
-        pendingSides[id]?.let { settleSideDiffNow(player, it) }
-        val snap = snapshotSide(player, materials)
-        val pending = PendingSideDiff(
+        sideDiffCoordinator.scheduleSideDiff(
+            player = player,
             materials = materials,
             label = label,
-            location = loc,
+            loc = loc,
             ceiling = ceiling,
             isEntity = isEntity,
-            pre = snap.markCounts,
-            ownersBefore = if (trackStock && worldStock != null) snap.owners else emptyMap(),
-            trackStock = trackStock,
+            stockPolicy = if (trackStock) SideDiffCoordinator.StockPolicy.TRACK else SideDiffCoordinator.StockPolicy.NONE,
         )
-        pendingSides[id] = pending
-        openWindow(id, pending)
-        settle.begin(id)
-        scheduler.runForEntityLater(player, 1, Runnable {
-            try {
-                settleSideDiffNow(player, pending)
-            } finally {
-                settle.end(id)
-            }
-        })
     }
 
-    fun discardSideDiff(id: UUID, pending: PendingSideDiff) {
-        if (pending.settled) return
-        pending.settled = true
-        pendingSides.remove(id, pending)
-        closeWindow(id, pending)
+    fun discardSideDiff(id: UUID, pending: SideDiffCoordinator.PendingSideDiff) {
+        sideDiffCoordinator.discardSideDiff(id, pending)
     }
 
-    fun settleSideDiffNow(player: Player, pending: PendingSideDiff, fromQuit: Boolean = false) {
-        if (pending.settled) return
-        pending.settled = true
-        val id = player.uniqueId
-        pendingSides.remove(id, pending)
-        closeWindow(id, pending)
-        if (!fromQuit && !player.isOnline) return
-        val materials = pending.materials
-        val loc = pending.location
-        val snap = snapshotSide(player, materials)
-        if (pending.trackStock && worldStock != null) {
-            settleStock(id, pending.ownersBefore, snap.owners, pending.ownerAdjust, locationLabel(loc), pending.ceiling)
-        }
-        val meta = LedgerMetadata.fromLocation(player.location).withContainer(pending.label, loc)
-        for (mat in materials) {
-            val move = SideAccounting.settle(
-                pending.pre[mat] ?: MarkCounts.ZERO,
-                snap.markCounts[mat] ?: MarkCounts.ZERO,
-                pending.adjust[mat] ?: MarkCounts.ZERO,
-                pending.ceiling[mat] ?: 0,
-            )
-            val retag = if (move.retag > 0) retagTaken(player, mat, move.retag) else RetagResult.NONE
-            val credit = SideAccounting.creditAfterRetag(move, retag.retagged)
-            val previousOwner = retag.previousOwner
-            if (move.debit > 0) {
-                appendAsync(
-                    id,
-                    if (pending.isEntity) LedgerAction.ENTITY_PUT else LedgerAction.CONTAINER_PUT,
-                    mat,
-                    -move.debit,
-                    meta,
-                )
-            }
-            if (credit > 0) {
-                val takeMeta = if (previousOwner != null && previousOwner != id) meta.withRelatedPlayer(previousOwner) else meta
-                appendAsync(
-                    id,
-                    if (pending.isEntity) LedgerAction.ENTITY_TAKE else LedgerAction.CONTAINER_TAKE,
-                    mat,
-                    credit,
-                    takeMeta,
-                )
-            }
-        }
+    fun settleSideDiffNow(player: Player, pending: SideDiffCoordinator.PendingSideDiff, fromQuit: Boolean = false) {
+        sideDiffCoordinator.settleSideDiffNow(player, pending, fromQuit = fromQuit)
     }
 
     fun retagLater(player: Player, material: Material, amount: Int) {

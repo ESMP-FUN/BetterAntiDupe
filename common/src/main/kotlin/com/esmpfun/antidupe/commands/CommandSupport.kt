@@ -36,6 +36,7 @@ internal class CommandSupport(
     val chainOfCustody: () -> ChainOfCustody?,
     val enforcement: () -> EnforcementService?,
     val serverWarnings: () -> List<String> = { emptyList() },
+    val tagStripStatus: () -> com.esmpfun.antidupe.net.TagStripStatus? = { null },
     private val commandCooldownMs: Long = DEFAULT_COOLDOWN_MS,
     private val clock: () -> Long = System::currentTimeMillis
 ) {

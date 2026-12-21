@@ -605,7 +605,7 @@ class AdpCommandTest {
 
             // Remove-only and verify-only expose only their own subcommand.
             val (remover, _) = fakeSender("Remover", perms = setOf("antidupe.ledger.remove"))
-            assertEquals(setOf("remove", "help"), h.command.onTabComplete(remover, h.dummyCmd, "adp", arrayOf("ledger", "")).toSet())
+            assertEquals(setOf("remove", "restore", "help"), h.command.onTabComplete(remover, h.dummyCmd, "adp", arrayOf("ledger", "")).toSet())
 
             val (verifier, _) = fakeSender("Verifier", perms = setOf("antidupe.ledger.verify"))
             assertEquals(setOf("verify", "help"), h.command.onTabComplete(verifier, h.dummyCmd, "adp", arrayOf("ledger", "")).toSet())
@@ -745,6 +745,41 @@ class AdpCommandTest {
             val (admin, adminSent) = fakePlayer(UUID.randomUUID(), "AdminPlayer")
             h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("ledger", "remove", "Bob"))
             awaitMessage(adminSent) { it.contains("[Remove]") }
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `new top-level commands, tab completions, and backup path validation work`() {
+        val h = Harness()
+        try {
+            val (admin, sent) = fakeSender("Admin", perms = setOf("antidupe.admin", "antidupe.ledger.view", "antidupe.ledger.remove"))
+            val topTabs = h.command.onTabComplete(admin, h.dummyCmd, "adp", arrayOf(""))
+            assertTrue(setOf("status", "stats", "diag", "backup", "marks").all { it in topTabs })
+            assertEquals(listOf("hoppers"), h.command.onTabComplete(admin, h.dummyCmd, "adp", arrayOf("diag", "")))
+            assertEquals(listOf("rotate", "retire"), h.command.onTabComplete(admin, h.dummyCmd, "adp", arrayOf("marks", "")))
+
+            val ledgerTabs = h.command.onTabComplete(admin, h.dummyCmd, "adp", arrayOf("ledger", ""))
+            assertTrue(setOf("quarantine", "inspect", "restore").all { it in ledgerTabs })
+
+            h.command.tagStripStatusProvider = {
+                com.esmpfun.antidupe.net.TagStripStatus(state = "active", packetsInspected = 42L, itemsStripped = 7L, blockEntityTagsStripped = 2L)
+            }
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("status"))
+            awaitMessage(sent) { it.contains("Tag hiding:") && it.contains("active") && it.contains("42") }
+
+            sent.clear()
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("stats"))
+            assertTrue(sent.any { it.contains("Session Stats") })
+
+            sent.clear()
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("diag", "hoppers"))
+            assertTrue(sent.any { it.contains("Hopper Tracking Diagnostics") })
+
+            sent.clear()
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("backup", "../evil.db"))
+            assertTrue(sent.any { it.contains("cannot contain path separators") })
         } finally {
             h.close()
         }

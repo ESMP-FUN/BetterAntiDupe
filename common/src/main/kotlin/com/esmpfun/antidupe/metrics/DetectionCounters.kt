@@ -21,8 +21,21 @@ object DetectionCounters {
         val takenAtNanos: Long
     )
 
+    data class SessionStatsSnapshot(
+        val startedAtMs: Long,
+        val detections: Long,
+        val itemsRemoved: Long,
+        val byType: Map<String, Long>,
+        val bySeverity: Map<String, Long>,
+        val byMaterial: Map<String, Long>,
+        val itemsRemovedByMaterial: Map<String, Long>,
+        val preventionBlocks: Map<String, Long>,
+        val preventionReasons: Map<String, Long>
+    )
+
     private const val SNAPSHOT_REUSE_NS = 2_000_000_000L
 
+    @Volatile private var startedAtMs: Long = System.currentTimeMillis()
     private val detections = AtomicLong()
     private val itemsRemoved = AtomicLong()
     private val byType = ConcurrentHashMap<String, AtomicLong>()
@@ -31,7 +44,13 @@ object DetectionCounters {
     private val itemsRemovedByMaterial = ConcurrentHashMap<String, AtomicLong>()
     private val preventionBlocks = ConcurrentHashMap<String, AtomicLong>()
     private val preventionReasons = ConcurrentHashMap<String, AtomicLong>()
-    // Non-resetting counts for the current server run (shown in /adp ledger status).
+    // Non-resetting counts for the current server run (shown in /adp ledger status, /adp stats, Prometheus).
+    private val sessionDetections = AtomicLong()
+    private val sessionItemsRemoved = AtomicLong()
+    private val sessionByType = ConcurrentHashMap<String, AtomicLong>()
+    private val sessionBySeverity = ConcurrentHashMap<String, AtomicLong>()
+    private val sessionByMaterial = ConcurrentHashMap<String, AtomicLong>()
+    private val sessionItemsRemovedByMaterial = ConcurrentHashMap<String, AtomicLong>()
     private val sessionPreventionBlocks = ConcurrentHashMap<String, AtomicLong>()
     private val sessionPreventionReasons = ConcurrentHashMap<String, AtomicLong>()
 
@@ -66,12 +85,18 @@ object DetectionCounters {
         byType.bump(type)
         bySeverity.bump(severity)
         byMaterial.bump(material)
+        sessionDetections.incrementAndGet()
+        sessionByType.bump(type)
+        sessionBySeverity.bump(severity)
+        sessionByMaterial.bump(material)
     }
 
     fun recordItemsRemoved(material: String, count: Int) {
         if (count <= 0) return
         itemsRemoved.addAndGet(count.toLong())
         itemsRemovedByMaterial.bump(material, count.toLong())
+        sessionItemsRemoved.addAndGet(count.toLong())
+        sessionItemsRemovedByMaterial.bump(material, count.toLong())
     }
 
     /**
@@ -100,6 +125,19 @@ object DetectionCounters {
     fun preventionReasons(): Map<String, Number> = preventionReasons.mapValues { it.value.get() }
     fun sessionPreventionBlocks(): Map<String, Long> = sessionPreventionBlocks.mapValues { it.value.get() }
     fun sessionPreventionReasons(): Map<String, Long> = sessionPreventionReasons.mapValues { it.value.get() }
+
+    /** Cumulative, non-resetting snapshot for `/adp stats` and Prometheus export. */
+    fun sessionSnapshot(): SessionStatsSnapshot = SessionStatsSnapshot(
+        startedAtMs = startedAtMs,
+        detections = sessionDetections.get(),
+        itemsRemoved = sessionItemsRemoved.get(),
+        byType = sessionByType.mapValues { it.value.get() },
+        bySeverity = sessionBySeverity.mapValues { it.value.get() },
+        byMaterial = sessionByMaterial.mapValues { it.value.get() },
+        itemsRemovedByMaterial = sessionItemsRemovedByMaterial.mapValues { it.value.get() },
+        preventionBlocks = sessionPreventionBlocks.mapValues { it.value.get() },
+        preventionReasons = sessionPreventionReasons.mapValues { it.value.get() }
+    )
 
     /** Compact plain-text summary of blocks during this server run, with sub-reasons in parentheses. */
     fun formatSessionPreventionSummary(): String {
@@ -162,6 +200,7 @@ object DetectionCounters {
     @Synchronized
     fun reset() {
         pendingFlush = null
+        startedAtMs = System.currentTimeMillis()
         detections.set(0)
         itemsRemoved.set(0)
         byType.clear()
@@ -170,6 +209,12 @@ object DetectionCounters {
         itemsRemovedByMaterial.clear()
         preventionBlocks.clear()
         preventionReasons.clear()
+        sessionDetections.set(0)
+        sessionItemsRemoved.set(0)
+        sessionByType.clear()
+        sessionBySeverity.clear()
+        sessionByMaterial.clear()
+        sessionItemsRemovedByMaterial.clear()
         sessionPreventionBlocks.clear()
         sessionPreventionReasons.clear()
     }

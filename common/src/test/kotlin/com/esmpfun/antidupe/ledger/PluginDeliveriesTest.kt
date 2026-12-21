@@ -282,4 +282,26 @@ class PluginDeliveriesTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `DeliveryConfig filters commands and plugins and formats structured attribution`() {
+        val allowCfg = PluginDeliveries.DeliveryConfig(
+            commandMode = PluginDeliveries.CommandMode.ALLOWLIST,
+            commandList = setOf("/ah", "shop"),
+            trustedPlugins = setOf("zAuctionHouse"),
+            ignoredPlugins = setOf("IgnoredPlugin")
+        )
+        assertTrue(allowCfg.isCommandAllowed("/ah"))
+        assertTrue(allowCfg.isCommandAllowed("shop"))
+        assertFalse(allowCfg.isCommandAllowed("kit"))
+        assertTrue(allowCfg.isPluginAllowed("zAuctionHouse"))
+        assertFalse(allowCfg.isPluginAllowed("IgnoredPlugin"))
+        assertFalse(allowCfg.isPluginAllowed("OtherShop"))
+
+        val allCfg = PluginDeliveries.DeliveryConfig(commandMode = PluginDeliveries.CommandMode.ALL)
+        assertTrue(allCfg.isCommandAllowed("help"))
+        assertEquals("CLAIM:[command=/ah,trigger=command]", PluginDeliveries.formatAttribution("CLAIM:", "command /ah"))
+        assertEquals("CLAIM:[plugin=ShopGUIPlus,trigger=menu]", PluginDeliveries.formatAttribution("CLAIM:", "menu of ShopGUIPlus"))
+        assertEquals("CLAIM:[plugin=CrazyCrates,trigger=event]", PluginDeliveries.formatAttribution("CLAIM:", "CrazyCrates"))
+    }
 }

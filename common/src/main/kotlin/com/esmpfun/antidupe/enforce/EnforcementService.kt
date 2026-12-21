@@ -1,9 +1,12 @@
 package com.esmpfun.antidupe.enforce
 
+import com.esmpfun.antidupe.KeyedThrottle
 import com.esmpfun.antidupe.humanizeEnumName
 import com.esmpfun.antidupe.ledger.ChainOfCustody
 import com.esmpfun.antidupe.ledger.DupeAlert
+import com.esmpfun.antidupe.ledger.InventoryFlowHelper
 import com.esmpfun.antidupe.ledger.OwnershipManager
+import com.esmpfun.antidupe.ledger.PendingEnforcement
 import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.platform.PlatformScheduler
 import com.esmpfun.antidupe.util.Chat
@@ -16,6 +19,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.bukkit.Bukkit
 import org.bukkit.Material
 import org.bukkit.entity.Player
+import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
+import org.bukkit.event.Listener
+import org.bukkit.event.inventory.InventoryClickEvent
+import org.bukkit.event.player.PlayerDropItemEvent
 import org.bukkit.inventory.ItemStack
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -37,8 +45,22 @@ class EnforcementService(
     private val backupDir: java.io.File? = null,
     private val playerLookup: (UUID) -> Player? = { Bukkit.getPlayer(it) },
     private val removalAllowedCheck: (Player, Material, Int, Severity) -> Boolean =
-        com.esmpfun.antidupe.integration.ApiEvents::removalAllowed
+        com.esmpfun.antidupe.integration.ApiEvents::removalAllowed,
+    private val commandDispatcher: (String) -> Unit = { cmd ->
+        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd)
+    }
 ) {
+
+    enum class EscalationAction { ALERT, QUARANTINE, QUARANTINE_AND_COMMAND }
+
+    data class EscalationConfig(
+        val enabled: Boolean = false,
+        val medium: EscalationAction = EscalationAction.ALERT,
+        val high: EscalationAction = EscalationAction.QUARANTINE,
+        val critical: EscalationAction = EscalationAction.QUARANTINE,
+        val command: String = "",
+        val commandCooldownSeconds: Long = 300L
+    )
 
     /** [maxItemsPerAction] 0 means no cap; empty [allowedSignals] permits every countable alert signal. */
     data class Settings(
@@ -48,7 +70,10 @@ class EnforcementService(
         val maxItemsPerAction: Int = 0,
         val notifyPlayer: Boolean = true,
         val takeFromBoxes: Boolean = true,
-        val allowedSignals: Set<String> = emptySet()
+        val allowedSignals: Set<String> = emptySet(),
+        val quarantineEnabled: Boolean = true,
+        val quarantineRetentionDays: Int = QuarantineVault.DEFAULT_RETENTION_DAYS,
+        val escalation: EscalationConfig = EscalationConfig()
     ) {
         val active: Boolean get() = autoDelete && !shadowMode
     }
@@ -61,6 +86,7 @@ class EnforcementService(
     )
 
     private class RemovalOutcome(val removed: Int, val removedFilledContainer: Boolean)
+    private data class AutoRemovalResult(val removed: Int, val caseId: String?)
 
     private class LooseCandidate(
         val slotKind: Int,
@@ -73,6 +99,9 @@ class EnforcementService(
 
     @Volatile private var chainOfCustody: ChainOfCustody? = null
     private val pendingOnJoin = ConcurrentHashMap<Pair<UUID, Material>, PendingRemoval>()
+    private val joiningProtected = ConcurrentHashMap<UUID, Long>()
+    private val escalationThrottle = KeyedThrottle(60_000L)
+    val quarantineVault: QuarantineVault? = backupDir?.let { QuarantineVault(it, logger) }
 
     fun setChainOfCustody(coc: ChainOfCustody) {
         chainOfCustody = coc
@@ -80,9 +109,34 @@ class EnforcementService(
 
     fun clearPending(player: UUID) {
         pendingOnJoin.keys.removeIf { it.first == player }
+        val coc = chainOfCustody ?: return
+        scope.launch { runCatching { coc.clearPendingEnforcements(player) } }
     }
 
     fun pendingCount(): Int = pendingOnJoin.size
+
+    fun isJoinEnforcementProtected(playerId: UUID, now: Long = System.currentTimeMillis()): Boolean {
+        val until = joiningProtected[playerId] ?: return false
+        if (now < until) return true
+        joiningProtected.remove(playerId, until)
+        return false
+    }
+
+    fun createJoinGuardListener(): Listener = object : Listener {
+        @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+        fun onDrop(event: PlayerDropItemEvent) {
+            if (isJoinEnforcementProtected(event.player.uniqueId)) event.isCancelled = true
+        }
+
+        @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+        fun onClick(event: InventoryClickEvent) {
+            val player = event.whoClicked as? Player ?: return
+            if (!isJoinEnforcementProtected(player.uniqueId)) return
+            if (InventoryFlowHelper.classifyTopInventory(event.view.topInventory) != null) {
+                event.isCancelled = true
+            }
+        }
+    }
 
     fun handle(alert: DupeAlert) {
         val currentSettings = settings
@@ -90,8 +144,9 @@ class EnforcementService(
         if (alert.excess <= 0) return
         // World-origin alerts (such as Dragon respawn container restores) do not belong to a player.
         if (alert.player == UUID(0L, 0L)) return
-        if (alert.severity.ordinal < currentSettings.minSeverity.ordinal) return
         if (!signalAllowed(alert.messageKey, currentSettings.allowedSignals)) return
+        val action = resolveEscalation(alert.severity, currentSettings)
+        if (action == EscalationAction.ALERT) return
         // After a crash the surplus may be the player's own items rolled back, not copies.
         if (alert.afterUncleanShutdown) {
             logger.info(
@@ -106,7 +161,7 @@ class EnforcementService(
             minOf(alert.excess, currentSettings.maxItemsPerAction) else alert.excess
 
         scope.launch {
-            executeAutomatic(
+            val result = executeAutomatic(
                 playerId = alert.player,
                 playerName = alert.playerName,
                 material = alert.material,
@@ -115,7 +170,32 @@ class EnforcementService(
                 messageKey = alert.messageKey,
                 fromJoin = false
             )
+            if (action == EscalationAction.QUARANTINE_AND_COMMAND && result.removed > 0) {
+                maybeRunEscalationCommand(alert, currentSettings.escalation, result.removed, result.caseId)
+            }
         }
+    }
+
+    private fun maybeRunEscalationCommand(alert: DupeAlert, esc: EscalationConfig, removed: Int, caseId: String?) {
+        val template = esc.command.trim().removePrefix("/")
+        if (template.isEmpty()) return
+        val cooldownMs = esc.commandCooldownSeconds.coerceAtLeast(10L) * 1000L
+        val key = "${alert.player}:${cooldownMs}"
+        val now = System.currentTimeMillis()
+        if (!escalationThrottle.allow(key, now, windowMsOverride = cooldownMs)) return
+        val resolved = template
+            .replace("{player}", alert.playerName)
+            .replace("{uuid}", alert.player.toString())
+            .replace("{material}", alert.material.name)
+            .replace("{excess}", alert.excess.toString())
+            .replace("{amount}", removed.toString())
+            .replace("{severity}", alert.severity.name)
+            .replace("{case_id}", caseId ?: "none")
+        logger.warning("[Enforce] Escalation command triggered for ${alert.playerName} (${alert.severity}): /$resolved")
+        scheduler.runMain(Runnable {
+            runCatching { commandDispatcher(resolved) }
+                .onFailure { logger.warning("[Enforce] Escalation command failed: ${it.message}") }
+        })
     }
 
     /** Processes any surplus removals deferred because the player disconnected before enforcement ran. */
@@ -123,36 +203,78 @@ class EnforcementService(
         val currentSettings = settings
         if (!currentSettings.active) return
         val now = System.currentTimeMillis()
-        val entries = pendingOnJoin.entries
+        val memEntries = pendingOnJoin.entries
             .filter { it.key.first == player.uniqueId }
             .mapNotNull { entry ->
                 val removed = pendingOnJoin.remove(entry.key) ?: return@mapNotNull null
                 if (now - removed.createdAt > PENDING_TTL_MS) null else entry.key.second to removed
             }
-        if (entries.isEmpty()) return
+        val coc = chainOfCustody
+        if (memEntries.isEmpty() && coc == null) return
         scope.launch {
-            for ((material, pending) in entries) {
-                executeAutomatic(
-                    playerId = player.uniqueId,
-                    playerName = player.name,
-                    material = material,
-                    wanted = pending.wanted,
-                    severity = pending.severity,
-                    messageKey = pending.messageKey,
-                    fromJoin = true
-                )
+            val combined = LinkedHashMap<Material, PendingRemoval>()
+            for ((mat, p) in memEntries) combined[mat] = p
+            if (coc != null) {
+                val persisted = runCatching { coc.getPendingEnforcements(player.uniqueId) }.getOrDefault(emptyList())
+                for (rec in persisted) {
+                    if (now - rec.createdAt > PENDING_TTL_MS) {
+                        runCatching { coc.deletePendingEnforcement(player.uniqueId, rec.material) }
+                        continue
+                    }
+                    val existing = combined[rec.material]
+                    combined[rec.material] = if (existing == null) {
+                        PendingRemoval(rec.wanted, rec.severity, rec.messageKey, rec.createdAt)
+                    } else {
+                        PendingRemoval(
+                            maxOf(existing.wanted, rec.wanted),
+                            if (existing.severity.ordinal > rec.severity.ordinal) existing.severity else rec.severity,
+                            existing.messageKey,
+                            maxOf(existing.createdAt, rec.createdAt)
+                        )
+                    }
+                }
+            }
+            if (combined.isEmpty()) return@launch
+            joiningProtected[player.uniqueId] = System.currentTimeMillis() + JOIN_GUARD_MS
+            try {
+                for ((material, pending) in combined) {
+                    executeAutomatic(
+                        playerId = player.uniqueId,
+                        playerName = player.name,
+                        material = material,
+                        wanted = pending.wanted,
+                        severity = pending.severity,
+                        messageKey = pending.messageKey,
+                        fromJoin = true
+                    )
+                    if (coc != null) {
+                        runCatching { coc.deletePendingEnforcement(player.uniqueId, material) }
+                    }
+                }
+            } finally {
+                joiningProtected.remove(player.uniqueId)
             }
         }
     }
 
-    private fun enqueuePending(playerId: UUID, material: Material, wanted: Int, severity: Severity, messageKey: String) {
+    private fun enqueuePending(playerId: UUID, playerName: String, material: Material, wanted: Int, severity: Severity, messageKey: String) {
         val now = System.currentTimeMillis()
         pendingOnJoin.entries.removeIf { now - it.value.createdAt > PENDING_TTL_MS }
         if (pendingOnJoin.size >= MAX_PENDING_ENTRIES) return
-        pendingOnJoin.compute(playerId to material) { _, existing ->
+        val stored = pendingOnJoin.compute(playerId to material) { _, existing ->
             val maxWanted = maxOf(existing?.wanted ?: 0, wanted)
             val maxSev = if (existing != null && existing.severity.ordinal > severity.ordinal) existing.severity else severity
             PendingRemoval(maxWanted, maxSev, messageKey, now)
+        }
+        val coc = chainOfCustody
+        if (coc != null && stored != null) {
+            scope.launch {
+                runCatching {
+                    coc.savePendingEnforcement(
+                        PendingEnforcement(playerId, playerName, material, stored.wanted, stored.severity, stored.messageKey, stored.createdAt)
+                    )
+                }
+            }
         }
     }
 
@@ -164,8 +286,8 @@ class EnforcementService(
         severity: Severity,
         messageKey: String,
         fromJoin: Boolean
-    ) {
-        try {
+    ): AutoRemovalResult {
+        return try {
             val coc = chainOfCustody
             if (coc != null) {
                 coc.reconciliationEngine.withPlayerLock(playerId) {
@@ -178,6 +300,7 @@ class EnforcementService(
             throw e
         } catch (e: Exception) {
             logger.warning("[Enforce] Removal failed for $playerName: ${e.message}")
+            AutoRemovalResult(0, null)
         }
     }
 
@@ -190,15 +313,15 @@ class EnforcementService(
         severity: Severity,
         messageKey: String,
         fromJoin: Boolean
-    ) {
+    ): AutoRemovalResult {
         val latestBalance = if (coc != null) coc.getBalance(playerId, material).coerceAtLeast(0) else null
         val executed = withTimeoutOrNull(DISPATCH_TIMEOUT_MS) {
-            suspendCancellableCoroutine<Boolean> { cont ->
+            suspendCancellableCoroutine<AutoRemovalResult?> { cont ->
                 scheduler.runMain(Runnable {
                     if (!cont.isActive) return@Runnable
                     val player = playerLookup(playerId)
                     if (player == null) {
-                        if (cont.isActive) cont.resume(false)
+                        if (cont.isActive) cont.resume(null)
                         return@Runnable
                     }
                     scheduler.runForEntity(
@@ -207,6 +330,7 @@ class EnforcementService(
                             if (!cont.isActive) return@Runnable
                             val settle = coc?.reconciliationEngine?.settleTracker
                             settle?.begin(playerId)
+                            var result = AutoRemovalResult(0, null)
                             try {
                                 val effectiveWanted = if (latestBalance != null) {
                                     val liveOwned = ownershipManager.countOwnedInInventoryDeep(player, material)
@@ -214,28 +338,29 @@ class EnforcementService(
                                     minOf(wanted, liveSurplus)
                                 } else wanted
                                 if (effectiveWanted <= 0) {
-                                    if (cont.isActive) cont.resume(true)
+                                    if (cont.isActive) cont.resume(result)
                                     return@Runnable
                                 }
                                 if (!removalAllowedCheck(player, material, effectiveWanted, severity)) {
                                     logger.info("[Enforce] Another plugin kept ${player.name}'s ${material.name} from being removed")
-                                    if (cont.isActive) cont.resume(true)
+                                    if (cont.isActive) cont.resume(result)
                                     return@Runnable
                                 }
                                 val taken = ArrayList<ItemStack>()
                                 val outcome = removeOwned(player, material, effectiveWanted, taken)
                                 if (outcome.removed <= 0) {
                                     logUnreachable(player.name, material, effectiveWanted)
-                                    if (cont.isActive) cont.resume(true)
+                                    if (cont.isActive) cont.resume(result)
                                     return@Runnable
                                 }
-                                val copy = saveCopy(player, material, outcome.removed, "automatic, severity $severity", taken)
+                                val savedCase = saveCopy(player, material, outcome.removed, "automatic, severity $severity", taken)
+                                result = AutoRemovalResult(outcome.removed, savedCase?.caseId)
                                 val containerNote = if (outcome.removedFilledContainer) {
-                                    " (included a filled container; its contents were saved to the backup copy)"
+                                    " (included a filled container; its contents were saved to quarantine)"
                                 } else ""
                                 logger.warning(
                                     "[Enforce] Removed ${outcome.removed} x ${material.name} from ${player.name}" +
-                                        " (wanted $effectiveWanted, severity $severity)" + containerNote + copyNote(copy)
+                                        " (wanted $effectiveWanted, severity $severity)" + containerNote + caseNote(savedCase)
                                 )
                                 report(player, material, outcome.removed, effectiveWanted, severity.name)
                             } catch (e: Exception) {
@@ -243,29 +368,32 @@ class EnforcementService(
                             } finally {
                                 settle?.end(playerId)
                             }
-                            if (cont.isActive) cont.resume(true)
+                            if (cont.isActive) cont.resume(result)
                         },
                         onRetired = Runnable {
-                            if (cont.isActive) cont.resume(false)
+                            if (cont.isActive) cont.resume(null)
                         }
                     )
                 })
             }
         }
-        if (executed == false) {
+        if (executed == null) {
             if (!fromJoin) {
-                enqueuePending(playerId, material, wanted, severity, messageKey)
+                enqueuePending(playerId, playerName, material, wanted, severity, messageKey)
                 logger.warning(
                     "[Enforce] Could not remove $wanted x ${material.name} from $playerName:" +
                         " player went offline before removal ran. Queued for their next join."
                 )
             } else {
+                enqueuePending(playerId, playerName, material, wanted, severity, messageKey)
                 logger.warning(
                     "[Enforce] Deferred removal of $wanted x ${material.name} for $playerName skipped:" +
-                        " player went offline again."
+                        " player went offline again. Kept queued for their next join."
                 )
             }
+            return AutoRemovalResult(0, null)
         }
+        return executed
     }
 
     /**
@@ -280,11 +408,11 @@ class EnforcementService(
             logUnreachable(player.name, material, amount)
             return 0
         }
-        val copy = saveCopy(player, material, outcome.removed, "by hand, $admin", taken)
+        val savedCase = saveCopy(player, material, outcome.removed, "by hand, $admin", taken)
         val containerNote = if (outcome.removedFilledContainer) {
-            " (included a filled container; its contents were saved to the backup copy)"
+            " (included a filled container; its contents were saved to quarantine)"
         } else ""
-        logger.warning("[Enforce] $admin removed ${outcome.removed} x ${material.name} from ${player.name} by hand" + containerNote + copyNote(copy))
+        logger.warning("[Enforce] $admin removed ${outcome.removed} x ${material.name} from ${player.name} by hand" + containerNote + caseNote(savedCase))
         report(player, material, outcome.removed, amount, "MANUAL:$admin")
         return outcome.removed
     }
@@ -298,41 +426,27 @@ class EnforcementService(
         )
     }
 
-    private fun copyNote(file: java.io.File?): String =
-        if (file != null) ". A copy of the removed items is in ${file.path}" else ""
+    private fun caseNote(caseMeta: QuarantineVault.CaseMeta?): String =
+        if (caseMeta != null) ". Saved as quarantine case #${caseMeta.caseId} (${caseMeta.file.path})" else ""
 
     /**
-     * Writes what was taken to its own file, so items removed by mistake can be given back.
-     * Runs before the history entry, which is written in the background.
+     * Writes what was taken into [QuarantineVault] so items removed by mistake can be restored
+     * with `/adp ledger restore <caseId>`. Runs before the history entry, which is written async.
      */
     private fun saveCopy(
         player: Player, material: Material, amount: Int, how: String, items: List<ItemStack>
-    ): java.io.File? {
-        val dir = backupDir ?: return null
-        return try {
-            dir.mkdirs()
-            val stamp = java.time.LocalDateTime.now()
-                .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))
-            var file = java.io.File(dir, "${stamp}_${player.name}_${material.name.lowercase()}.yml")
-            var n = 2
-            while (file.exists()) file = java.io.File(dir, "${stamp}_${player.name}_${material.name.lowercase()}_${n++}.yml")
-            val yaml = org.bukkit.configuration.file.YamlConfiguration()
-            yaml.options().setHeader(listOf(
-                "Items BetterAntiDupe took from a player. Kept so they can be given back if",
-                "the removal was a mistake. Delete this file once you no longer need it."
-            ))
-            yaml.set("player", player.name)
-            yaml.set("uuid", player.uniqueId.toString())
-            yaml.set("removed", how)
-            yaml.set("item", material.name)
-            yaml.set("amount", amount)
-            yaml.set("items", items)
-            yaml.save(file)
-            file
-        } catch (e: Exception) {
-            logger.warning("[Enforce] Could not save a copy of the items removed from ${player.name}: ${e.message}")
-            null
-        }
+    ): QuarantineVault.CaseMeta? {
+        if (!settings.quarantineEnabled) return null
+        val vault = quarantineVault ?: return null
+        return vault.store(
+            playerUuid = player.uniqueId,
+            playerName = player.name,
+            material = material,
+            amount = amount,
+            reason = how,
+            items = items,
+            retentionDays = settings.quarantineRetentionDays
+        )
     }
 
     private fun isEnhanced(stack: ItemStack): Boolean {
@@ -513,6 +627,22 @@ class EnforcementService(
         const val PENDING_TTL_MS = 24L * 3_600_000L
         const val MAX_PENDING_ENTRIES = 2_000
         const val DISPATCH_TIMEOUT_MS = 5_000L
+        const val JOIN_GUARD_MS = 2_000L
+
+        fun resolveEscalation(severity: Severity, settings: Settings): EscalationAction {
+            if (!settings.active) return EscalationAction.ALERT
+            val esc = settings.escalation
+            if (!esc.enabled) {
+                return if (severity.ordinal >= settings.minSeverity.ordinal) EscalationAction.QUARANTINE
+                else EscalationAction.ALERT
+            }
+            return when (severity) {
+                Severity.LOW -> EscalationAction.ALERT
+                Severity.MEDIUM -> esc.medium
+                Severity.HIGH -> esc.high
+                Severity.CRITICAL -> esc.critical
+            }
+        }
 
         fun signalKeyFor(messageKey: String): String? = when (messageKey) {
             "alerts.entity-dupe" -> "entity-dupe"

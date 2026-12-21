@@ -83,7 +83,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
             val stack = itemEntity.itemStack
             if (!core.isTracked(stack.type)) {
                 for ((m, c) in core.containedTracked(stack)) {
-                    core.authorizeDrop(m, c, itemEntity.location, player.uniqueId, sourceContext)
+                    core.authorizeEntityDrop(itemEntity.uniqueId, m, c, itemEntity.location, player.uniqueId, sourceContext, ExpectedDropRegistry.DropSourceCategory.MINED)
                 }
                 continue
             }
@@ -93,7 +93,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                     core.ownershipManager.reportForged(player.uniqueId, mark, stack)
                     continue
                 }
-                mark.state == OwnershipManager.MarkState.OTHER_KEY -> continue
+                mark.state == OwnershipManager.MarkState.OTHER_KEY || mark.state == OwnershipManager.MarkState.RETIRED_KEY -> continue
                 mark.state == OwnershipManager.MarkState.UNSIGNED && mark.trusted == null -> continue
                 mark.state == OwnershipManager.MarkState.NONE -> {
                     core.ownershipManager.setOwner(stack, player.uniqueId)
@@ -104,7 +104,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                     minedTally.merge(mark.trusted to stack.type, stack.amount, Int::plus)
                 }
             }
-            core.authorizeDrop(stack.type, stack.amount, itemEntity.location, player.uniqueId, sourceContext)
+            core.authorizeEntityDrop(itemEntity.uniqueId, stack.type, stack.amount, itemEntity.location, player.uniqueId, sourceContext, ExpectedDropRegistry.DropSourceCategory.MINED)
         }
         core.stockOut(minedTally)
     }
@@ -177,6 +177,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
             if (outerTracked && outerMark != null &&
                 outerMark.state != OwnershipManager.MarkState.FORGED &&
                 outerMark.state != OwnershipManager.MarkState.OTHER_KEY &&
+                outerMark.state != OwnershipManager.MarkState.RETIRED_KEY &&
                 !(outerMark.state == OwnershipManager.MarkState.UNSIGNED && outerMark.trusted == null)
             ) {
                 core.ownershipManager.setOwner(item, player.uniqueId)
@@ -266,7 +267,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                 val nonThrown = (consumed - thrownHere).coerceAtLeast(0)
 
                 val match = if (outerTracked && nonThrown > 0) {
-                    core.dropRegistry.matchPickup(capturedMaterial, nonThrown, pickupLoc)
+                    core.dropRegistry.matchPickup(entityUuid, capturedMaterial, nonThrown, pickupLoc)
                 } else null
                 val excess = match?.excess ?: 0
                 val creditAmount = (consumed - excess).coerceAtLeast(0)
@@ -459,7 +460,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val loc = dead.location
         val sourceContext = if (dead is Player) "PLAYER_DEATH" else "MOB_DEATH:${dead.type.name}"
         for (drop in event.drops) {
-            core.authorizeItemAndContents(drop, loc, killer, sourceContext)
+            core.authorizeItemAndContents(drop, loc, killer, sourceContext, ExpectedDropRegistry.DropSourceCategory.MOB_OR_PLAYER_DEATH)
         }
     }
 
@@ -472,7 +473,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val sourceContext = if (!tableKey.isNullOrBlank()) "LOOT_TABLE:$tableKey" else "LOOT_TABLE"
         for (item in event.loot) {
             if (item == null || item.type.isAir) continue
-            core.authorizeItemAndContents(item, loc, null, sourceContext)
+            core.authorizeItemAndContents(item, loc, null, sourceContext, ExpectedDropRegistry.DropSourceCategory.WORLD_LOOT)
         }
     }
 
@@ -568,7 +569,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                 val mark = core.ownershipManager.readMark(stack)
                 when {
                     mark.state == OwnershipManager.MarkState.FORGED -> core.ownershipManager.reportForged(id, mark, stack)
-                    mark.state == OwnershipManager.MarkState.OTHER_KEY -> {}
+                    mark.state == OwnershipManager.MarkState.OTHER_KEY || mark.state == OwnershipManager.MarkState.RETIRED_KEY -> {}
                     mark.state == OwnershipManager.MarkState.UNSIGNED && mark.trusted == null -> {}
                     mark.trusted != id -> {
                         core.ownershipManager.setOwner(stack, id)
@@ -747,14 +748,23 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
     fun onEntityDropItem(event: EntityDropItemEvent) {
         if (event.entity is Player) return
         val stack = event.itemDrop.itemStack
-        core.authorizeItemAndContents(stack, event.itemDrop.location, null, "ENTITY_DROP:${event.entity.type.name}")
+        if (core.isTracked(stack.type)) {
+            core.authorizeEntityDrop(event.itemDrop.uniqueId, stack.type, stack.amount, event.itemDrop.location, null, "ENTITY_DROP:${event.entity.type.name}")
+        } else {
+            core.authorizeItemAndContents(stack, event.itemDrop.location, null, "ENTITY_DROP:${event.entity.type.name}")
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPlayerFish(event: PlayerFishEvent) {
         if (event.state != PlayerFishEvent.State.CAUGHT_FISH) return
         val caught = event.caught as? Item ?: return
-        core.authorizeItemAndContents(caught.itemStack, caught.location, event.player.uniqueId, "FISHING")
+        val stack = caught.itemStack
+        if (core.isTracked(stack.type)) {
+            core.authorizeEntityDrop(caught.uniqueId, stack.type, stack.amount, caught.location, event.player.uniqueId, "FISHING")
+        } else {
+            core.authorizeItemAndContents(stack, caught.location, event.player.uniqueId, "FISHING")
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

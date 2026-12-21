@@ -180,6 +180,13 @@ class ConfigReloadHelperTest {
         val report = validateStartupConfig(cfg, mats)
         assertTrue(report.warnings.any { it.contains("update.mode") })
         assertTrue(report.warnings.any { it.contains("update.check-interval-hours") })
+
+        val offCfg = YamlConfiguration().apply {
+            set("update.mode", "false")
+            set("update.check-interval-hours", 6)
+        }
+        val offReport = validateStartupConfig(offCfg, YamlConfiguration().apply { set("tracked_materials", listOf("BEACON")) })
+        assertFalse(offReport.warnings.any { it.contains("update.mode") }, "YAML 1.1 'false' (unquoted off) should be valid: ${offReport.warnings}")
         assertTrue(report.warnings.any { it.contains("tracked_materials") && it.contains("WATER") })
         assertTrue(report.warnings.any { it.contains("tracked_materials") && it.contains("AIR") })
         assertTrue(report.warnings.any { it.contains("tracked_materials") && it.contains("LEGACY_DIAMOND_BLOCK") })
@@ -215,5 +222,45 @@ class ConfigReloadHelperTest {
                 assertTrue(section.getInt(key) > 0, "alert_thresholds.$key must be positive")
             }
         }
+    }
+
+    @Test
+    fun `LIVE_KEYS includes hidden_menu and observability and validates new settings`() {
+        assertTrue("hidden_menu" in LIVE_KEYS)
+        assertTrue("observability" in LIVE_KEYS)
+
+        val cfg = YamlConfiguration().apply {
+            set("notifications.digest_window_seconds", 9999L)
+            set("hidden_menu.base_grace_ms", 100L)
+            set("hidden_menu.max_grace_ms", 50L)
+            set("enforcement.quarantine_retention_days", 0)
+            set("enforcement.escalation.high", "BAN_FOREVER")
+            set("enforcement.escalation.command_cooldown_seconds", -5L)
+            set("ownership.key_rotation_grace_days", -1)
+            set("ownership.plugin_deliveries.command_mode", "INVALID")
+            set("hopper_log_window_seconds", 0L)
+            set("hopper_trail_max_entries", 5)
+            set("detection.verdict_ttl_days", -2)
+            set("storage.retention_days", -3)
+            set("observability.alert_log.max_file_size_mb", 0)
+            set("observability.alert_log.max_backups", 99)
+            set("observability.prometheus.interval_seconds", 1)
+        }
+        val report = validateStartupConfig(cfg, YamlConfiguration())
+        assertTrue(report.warnings.any { it.contains("digest_window_seconds") })
+        assertTrue(report.warnings.any { it.contains("hidden_menu.base_grace_ms") })
+        assertTrue(report.warnings.any { it.contains("hidden_menu.max_grace_ms") })
+        assertTrue(report.warnings.any { it.contains("quarantine_retention_days") })
+        assertTrue(report.warnings.any { it.contains("escalation.high") })
+        assertTrue(report.warnings.any { it.contains("command_cooldown_seconds") })
+        assertTrue(report.warnings.any { it.contains("key_rotation_grace_days") })
+        assertTrue(report.warnings.any { it.contains("command_mode") })
+        assertTrue(report.warnings.any { it.contains("hopper_log_window_seconds") })
+        assertTrue(report.warnings.any { it.contains("hopper_trail_max_entries") })
+        assertTrue(report.warnings.any { it.contains("verdict_ttl_days") })
+        assertTrue(report.warnings.any { it.contains("storage.retention_days") })
+        assertTrue(report.warnings.any { it.contains("max_file_size_mb") })
+        assertTrue(report.warnings.any { it.contains("max_backups") })
+        assertTrue(report.warnings.any { it.contains("interval_seconds") })
     }
 }

@@ -37,11 +37,49 @@ Getting alerts about players you trust? Try `30`. Want to hear about the smalles
 
 <details>
 
+<summary><code>detection.verdict_ttl_days</code></summary>
+
+**Default:** `0` (never expires)
+
+Optional number of days before a manual `/adp ledger confirm` verdict expires automatically. Set to `0` to keep confirmed verdicts until an admin clears them with `/adp ledger clear`.
+
+</details>
+
+<details>
+
 <summary><code>hopper_tracking</code></summary>
 
 **Default:** `LOG`
 
-What to do when a hopper, dropper or hopper minecart moves a tracked item by itself. `LOG` records the route (grouped to one entry per minute per destination), `BLOCK` stops hoppers, droppers and hopper minecarts moving tracked items between containers or picking them up from the ground (dispensers ejecting into the world and crafters are not blocked), and `OFF` ignores them. Jukebox-chest disc swaps are allowed in every mode. More on [What it blocks and catches](../using-it/what-it-blocks-and-catches.md).
+What to do when a hopper, dropper or hopper minecart moves a tracked item by itself. Modes:
+
+* `LOG`: records the route (grouped per `hopper_log_window_seconds` per destination).
+* `LOG_ENDPOINTS`: lighter logging that only records transfers leaving a tracked trail or reaching an endpoint container.
+* `OFF`: ignores automated transfers completely.
+* `BLOCK`: stops hoppers, droppers and hopper minecarts moving tracked items between containers or picking them up from the ground (dispensers ejecting into the world and crafters are not blocked).
+* `BLOCK_SHULKERS`: allows normal items through hoppers while blocking shulker boxes and filled containers.
+
+Jukebox-chest disc swaps are allowed in every mode. Use `/adp diag hoppers` to inspect live counters and busiest chunks. More on [What it blocks and catches](../using-it/what-it-blocks-and-catches.md).
+
+</details>
+
+<details>
+
+<summary><code>hopper_log_window_seconds</code> and <code>hopper_trail_max_entries</code></summary>
+
+**Defaults:** `60` and `10000`
+
+`hopper_log_window_seconds` sets how many seconds repeated hopper transfers to the same container are grouped into one history entry (1 to 3600). `hopper_trail_max_entries` caps the in-memory hopper trail size before the oldest entries are pruned (100 to 100000).
+
+</details>
+
+<details>
+
+<summary><code>hidden_menu</code> (<code>base_grace_ms</code>, <code>max_grace_ms</code>, <code>notify_player</code>)</summary>
+
+**Defaults:** `1000`, `3000`, `false`
+
+Fine-tuning for `prevent-hidden-menu-dupers` (reloads live). `base_grace_ms` (500 to 5000) sets the base grace window after a menu opens, `max_grace_ms` (up to 10000) caps the ping-adjusted grace window, and `notify_player` sends a short throttled notice to the player when their hidden menu is closed.
 
 </details>
 
@@ -244,16 +282,30 @@ Marks with a valid shape but an unknown key ID normally count as coming from ano
 
 <details>
 
-<summary><code>ownership.mark_plugin_deliveries</code></summary>
+<summary><code>ownership.key_rotation_grace_days</code></summary>
+
+**Default:** `0` (keep previous keys until retired manually)
+
+When set above `0`, older signing keys added by `/adp marks rotate confirm` are retired automatically after that many days. You can also retire a specific previous key at any time with `/adp marks retire <keyId> confirm`.
+
+</details>
+
+<details>
+
+<summary><code>ownership.mark_plugin_deliveries</code> and <code>ownership.plugin_deliveries</code></summary>
 
 **Default:** `true`
 
 Items players get from other plugins (an auction house, a shop, an orders board, a crate, a grave or a kit) get the new holder's mark as they arrive, and are added to that player's record. This works with menu- and command-based shops, auction houses, orders boards, crates and graves, and records the plugin or command in `/adp ledger history`. They then stack with the player's own items, and come off the record of whoever had them before. Faked marks are left alone so staff still get an alert.
 
-* On: a diamond block bought from the auction house stacks with diamond blocks the player mined.
-* Off: items from other plugins keep the mark they arrived with, and will not stack with the player's own.
+Optional filtering under `ownership.plugin_deliveries`:
 
-Restart the server after changing it. Two plugins need a setting of their own changed as well, see [Auction houses, shops and other plugins](../using-it/other-plugins.md).
+* `command_mode`: `DENYLIST` (default), `ALLOWLIST`, or `ALL`.
+* `commands`: command names (without leading `/`) used with `ALLOWLIST` or as extra exclusions in `DENYLIST`.
+* `trusted_plugins`: optional allowlist of plugin names to watch (empty watches all except ignored).
+* `ignored_plugins`: plugin names whose menus and events are never watched.
+
+Restart the server after changing these settings. Two plugins need a setting of their own changed as well, see [Auction houses, shops and other plugins](../using-it/other-plugins.md).
 
 </details>
 
@@ -344,5 +396,18 @@ Anonymous statistics: which storage you use, which switches are on, your server 
 **Never sent:** addresses, server names, player names, item data, or anything that could identify you or a player.
 
 `error_reporting` sends error details when the plugin goes wrong, with anything resembling a password, token, id or home folder removed first. Set either to `false` to send nothing.
+
+</details>
+
+<details>
+
+<summary><code>observability.alert_log</code> and <code>observability.prometheus</code></summary>
+
+**Defaults:** both disabled (`enabled: false`)
+
+Optional local exports that reload live inside the plugin folder (paths outside the plugin folder are rejected):
+
+* `observability.alert_log`: `enabled`, `file` (default `"logs/alerts.jsonl"`), `max_file_size_mb` (default `10`), `max_backups` (default `5`). Writes every alert as a rotating JSONL log for external log tools.
+* `observability.prometheus`: `enabled`, `file` (default `"metrics/betterantidupe.prom"`), `interval_seconds` (default `60`). Periodically writes an atomic Prometheus textfile for scraping.
 
 </details>

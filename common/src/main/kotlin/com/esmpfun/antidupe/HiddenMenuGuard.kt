@@ -6,6 +6,7 @@ import com.esmpfun.antidupe.ledger.AlertType
 import com.esmpfun.antidupe.ledger.DupeAlert
 import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.platform.PlatformScheduler
+import com.esmpfun.antidupe.util.Messages
 import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.event.Cancellable
@@ -56,6 +57,21 @@ class HiddenMenuGuard(
     private val scheduler: PlatformScheduler? = null
 ) : Listener {
 
+    data class Config(
+        val baseGraceMs: Long = BASE_GRACE_MS,
+        val maxGraceMs: Long = MAX_GRACE_MS,
+        val notifyPlayer: Boolean = false
+    ) {
+        fun clamped(): Config {
+            val safeBase = baseGraceMs.coerceIn(MIN_BASE_GRACE_MS, MAX_CONFIG_BASE_GRACE_MS)
+            val safeMax = maxGraceMs.coerceIn(maxOf(safeBase, MIN_BASE_GRACE_MS), MAX_CONFIG_GRACE_MS)
+            return copy(baseGraceMs = safeBase, maxGraceMs = safeMax)
+        }
+    }
+
+    @Volatile var config: Config = Config()
+        set(value) { field = value.clamped() }
+
     internal class OpenSession(
         val openedAt: Long,
         private val menu: WeakReference<Any>,
@@ -67,6 +83,7 @@ class HiddenMenuGuard(
 
     private val sessions = ConcurrentHashMap<UUID, OpenSession>()
     private val alertThrottle = KeyedThrottle(ALERT_EVERY_MS)
+    private val playerNotifyThrottle = KeyedThrottle(PLAYER_NOTIFY_EVERY_MS)
 
     internal fun recordOpen(playerId: UUID, menu: Any, now: Long = System.currentTimeMillis()) {
         sessions[playerId] = OpenSession(now, WeakReference(menu))
@@ -86,7 +103,8 @@ class HiddenMenuGuard(
 
     internal fun isSessionInGrace(playerId: UUID, now: Long, pingMs: Int): Boolean {
         val session = sessions[playerId] ?: return false
-        return inGrace(session.openedAt, now, pingMs, session.clicked)
+        val cfg = config
+        return inGrace(session.openedAt, now, pingMs, session.clicked, cfg.baseGraceMs, cfg.maxGraceMs)
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -115,6 +133,7 @@ class HiddenMenuGuard(
     fun onQuit(event: PlayerQuitEvent) {
         sessions.remove(event.player.uniqueId)
         alertThrottle.remove(event.player.uniqueId.toString())
+        playerNotifyThrottle.remove(event.player.uniqueId.toString())
     }
 
     // Not ignoreCancelled: Bukkit reports every click into the air as already cancelled.
@@ -213,7 +232,8 @@ class HiddenMenuGuard(
         val yawDelta = abs(((to.yaw - from.yaw + 540f) % 360f) - 180f)
         val pitchDelta = abs(to.pitch - from.pitch)
         if (yawDelta < ROTATION_CLOSE_DEGREES && pitchDelta < ROTATION_CLOSE_DEGREES) return
-        if (inGrace(session.openedAt, System.currentTimeMillis(), player.ping, session.clicked)) return
+        val cfg = config
+        if (inGrace(session.openedAt, System.currentTimeMillis(), player.ping, session.clicked, cfg.baseGraceMs, cfg.maxGraceMs)) return
         val menu = player.openInventory.topInventory.type
         if (menu == InventoryType.CRAFTING || menu == InventoryType.CREATIVE) {
             sessions.remove(id, session)
@@ -237,7 +257,8 @@ class HiddenMenuGuard(
             return
         }
         val now = System.currentTimeMillis()
-        val grace = inGrace(session.openedAt, now, player.ping, session.clicked)
+        val cfg = config
+        val grace = inGrace(session.openedAt, now, player.ping, session.clicked, cfg.baseGraceMs, cfg.maxGraceMs)
         if (!mayClose(action, grace, ::fromClientPacket, {
                 ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)
             }, closeInGrace)) return
@@ -251,6 +272,9 @@ class HiddenMenuGuard(
         player.closeInventory()
         sessions.remove(player.uniqueId, session)
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("hidden_menu", action)
+        if (cfg.notifyPlayer && playerNotifyThrottle.allow(player.uniqueId.toString(), now)) {
+            player.sendMessage(Messages.msgFor(player, "guards.hidden-menu-closed"))
+        }
 
         if (!alertThrottle.allow(player.uniqueId.toString())) return
         val held = player.inventory.itemInMainHand.type
@@ -286,9 +310,13 @@ class HiddenMenuGuard(
 
         private val GRACE_CLOSE_ACTIONS = setOf("command", "drop", "swap", "edit", "place")
 
-        private const val BASE_GRACE_MS = 1_000L
-        private const val MAX_GRACE_MS = 3_000L
+        internal const val BASE_GRACE_MS = 1_000L
+        internal const val MAX_GRACE_MS = 3_000L
+        internal const val MIN_BASE_GRACE_MS = 500L
+        internal const val MAX_CONFIG_BASE_GRACE_MS = 5_000L
+        internal const val MAX_CONFIG_GRACE_MS = 10_000L
         private const val ALERT_EVERY_MS = 30_000L
+        private const val PLAYER_NOTIFY_EVERY_MS = 10_000L
         private const val ROTATION_CLOSE_DEGREES = 15f
 
         internal fun isInteractiveStorageBlock(type: Material?): Boolean {
@@ -314,7 +342,13 @@ class HiddenMenuGuard(
          * Packets the client sent before it saw the menu open are legitimate, so the window
          * covers a round trip on top of a fixed margin.
          */
-        fun graceMs(pingMs: Int): Long = (BASE_GRACE_MS + 2L * pingMs.coerceAtLeast(0)).coerceAtMost(MAX_GRACE_MS)
+        fun graceMs(pingMs: Int): Long = graceMs(pingMs, BASE_GRACE_MS, MAX_GRACE_MS)
+
+        fun graceMs(pingMs: Int, baseGraceMs: Long, maxGraceMs: Long): Long {
+            val safeBase = baseGraceMs.coerceIn(MIN_BASE_GRACE_MS, MAX_CONFIG_BASE_GRACE_MS)
+            val safeMax = maxGraceMs.coerceIn(safeBase, MAX_CONFIG_GRACE_MS)
+            return (safeBase + 2L * pingMs.coerceAtLeast(0)).coerceAtMost(safeMax)
+        }
 
         /**
          * High-impact actions arriving inside the grace window still silently close the menu so
@@ -335,7 +369,16 @@ class HiddenMenuGuard(
          * order they were sent, so any world action after that click was made with the menu open.
          */
         fun inGrace(openedAt: Long, now: Long, pingMs: Int, clickedInMenu: Boolean): Boolean =
-            !clickedInMenu && now - openedAt < graceMs(pingMs)
+            inGrace(openedAt, now, pingMs, clickedInMenu, BASE_GRACE_MS, MAX_GRACE_MS)
+
+        fun inGrace(
+            openedAt: Long,
+            now: Long,
+            pingMs: Int,
+            clickedInMenu: Boolean,
+            baseGraceMs: Long,
+            maxGraceMs: Long
+        ): Boolean = !clickedInMenu && now - openedAt < graceMs(pingMs, baseGraceMs, maxGraceMs)
 
         internal fun matchesClientPacketFrames(frames: Sequence<FrameInfo>): Boolean =
             NmsStackMatcher.matchesClientPacketFrames(frames.map {

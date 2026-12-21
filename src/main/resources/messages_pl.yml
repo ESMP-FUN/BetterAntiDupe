@@ -6,6 +6,9 @@
 enforcement:
   items-removed: "&c[AntiDupe] &f{amount}x {material} &7usunięto z ekwipunku, ponieważ nie można było wyjaśnić pochodzenia. Skontaktuj się z administracją, jeśli to pomyłka."
 
+guards:
+  hidden-menu-closed: "&eOtwarte menu zostało zamknięte, ponieważ wykonano akcję, gdy nadal było otwarte."
+
 alerts:
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
   broadcast-no-item: "&c&l[DUPE] &e{player} &7({type})&f: &c{details}"
@@ -97,22 +100,28 @@ commands:
     header: "&8&m-----------------------------------------"
     title: "&6&lKomendy BetterAntiDupe"
     admin-lines:
+      - "&e/adp status &7- Stan systemu"
+      - "&e/adp stats &7- Liczniki sesji od uruchomienia"
+      - "&e/adp diag hoppers &7- Statystyki lejków i najaktywniejsze chunki"
       - "&e/adp ledger status &7- Stan systemu"
       - "&e/adp ledger balance <gracz> &7- Salda przedmiotów"
-      - "&e/adp ledger history <gracz> &7- Ostatnie wpisy rejestru"
+      - "&e/adp ledger history <gracz> [filtr] &7- Ostatnie wpisy rejestru"
       - "&e/adp ledger witness <gracz> &7- Statystyki świadków"
       - "&e/adp ledger suspects &7- Lista podejrzanych"
       - "&e/adp ledger stash <gracz> &7- Gdzie ukryto przedmioty (klikalne)"
       - "&e/adp ledger trust <gracz> &7- Poziom zaufania"
+      - "&e/adp ledger quarantine [gracz] &7- Lista zapisanych spraw kwarantanny"
+      - "&e/adp ledger inspect <id> &7- Szczegóły sprawy kwarantanny"
     ledger-manage-lines:
       - "&e/adp ledger reconcile <gracz> &7- Wymuś kontrolę salda"
-      - "&e/adp ledger confirm <gracz> &7- Potwierdź prawdziwego dupera (utrwala podejrzenie)"
+      - "&e/adp ledger confirm <gracz> [powód] &7- Potwierdź prawdziwego dupera (utrwala podejrzenie)"
       - "&e/adp ledger clear <gracz> &7- Oznacz fałszywy alarm (zeruje podejrzenie)"
       - "&e/adp ledger accept <gracz> <przedmiot> [ilość] &7- Zapisz legalnie zdobyty przedmiot, aby nie wywoływał alertów"
-    ledger-remove-line: "&e/adp ledger remove <gracz> &7- Odbierz nadmiarowe przedmioty"
+    ledger-remove-line: "&e/adp ledger remove <gracz> &7- Odbierz nadmiarowe przedmioty (lub &e/adp ledger restore <id>&7)"
     ledger-verify-line: "&e/adp ledger verify [gracz] &7- Sprawdź integralność łańcucha"
     admin-only-lines:
-      - "&e/adp marks &7- Stan podpisywania oznaczeń właściciela"
+      - "&e/adp marks [rotate|retire] &7- Stan podpisywania oznaczeń właściciela"
+      - "&e/adp backup [plik] &7- Zapisz kopię SQLite na żywo w backups/"
       - "&e/adp fixstacks [gracz] &7- Napraw przedmioty, które wyglądają tak samo, ale się nie łączą"
       - "&e/adp reload &7- Przeładuj wiadomości, alerty i ustawienia odbierania"
       - "&e/adp test alert &7- Wyślij testowy alert na czat i do kanałów"
@@ -124,14 +133,17 @@ commands:
     - "&6&lKomendy rejestru"
     - "&e/adp ledger status &7- Stan systemu i koniec łańcucha"
     - "&e/adp ledger balance <gracz> &7- Salda przedmiotów gracza"
-    - "&e/adp ledger history <gracz> &7- Ostatnie wpisy rejestru"
+    - "&e/adp ledger history <gracz> [filtr] &7- Ostatnie wpisy rejestru"
     - "&e/adp ledger witness <gracz> &7- Statystyki świadków"
     - "&e/adp ledger suspects &7- Obecni podejrzani"
     - "&e/adp ledger stash <gracz> &7- Gdzie gracz ukrył przedmioty (klikalne)"
+    - "&e/adp ledger quarantine [gracz] &7- Lista zapisanych spraw kwarantanny"
+    - "&e/adp ledger inspect <id> &7- Szczegóły sprawy kwarantanny"
     - "&e/adp ledger reconcile <gracz> &7- Wymuś kontrolę salda"
     - "&e/adp ledger remove <gracz> &7- Odbierz nadmiarowe przedmioty"
+    - "&e/adp ledger restore <id> &7- Przywróć sprawę kwarantanny właścicielowi"
     - "&e/adp ledger trust <gracz> &7- Szczegóły poziomu zaufania"
-    - "&e/adp ledger confirm <gracz> &7- Potwierdź prawdziwego dupera (utrwala podejrzenie)"
+    - "&e/adp ledger confirm <gracz> [powód] &7- Potwierdź prawdziwego dupera (utrwala podejrzenie)"
     - "&e/adp ledger clear <gracz> &7- Oznacz fałszywy alarm (zeruje podejrzenie)"
     - "&e/adp ledger accept <gracz> <przedmiot> [ilość] &7- Legalnie zdobyty przedmiot (nagroda lub sklep): zapisz go, aby nie wywoływał alertów"
     - "&e/adp ledger verify [gracz] &7- Sprawdź integralność łańcucha"
@@ -151,6 +163,7 @@ commands:
     degraded-hooks: "&eNiedostępne na tej wersji serwera: &f{hooks}"
     prevention-blocks: "&7Zablokowane duplikacje (ta sesja): &f{summary}"
     server-warnings: "&eOstrzeżenia konfiguracji serwera: &f{warnings}"
+    tag-stripper: "&7Ukrywanie tagów: &f{state} &8| &7pakiety: &f{inspected}&7, przedmioty: &f{stripped}&7, bloki: &f{blocks}&7, błędy: &f{failures}"
 
   balance:
     none: "&7Brak śledzonych przedmiotów dla &e{player}"
@@ -160,8 +173,10 @@ commands:
 
   history:
     none: "&7Brak wpisów rejestru dla &e{player}"
+    filter-none: "&7Brak wpisów rejestru dla &e{player} &7pasujących do filtra '&f{filter}&7'"
     header: "&6&lOstatnia historia gracza {player}"
     line: "  &7{time} &f{action} {qty} &e{material}{witness}"
+    attribution: " &8({note})"
     qty-gain: "&a+{n}"
     qty-loss: "&c{n}"
     witness-suffix: " &8[{count}Ś]"
@@ -215,7 +230,29 @@ commands:
     legend: "&8&o(przedmiot z największą nadwyżką, zsumowaną ze wszystkich alertów)"
     entry: "  &e{player} &7- alerty: &c{violations}"
     entry-top-material: " &7({material}: +{excess})"
+    verdict-confirmed: " &c[POTWIERDZONO przez {by}: {reason}]"
+    verdict-floor: " &e[poziom {floor}]"
     hint: "&8&oUżyj &e/adp ledger stash <gracz>&8&o, aby zobaczyć skrytki."
+
+  quarantine:
+    none: "&7Brak otwartych spraw kwarantanny."
+    header: "&6&lSprawy kwarantanny ({count})"
+    entry: "  &e#{id} &f{player} &7- {amount}x &e{material} &8({time}) &7[{reason}]"
+
+  inspect:
+    not-found: "&cNie znaleziono sprawy kwarantanny o ID '{id}'."
+    state-restored: "&aPrzywrócono przez {by}"
+    state-open: "&eOtwarta"
+    header: "&6&lSprawa kwarantanny #{id}"
+    summary: "&7Gracz: &f{player} &8| &7Przedmioty: &f{amount}x {material} &8| &7Stan: {state}"
+    meta: "&7Utworzono: &f{time} &8| &7Wygasa: &f{expires} &8| &7Stosy: &f{stacks} &8| &7Powód: &f{reason}"
+
+  restore:
+    not-found: "&cNie znaleziono sprawy kwarantanny o ID '{id}'."
+    already-restored: "&eSprawa #{id} została już przywrócona przez {by}."
+    must-be-online: "&c{player} musi być online, aby przywrócić przedmioty."
+    busy: "&eSprawa #{id} jest już przywracana. Poczekaj chwilę."
+    done: "&aPrzywrócono sprawę #{id} ({amount}x {material}) dla {player}."
 
   stash:
     none: "&7Brak zarejestrowanych skrytek gracza &e{player}"
@@ -286,10 +323,39 @@ commands:
     header: "&6&lPodpisywanie oznaczeń właściciela"
     key-single: "&7Klucz podpisu: &f{key}"
     key: "&7Klucz podpisu: &f{key}&7, plus starsze akceptowane klucze: {previous}"
+    previous-ids: "&7ID poprzednich kluczy: &f{ids}"
+    retired-ids: "&7ID wycofanych kluczy: &f{ids}"
     unsigned-trusted: "&7Oznaczenia sprzed podpisywania: &azaufane&7, podpisywane przy przenoszeniu"
     unsigned-ignored: "&7Oznaczenia sprzed podpisywania: &cniezaufane"
     resigned: "&7Stare oznaczenia podpisane od ostatniego startu: &f{count}"
     forged: "&7Przedmioty z podrobionym oznaczeniem zgłoszone od ostatniego startu: &f{count}"
+    diagnostics: "&7Sprawdzenia: &fniepodpisane ok={unsigned_ok}, nie={unsigned_no}, v1={v1}, przemiany={transmuted}, stary-klucz={legacy_pdc}, inny-klucz={other_key}, wycofane={retired}"
+    unknown-keys: "&eNieznane ID kluczy: &f{keys}"
+    guidance: "&7Uwaga: &f{hint}"
+    rotate-confirm: "&eZmienić aktywny klucz &f{key}&e? Stary pozostanie do weryfikacji. Użyj &f/adp marks rotate confirm"
+    rotate-done: "&aZmieniono klucz: &f{old} &a-> &f{new}&a. Stare oznaczenia pozostają ważne do wycofania."
+    retire-confirm: "&eWycofać poprzedni klucz &f{key}&e? Oznaczenia nim podpisane przestaną być zaufane. Użyj &f/adp marks retire {key} confirm"
+    retire-done: "&aWycofano klucz &f{key}&a."
+    retire-rejected: "&cNie udało się wycofać klucza: {reason}"
+
+  stats:
+    header: "&6&lStatystyki sesji &7({minutes} min)"
+    totals: "&7Wykrycia: &f{detections} &8| &7Usunięte przedmioty: &f{removed}"
+    by-severity: "&7Wg wagi: &f{summary}"
+    by-type: "&7Wg typu: &f{summary}"
+    prevention: "&7Zablokowane duplikacje: &f{summary}"
+
+  diag:
+    hoppers-header: "&6&lDiagnostyka lejków &7(tryb: {mode}, okno: {window}s)"
+    hoppers-trail: "&7Wpisy śladu: &f{size} / {max}"
+    hoppers-counts: "&7Widziane: &f{seen} &8| &7Zapisane: &f{logged} &8| &7Ograniczone: &f{throttled} &8| &7Pominięte końcówki: &f{endpoint} &8| &7Zablokowane: &f{blocked}"
+    hoppers-chunks: "&7Najaktywniejsze chunki: &f{chunks}"
+
+  backup:
+    invalid-name: "&cNazwa pliku kopii nie może zawierać separatorów ścieżki ani '..'."
+    start: "&7Tworzenie kopii na żywo &fbackups/{file}&7..."
+    done: "&aKopia zapisana w &fbackups/{file} &a({kb} KB w {ms}ms)."
+    failed: "&cTworzenie kopii nie powiodło się: {error}"
 
   test:
     no-channels: "&7Discord, Telegram, Slack ani webhook nie są włączone, więc test trafił tylko na czat."

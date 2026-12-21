@@ -18,7 +18,7 @@ class ExpectedDropRegistryTest {
     fun `concurrent tryConsume never over-claims an expected drop`() {
         val reg = ExpectedDropRegistry()
         val now = 1_000_000L
-        reg.authorizeDrop(Material.DIAMOND_BLOCK, 100, "world", 10.0, 64.0, 10.0, null, "MINE:DIAMOND_BLOCK", now)
+        reg.authorizeDrop(Material.DIAMOND_BLOCK, 100, "world", 10.0, 64.0, 10.0, null, "MINE:DIAMOND_BLOCK", now = now)
 
         val threads = 8
         val pool = Executors.newFixedThreadPool(threads)
@@ -43,7 +43,7 @@ class ExpectedDropRegistryTest {
         val reg = ExpectedDropRegistry(maxDropsPerChunk = 128)
         val now = 2_000_000L
         for (i in 0 until 500) {
-            reg.authorizeDrop(Material.DIAMOND_BLOCK, 1, "world", 5.0, 64.0, 5.0, null, "EXPLODE:$i", now)
+            reg.authorizeDrop(Material.DIAMOND_BLOCK, 1, "world", 5.0, 64.0, 5.0, null, "EXPLODE:$i", now = now)
         }
         assertTrue(reg.dropCountInChunk("world", 5, 5) <= 128)
 
@@ -53,7 +53,7 @@ class ExpectedDropRegistryTest {
             while (!stop.get()) reg.pruneAuthorizedDrops(now)
         }
         for (i in 0 until 200) {
-            reg.authorizeDrop(Material.BEACON, 1, "world", 100.0 + i * 32, 64.0, 100.0, null, "FRESH:$i", now + 10)
+            reg.authorizeDrop(Material.BEACON, 1, "world", 100.0 + i * 32, 64.0, 100.0, null, "FRESH:$i", now = now + 10)
         }
         stop.set(true)
         pruner.get()
@@ -70,11 +70,11 @@ class ExpectedDropRegistryTest {
     fun `matching prefers nearest then newest and summarizes multiple source contexts`() {
         val reg = ExpectedDropRegistry()
         val now = 3_000_000L
-        reg.authorizeDrop(Material.NETHER_STAR, 2, "world", 10.0, 64.0, 0.0, null, "FAR", now)
-        reg.authorizeDrop(Material.NETHER_STAR, 1, "world", 1.0, 64.0, 0.0, null, "NEAR_OLD", now)
-        reg.authorizeDrop(Material.NETHER_STAR, 1, "world", 1.0, 64.0, 0.0, null, "NEAR_NEW", now + 5)
-        reg.authorizeDrop(Material.NETHER_STAR, 1, "world", 2.0, 64.0, 0.0, null, "MID_1", now + 6)
-        reg.authorizeDrop(Material.NETHER_STAR, 1, "world", 3.0, 64.0, 0.0, null, "MID_2", now + 7)
+        reg.authorizeDrop(Material.NETHER_STAR, 2, "world", 10.0, 64.0, 0.0, null, "FAR", now = now)
+        reg.authorizeDrop(Material.NETHER_STAR, 1, "world", 1.0, 64.0, 0.0, null, "NEAR_OLD", now = now)
+        reg.authorizeDrop(Material.NETHER_STAR, 1, "world", 1.0, 64.0, 0.0, null, "NEAR_NEW", now = now + 5)
+        reg.authorizeDrop(Material.NETHER_STAR, 1, "world", 2.0, 64.0, 0.0, null, "MID_1", now = now + 6)
+        reg.authorizeDrop(Material.NETHER_STAR, 1, "world", 3.0, 64.0, 0.0, null, "MID_2", now = now + 7)
 
         val match = reg.matchPickup(Material.NETHER_STAR, 5, "world", 0.0, 64.0, 0.0, now + 10)
         assertNotNull(match)
@@ -112,5 +112,37 @@ class ExpectedDropRegistryTest {
         assertNotNull(consumed)
         assertEquals(11, consumed.consumed.get())
         assertNull(reg.consumePartialState(entity))
+    }
+
+    @Test
+    fun `entity-linked drops match precisely, respect categories, and propagate on merge`() {
+        val reg = ExpectedDropRegistry()
+        val now = 5_000_000L
+        val entityA = UUID.randomUUID()
+        val entityB = UUID.randomUUID()
+        reg.authorizeEntityDrop(
+            entityUuid = entityA,
+            material = Material.DIAMOND_BLOCK,
+            amount = 3,
+            worldName = "world",
+            x = 0.0, y = 64.0, z = 0.0,
+            sourcePlayer = null,
+            sourceContext = "MINE:DIAMOND_BLOCK",
+            category = ExpectedDropRegistry.DropSourceCategory.MINED,
+            now = now
+        )
+        assertEquals(1, reg.entityDropCount())
+
+        // Distant unmatched spatial drop does not steal entityA's authorization.
+        val unrelated = reg.matchPickup(entityB, Material.DIAMOND_BLOCK, 2, "world", 50.0, 64.0, 50.0, now + 5)
+        assertNull(unrelated)
+        assertEquals(1, reg.entityDropCount())
+
+        // Merging entityA into entityB transfers the entity-linked authorization cleanly.
+        reg.onItemMerge(entityA, 3, sourceHasThrower = false, targetUuid = entityB, targetAmount = 1, targetHasThrower = false, now = now + 7)
+        val matched = reg.matchPickup(entityB, Material.DIAMOND_BLOCK, 3, "world", 50.0, 64.0, 50.0, now + 10)
+        assertNotNull(matched)
+        assertEquals(0, matched.excess)
+        assertEquals(listOf("MINE:DIAMOND_BLOCK"), matched.sourceContexts)
     }
 }

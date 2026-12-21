@@ -103,11 +103,13 @@ class BetterAntiDupe : JavaPlugin() {
     private var bootConfigSnapshot: BootConfigSnapshot? = null
     private var shutdownTracker: UncleanShutdownTracker? = null
     private var shutdownInventories: ShutdownInventories? = null
-    private var pluginPulseStarted = false
+    private var updateManager: com.esmpfun.antidupe.update.PluginUpdateManager? = null
     private lateinit var adpCommand: AdpCommand
     private var setupState: com.esmpfun.antidupe.setup.SetupState? = null
     private var setupController: com.esmpfun.antidupe.setup.SetupController? = null
     @Volatile private var notifier: AlertNotifier? = null
+    @Volatile private var alertAuditLog: com.esmpfun.antidupe.notify.AlertAuditLog? = null
+    @Volatile private var prometheusExporter: com.esmpfun.antidupe.metrics.PrometheusTextfileExporter? = null
     @Volatile private var enforcement: com.esmpfun.antidupe.enforce.EnforcementService? = null
     private var serverAdapter: com.esmpfun.antidupe.adapter.ServerAdapter? = null
     private var preventionGuards: PreventionGuardManager? = null
@@ -173,6 +175,7 @@ class BetterAntiDupe : JavaPlugin() {
             // Created before item tracking so duper-machine guards and /adp test alert still
             // deliver notifications even if item tracking fails to start.
             notifier = AlertNotifier(config.getConfigurationSection("notifications"), pluginScope, logger)
+            reloadObservability()
 
             // Resolved before item tracking so tag concealment always hides the configured keys
             // even if storage fails to open.
@@ -216,14 +219,19 @@ class BetterAntiDupe : JavaPlugin() {
             registerApi()
             registerJoinBaseline()
             initializeTagStripper()
+            prometheusExporter?.writeOnce()
             registerDuperPrevention()
             shutdownInventories = ShutdownInventories(this)
             if (scheduler.isFolia) server.pluginManager.registerEvents(shutdownInventories!!, this)
 
             // Update checking. Its own settings live in pluginpulse.yml; an `update:` block in
             // config.yml overrides the mode and interval.
-            io.github.darkstarworks.pluginpulse.PluginPulse.bootstrap(this)
-            pluginPulseStarted = true
+            updateManager = com.esmpfun.antidupe.update.PluginUpdateManager.bootstrap(this) { file }
+            adpCommand.onUpdate = { sender, args ->
+                updateManager?.handleCommand(sender, args)
+                    ?: sender.sendMessage("$name: the updater is not active.")
+            }
+            adpCommand.updateTabComplete = { args -> updateManager?.tabComplete(args).orEmpty() }
 
             shutdownTracker?.markStarted()
 
@@ -295,10 +303,10 @@ class BetterAntiDupe : JavaPlugin() {
             metrics?.shutdown()
             metrics = null
         }
-        if (pluginPulseStarted) {
+        updateManager?.let { mgr ->
             runDisableStep("update checker shutdown") {
-                io.github.darkstarworks.pluginpulse.PluginPulse.shutdown(this)
-                pluginPulseStarted = false
+                mgr.shutdown()
+                updateManager = null
             }
         }
         runDisableStep("tag stripper eject") {
@@ -321,6 +329,11 @@ class BetterAntiDupe : JavaPlugin() {
         runDisableStep("stop background jobs") { chainOfCustody?.stopBackgroundJobs() }
         runDisableStep("cancel timers") { timerScope.cancel() }
         runDisableStep("drain pending writes") { drainPendingWork() }
+        runDisableStep("prometheus exporter close") {
+            prometheusExporter?.close()
+            prometheusExporter = null
+        }
+        alertAuditLog = null
         runDisableStep("item tracking shutdown") {
             chainOfCustody?.shutdown()
             chainOfCustody = null
@@ -493,6 +506,10 @@ class BetterAntiDupe : JavaPlugin() {
                 ownershipKeys = it
             }
 
+            val deliveryConfig = parseDeliveryConfig()
+            val hopperLogWindowMs = config.getLong("hopper_log_window_seconds", 60L).coerceIn(1L, 3600L) * 1000L
+            val maxHopperTrailEntries = config.getInt("hopper_trail_max_entries", 10_000).coerceIn(100, 100_000)
+
             val coc = runBlocking {
                 val ledgerStorage = LedgerStorage.create(this@BetterAntiDupe)
                 createdStorage = ledgerStorage
@@ -524,7 +541,18 @@ class BetterAntiDupe : JavaPlugin() {
                     acceptV1Marks = config.getString("ownership.accept_v1_marks", "AUTO") ?: "AUTO",
                     flagUnknownKeysAsForged = config.getBoolean("ownership.flag_unknown_keys_as_forged", false),
                     markPluginDeliveries = config.getBoolean("ownership.mark_plugin_deliveries", true),
-                    startImmediately = false
+                    startImmediately = false,
+                    keyRotationGraceDays = config.getInt("ownership.key_rotation_grace_days", 0).coerceAtLeast(0),
+                    deliveryConfig = deliveryConfig,
+                    hopperLogWindowMs = hopperLogWindowMs,
+                    maxHopperTrailEntries = maxHopperTrailEntries,
+                    verdictTtlDays = config.getInt("detection.verdict_ttl_days", 0).coerceAtLeast(0),
+                    retentionDays = config.getInt("storage.retention_days", 0).coerceAtLeast(0),
+                    archivePruned = config.getBoolean("storage.archive_pruned", true),
+                    onRemoteAlert = { remoteAlert ->
+                        // Local staff chat only: do not re-publish, re-notify webhooks, or re-enforce.
+                        scheduler.runMain(Runnable { broadcastAlert(remoteAlert) })
+                    }
                 )
             }
             createdCoc = coc
@@ -538,7 +566,11 @@ class BetterAntiDupe : JavaPlugin() {
                 backupDir = File(dataFolder, "removed-items")
             )
             service.setChainOfCustody(coc)
+            server.pluginManager.registerEvents(service.createJoinGuardListener(), this)
             coc.onClearVerdictHook = { service.clearPending(it) }
+            coc.onMaintenanceHook = {
+                service.quarantineVault?.pruneExpired()
+            }
             this.enforcement = service
             adpCommand.setEnforcement(service)
             coc.onDupeAlert { dispatchAlert(it) }
@@ -590,7 +622,13 @@ class BetterAntiDupe : JavaPlugin() {
         com.esmpfun.antidupe.metrics.DetectionCounters
             .recordDetection(alert.type.name, alert.severity.name, alert.material.name)
         notifier?.handle(alert)
+        alertAuditLog?.record(alert)
         enforcement?.handle(alert)
+        chainOfCustody?.let { coc ->
+            if (isEnabled && ::pluginScope.isInitialized && pluginScope.isActive) {
+                pluginScope.launch { runCatching { coc.publishAlertEvent(alert) } }
+            }
+        }
 
         // Hop to the main (global region) thread before touching the online-player roster.
         scheduler.runMain(Runnable { broadcastAlert(alert) })
@@ -671,6 +709,7 @@ class BetterAntiDupe : JavaPlugin() {
         val oldNotifier = notifier
         notifier = AlertNotifier(config.getConfigurationSection("notifications"), pluginScope, logger)
         oldNotifier?.close()
+        reloadObservability()
         enforcement?.settings = enforcementSettings()
         chainOfCustody?.reconciliationEngine?.healLogLevel = Level.FINE
         chainOfCustody?.reconciliationEngine?.alertOnLeavingCreative = alertOnLeavingCreative()
@@ -695,12 +734,57 @@ class BetterAntiDupe : JavaPlugin() {
     private fun recentlyCrashed(): Boolean = shutdownTracker?.recentlyCrashed() == true
 
     /** Covers droppers and the crafter too, not only hoppers. */
+    private fun reloadObservability() {
+        val logEnabled = config.getBoolean("observability.alert_log.enabled", false)
+        alertAuditLog = if (logEnabled) {
+            com.esmpfun.antidupe.notify.AlertAuditLog(
+                dataFolder = dataFolder,
+                relativePath = config.getString("observability.alert_log.file", "logs/alerts.jsonl") ?: "logs/alerts.jsonl",
+                maxFileSizeMb = config.getInt("observability.alert_log.max_file_size_mb", 10),
+                maxBackups = config.getInt("observability.alert_log.max_backups", 5),
+                logger = logger
+            )
+        } else null
+
+        val oldProm = prometheusExporter
+        prometheusExporter = if (config.getBoolean("observability.prometheus.enabled", false)) {
+            com.esmpfun.antidupe.metrics.PrometheusTextfileExporter(
+                dataFolder = dataFolder,
+                relativePath = config.getString("observability.prometheus.file", "metrics/betterantidupe.prom") ?: "metrics/betterantidupe.prom",
+                intervalSeconds = config.getInt("observability.prometheus.interval_seconds", 60),
+                logger = logger,
+                trackingActive = { chainOfCustody != null },
+                activeSuspects = { chainOfCustody?.getSuspects()?.size ?: 0 },
+                tagStripperState = { liveTagStripperStatus }
+            ).also { exporter ->
+                if (::pluginScope.isInitialized && pluginScope.isActive) exporter.start(pluginScope)
+            }
+        } else null
+        oldProm?.close()
+    }
+
+    private fun parseDeliveryConfig(): com.esmpfun.antidupe.ledger.PluginDeliveries.DeliveryConfig {
+        val rawMode = (config.getString("ownership.plugin_deliveries.command_mode", "DENYLIST") ?: "DENYLIST").uppercase()
+        val mode = runCatching {
+            com.esmpfun.antidupe.ledger.PluginDeliveries.CommandMode.valueOf(rawMode)
+        }.getOrElse {
+            logger.warning("Unknown ownership.plugin_deliveries.command_mode '$rawMode', using DENYLIST. Valid: ALLOWLIST, DENYLIST, ALL")
+            com.esmpfun.antidupe.ledger.PluginDeliveries.CommandMode.DENYLIST
+        }
+        return com.esmpfun.antidupe.ledger.PluginDeliveries.DeliveryConfig(
+            commandMode = mode,
+            commandList = config.getStringList("ownership.plugin_deliveries.commands").toSet(),
+            trustedPlugins = config.getStringList("ownership.plugin_deliveries.trusted_plugins").toSet(),
+            ignoredPlugins = config.getStringList("ownership.plugin_deliveries.ignored_plugins").toSet()
+        )
+    }
+
     private fun parseHopperMode(): com.esmpfun.antidupe.ledger.LedgerEventHandler.HopperMode {
         val raw = config.getString("hopper_tracking", "LOG") ?: "LOG"
         return try {
             com.esmpfun.antidupe.ledger.LedgerEventHandler.HopperMode.valueOf(raw.uppercase())
         } catch (e: IllegalArgumentException) {
-            logger.warning("Unknown hopper_tracking '$raw', using LOG. Valid: OFF, LOG, BLOCK")
+            logger.warning("Unknown hopper_tracking '$raw', using LOG. Valid: OFF, LOG, LOG_ENDPOINTS, BLOCK, BLOCK_SHULKERS")
             com.esmpfun.antidupe.ledger.LedgerEventHandler.HopperMode.LOG
         }
     }
@@ -727,6 +811,18 @@ class BetterAntiDupe : JavaPlugin() {
             .map { it.trim().lowercase() }
             .filter { it in VALID_ENFORCEMENT_SIGNALS }
             .toSet()
+        fun parseEscAction(path: String, fallback: com.esmpfun.antidupe.enforce.EnforcementService.EscalationAction) =
+            config.getString(path)?.trim()?.uppercase()
+                ?.let { runCatching { com.esmpfun.antidupe.enforce.EnforcementService.EscalationAction.valueOf(it) }.getOrNull() }
+                ?: fallback
+        val escalation = com.esmpfun.antidupe.enforce.EnforcementService.EscalationConfig(
+            enabled = config.getBoolean("enforcement.escalation.enabled", false),
+            medium = parseEscAction("enforcement.escalation.medium", com.esmpfun.antidupe.enforce.EnforcementService.EscalationAction.ALERT),
+            high = parseEscAction("enforcement.escalation.high", com.esmpfun.antidupe.enforce.EnforcementService.EscalationAction.QUARANTINE),
+            critical = parseEscAction("enforcement.escalation.critical", com.esmpfun.antidupe.enforce.EnforcementService.EscalationAction.QUARANTINE),
+            command = config.getString("enforcement.escalation.command", "") ?: "",
+            commandCooldownSeconds = config.getLong("enforcement.escalation.command_cooldown_seconds", 300L).coerceAtLeast(0L)
+        )
         return com.esmpfun.antidupe.enforce.EnforcementService.Settings(
             shadowMode = liveShadowMode,
             autoDelete = liveAutoDelete,
@@ -734,7 +830,10 @@ class BetterAntiDupe : JavaPlugin() {
             maxItemsPerAction = config.getInt("enforcement.max_items_per_action", 0).coerceAtLeast(0),
             notifyPlayer = config.getBoolean("enforcement.notify_player", true),
             takeFromBoxes = config.getBoolean("enforcement.take_from_boxes", true),
-            allowedSignals = allowedSignals
+            allowedSignals = allowedSignals,
+            quarantineEnabled = config.getBoolean("enforcement.quarantine_enabled", true),
+            quarantineRetentionDays = config.getInt("enforcement.quarantine_retention_days", 14).coerceIn(1, 365),
+            escalation = escalation
         )
     }
 
@@ -867,6 +966,7 @@ class BetterAntiDupe : JavaPlugin() {
                 }
             }
             tagStripper = stripper
+            adpCommand.tagStripStatusProvider = { stripper.status() }
 
             fun syncPlayerState(player: org.bukkit.entity.Player) {
                 stripper.setExempt(player, player.hasPermission("antidupe.tag.view"))

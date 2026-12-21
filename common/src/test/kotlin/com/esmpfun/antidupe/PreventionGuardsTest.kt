@@ -304,4 +304,23 @@ class PreventionGuardsTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `HiddenMenuGuard config clamps bounds and updates live without dropping sessions`() {
+        val clampedLow = HiddenMenuGuard.Config(baseGraceMs = 10L, maxGraceMs = 50L, notifyPlayer = true).clamped()
+        assertEquals(HiddenMenuGuard.MIN_BASE_GRACE_MS, clampedLow.baseGraceMs)
+        assertEquals(HiddenMenuGuard.MIN_BASE_GRACE_MS, clampedLow.maxGraceMs)
+        assertTrue(clampedLow.notifyPlayer)
+
+        val clampedHigh = HiddenMenuGuard.Config(baseGraceMs = 99_999L, maxGraceMs = 99_999L).clamped()
+        assertEquals(HiddenMenuGuard.MAX_CONFIG_BASE_GRACE_MS, clampedHigh.baseGraceMs)
+        assertEquals(HiddenMenuGuard.MAX_CONFIG_GRACE_MS, clampedHigh.maxGraceMs)
+
+        val guard = HiddenMenuGuard(java.util.logging.Logger.getLogger("test"), {})
+        val player = java.util.UUID.randomUUID()
+        guard.recordOpen(player, Any(), now = 1_000L)
+        guard.config = HiddenMenuGuard.Config(baseGraceMs = 500L, maxGraceMs = 700L, notifyPlayer = true)
+        assertTrue(guard.isSessionInGrace(player, now = 1_400L, pingMs = 50))
+        assertFalse(guard.isSessionInGrace(player, now = 1_800L, pingMs = 500))
+    }
 }

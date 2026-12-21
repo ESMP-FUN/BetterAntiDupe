@@ -318,4 +318,58 @@ class SqliteLedgerStorageContractTest : LedgerStorageContract() {
         }.exceptionOrNull()
         assertNotNull(err)
     }
+
+    @Test
+    fun `pending enforcement, suspicion records, live backup and checkpoint compaction work`() = runBlocking {
+        val s = store()
+        val p = UUID.fromString("00000000-0000-0000-0000-0000000000f1")
+        val now = System.currentTimeMillis()
+
+        // Pending enforcement CRUD
+        s.savePendingEnforcement(PendingEnforcement(p, "Alice", Material.DIAMOND_BLOCK, 3, Severity.HIGH, "alerts.entity-dupe", now))
+        s.savePendingEnforcement(PendingEnforcement(p, "Alice", Material.DIAMOND_BLOCK, 7, Severity.CRITICAL, "alerts.entity-dupe", now + 1))
+        val pending = s.getPendingEnforcements(p)
+        assertEquals(1, pending.size)
+        assertEquals(7, pending.single().wanted)
+        assertEquals(Severity.CRITICAL, pending.single().severity)
+        s.deletePendingEnforcement(p, Material.DIAMOND_BLOCK)
+        assertTrue(s.getPendingEnforcements(p).isEmpty())
+
+        // Suspicion CRUD
+        val rec = SuspicionRecord(p, floor = 25.0, lastFloorBump = now, confirmed = true, confirmedBy = "Admin", confirmedAt = now, expiresAt = now + 86_400_000L, reason = "caught")
+        s.saveSuspicionRecord(rec)
+        assertEquals("caught", s.loadSuspicionRecord(p)?.reason)
+        assertEquals(1, s.loadAllSuspicionRecords().size)
+        s.deleteSuspicionRecord(p)
+        assertNull(s.loadSuspicionRecord(p))
+
+        // Live SQLite backup
+        val backupFile = File(file.parentFile, "backup-test.db")
+        s.appendBuilt(p, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata())
+        val backupRes = s.backupTo(backupFile)
+        assertTrue(backupRes.success, backupRes.error)
+        assertTrue(backupFile.isFile && backupRes.sizeBytes > 0L)
+
+        // Checkpoint-preserving compaction + archive + idempotency
+        val oldTs = 1_000_000L
+        s.appendBuilt(p, LedgerAction.PICKUP, Material.BEACON, 2, LedgerMetadata())
+        s.appendBuilt(p, LedgerAction.PICKUP, Material.ELYTRA, 1, LedgerMetadata())
+        DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("UPDATE ledger_entries SET ts = $oldTs WHERE material IN ('DIAMOND_BLOCK', 'BEACON')")
+            }
+        }
+        val archiveDir = File(file.parentFile, "archives")
+        val firstCompact = s.compactHistory(cutoffMs = oldTs + 500L, archiveDir = archiveDir)
+        assertEquals(1, firstCompact.playersCompacted)
+        assertEquals(2, firstCompact.entriesPruned)
+        assertNotNull(firstCompact.archiveFile)
+        assertTrue(firstCompact.archiveFile!!.isFile)
+        val verified = s.verifyChainIntegrity(p)
+        assertTrue(verified.valid, verified.error)
+
+        // Second pass over the same cutoff is idempotent.
+        val secondCompact = s.compactHistory(cutoffMs = oldTs + 500L, archiveDir = archiveDir)
+        assertEquals(0, secondCompact.entriesPruned)
+    }
 }

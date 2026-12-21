@@ -32,12 +32,16 @@ class LedgerEventHandler(
     private val blockCollectToCursor: Boolean = false,
     settle: SettleTracker = SettleTracker(),
     worldStock: WorldStock? = null,
+    hopperLogWindowMs: Long = 60_000L,
+    maxHopperTrailEntries: Int = 10_000,
 ) : Listener {
 
     enum class HopperMode {
         OFF,
         LOG,
-        BLOCK
+        LOG_ENDPOINTS,
+        BLOCK,
+        BLOCK_SHULKERS
     }
 
     internal val core = LedgerFlowCore(
@@ -57,12 +61,16 @@ class LedgerEventHandler(
         blockCollectToCursor = blockCollectToCursor,
         settle = settle,
         worldStock = worldStock,
+        hopperLogWindowMs = hopperLogWindowMs,
+        maxHopperTrailEntries = maxHopperTrailEntries,
     )
 
     internal val containerStation = ContainerStationListener(core)
     internal val hopperAutomation = HopperAutomationListener(core)
     internal val dropsAndPickups = DropsAndPickupsListener(core)
     internal val worldAndEntity = WorldAndEntityListener(core)
+    internal val sulfurCubeListener = SulfurCubeLedgerListener(core)
+    internal val paperListeners = PaperLedgerListeners(core)
 
     private val registeredListeners = mutableListOf<Listener>()
 
@@ -71,7 +79,9 @@ class LedgerEventHandler(
         get() = core.shuttingDown
         set(value) { core.shuttingDown = value }
 
-    val degradedHooks: List<String> get() = worldAndEntity.degradedHooks
+    val degradedHooks: List<String> get() = paperListeners.degradedHooks
+
+    internal fun hopperDiagnostics(): HopperAutomationListener.HopperDiagnostics = hopperAutomation.diagnostics()
 
     private fun registerSub(listener: Listener) {
         registeredListeners.add(listener)
@@ -98,9 +108,10 @@ class LedgerEventHandler(
     }
 
     fun registerPaperOnlyListeners() {
-        worldAndEntity.registerOptionalListeners(
+        paperListeners.registerOptional(
             register = ::registerSub,
             createSpigotBeacon = containerStation::createSpigotBeaconListener,
+            sulfurCubeListener = sulfurCubeListener,
         )
     }
 

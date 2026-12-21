@@ -107,6 +107,26 @@ Extras packed in a shulker box or bundle the player carries are taken out as wel
 
 <details>
 
+<summary>Save removed items as quarantine cases (<code>enforcement.quarantine_enabled</code> and <code>enforcement.quarantine_retention_days</code>)</summary>
+
+**Defaults:** `true` and `14`
+
+When enabled, removed items are saved inside `removed-items/` as numbered quarantine cases so staff can inspect them with `/adp ledger inspect <caseId>` or return false positives with `/adp ledger restore <caseId>`. Maintenance automatically deletes cases older than `quarantine_retention_days` (1 to 365).
+
+</details>
+
+<details>
+
+<summary>Tiered escalation policy (<code>enforcement.escalation</code>)</summary>
+
+**Default:** `enabled: false`
+
+Instead of a single `min_severity` cutoff, turn on `enforcement.escalation.enabled` to choose an action (`ALERT`, `QUARANTINE`, or `QUARANTINE_AND_COMMAND`) for each tier (`medium`, `high`, `critical`). When using `QUARANTINE_AND_COMMAND`, `command` runs on the console only when items were actually removed, with `command_cooldown_seconds` (default `300`) preventing repeat runs. Supported placeholders: `{player}`, `{uuid}`, `{severity}`, `{material}`, `{excess}`, `{amount}`, `{case_id}`.
+
+</details>
+
+<details>
+
 <summary>Ban or punish when you confirm a duper (<code>on_confirm_command</code>)</summary>
 
 **Default:** empty (does nothing)

@@ -51,7 +51,40 @@ class PluginDeliveries(
     private val scheduler: PlatformScheduler,
     private val logger: Logger,
     private val worldStock: WorldStock?,
+    private val deliveryConfig: DeliveryConfig = DeliveryConfig(),
 ) : Listener {
+
+    enum class CommandMode { ALLOWLIST, DENYLIST, ALL }
+
+    data class DeliveryConfig(
+        val commandMode: CommandMode = CommandMode.DENYLIST,
+        val commandList: Set<String> = emptySet(),
+        val trustedPlugins: Set<String> = emptySet(),
+        val ignoredPlugins: Set<String> = emptySet(),
+    ) {
+        private val normalizedCommands = commandList.map { it.trim().removePrefix("/").lowercase() }.filter { it.isNotEmpty() }.toSet()
+        private val normalizedTrusted = trustedPlugins.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        private val normalizedIgnored = ignoredPlugins.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
+        fun isCommandAllowed(rawLabel: String): Boolean {
+            val label = rawLabel.trim().removePrefix("/").lowercase()
+            if (label.isEmpty()) return false
+            return when (commandMode) {
+                CommandMode.ALL -> true
+                CommandMode.ALLOWLIST -> label in normalizedCommands
+                CommandMode.DENYLIST ->
+                    label !in DeliveryWatchPolicy.NON_DELIVERY_COMMANDS && label !in normalizedCommands
+            }
+        }
+
+        fun isPluginAllowed(pluginName: String?): Boolean {
+            if (pluginName.isNullOrBlank()) return true
+            val lower = pluginName.trim().lowercase()
+            if (lower in normalizedIgnored) return false
+            if (normalizedTrusted.isNotEmpty() && lower !in normalizedTrusted) return false
+            return true
+        }
+    }
 
     private class Watch {
         @Volatile var until = 0L
@@ -286,7 +319,7 @@ class PluginDeliveries(
         if (claimed.isEmpty()) return
         mergeClaimed(player, claimedSlots)
 
-        val base = LedgerMetadata.fromLocation(player.location).copy(notes = "PLUGIN_DELIVERY:$source")
+        val base = LedgerMetadata.fromLocation(player.location).copy(notes = formatAttribution("PLUGIN_DELIVERY", source))
         for ((material, amount) in claimed) {
             val from = released.keys.filter { it.second == material }.map { it.first }.distinct().singleOrNull()
             append(id, LedgerAction.RECEIVE, material, amount, if (from != null) base.withRelatedPlayer(from) else base)
@@ -359,7 +392,7 @@ class PluginDeliveries(
         val id = player.uniqueId
         val now = ownCounts(player, watch.ownReturns.keys, includeMenu = false)
         val graveRemoved = computeGraveRemoved(id, watch)
-        val meta = LedgerMetadata.fromLocation(player.location).copy(notes = "PLUGIN_RETURN:${watch.source}")
+        val meta = LedgerMetadata.fromLocation(player.location).copy(notes = formatAttribution("PLUGIN_RETURN", watch.source))
         for ((material, ret) in watch.ownReturns) {
             val gained = (now[material] ?: 0) - ret.baseline
             val cap = if (graveRemoved != null) minOf(ret.expected, graveRemoved[material] ?: 0) else ret.expected
@@ -533,33 +566,40 @@ class PluginDeliveries(
     @EventHandler(priority = EventPriority.MONITOR)
     fun onMenuOpen(event: InventoryOpenEvent) {
         val player = event.player as? Player ?: return
-        if (isPluginMenu(event.inventory)) watch(player, menuSource(event.inventory))
+        if (isPluginMenu(event.inventory)) watchMenuIfAllowed(player, event.inventory)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onMenuClick(event: InventoryClickEvent) {
         val player = event.whoClicked as? Player ?: return
         val top = event.view.topInventory
-        if (isPluginMenu(top)) watch(player, menuSource(top))
+        if (isPluginMenu(top)) watchMenuIfAllowed(player, top)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onMenuDrag(event: InventoryDragEvent) {
         val player = event.whoClicked as? Player ?: return
         val top = event.view.topInventory
-        if (isPluginMenu(top)) watch(player, menuSource(top))
+        if (isPluginMenu(top)) watchMenuIfAllowed(player, top)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     fun onMenuClose(event: InventoryCloseEvent) {
         val player = event.player as? Player ?: return
-        if (isPluginMenu(event.inventory)) watch(player, menuSource(event.inventory))
+        if (isPluginMenu(event.inventory)) watchMenuIfAllowed(player, event.inventory)
+    }
+
+    private fun watchMenuIfAllowed(player: Player, top: Inventory) {
+        val pluginName = menuPluginName(top)
+        if (!deliveryConfig.isPluginAllowed(pluginName)) return
+        val source = if (pluginName != null) "menu of $pluginName" else "menu"
+        watch(player, source)
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onCommand(event: PlayerCommandPreprocessEvent) {
         val label = event.message.removePrefix("/").substringBefore(' ').lowercase()
-        if (label.isEmpty() || label in DeliveryWatchPolicy.NON_DELIVERY_COMMANDS) return
+        if (label.isEmpty() || !deliveryConfig.isCommandAllowed(label)) return
         watch(event.player, "command /$label", onlyChanges = true, isCommand = true)
     }
 
@@ -569,9 +609,9 @@ class PluginDeliveries(
         saleSnapshots.remove(event.player.uniqueId)
     }
 
-    private fun menuSource(top: Inventory): String {
-        val holder = InventoryFlowHelper.fastHolder(top) ?: return "menu"
-        return pluginOf(holder.javaClass)?.let { "menu of $it" } ?: "menu"
+    private fun menuPluginName(top: Inventory): String? {
+        val holder = InventoryFlowHelper.fastHolder(top) ?: return null
+        return pluginOf(holder.javaClass)
     }
 
     private fun pluginOf(type: Class<*>): String? = try {
@@ -598,6 +638,7 @@ class PluginDeliveries(
     }
 
     private fun hook(owner: Plugin, logEach: Boolean): Boolean {
+        if (!deliveryConfig.isPluginAllowed(owner.name)) return false
         var any = false
         for (known in KNOWN_EVENTS) {
             if (known.plugin != owner.name || known.eventClass in hookedEvents) continue
@@ -663,7 +704,7 @@ class PluginDeliveries(
         val before = snapshot.counts
         val mats = before.keys.mapTo(HashSet()) { it.second }
         val after = markedCounts(player, mats, includeMenu = true)
-        val meta = LedgerMetadata.fromLocation(player.location).copy(notes = "PLUGIN_SALE:$source")
+        val meta = LedgerMetadata.fromLocation(player.location).copy(notes = formatAttribution("PLUGIN_SALE", source))
         for ((key, had) in before) {
             val sold = had - (after[key] ?: 0)
             if (sold > 0) append(key.first, LedgerAction.GIVE, key.second, -sold, meta)
@@ -704,13 +745,20 @@ class PluginDeliveries(
         val role: Role = Role.WATCH,
     )
 
-    private companion object {
+    internal companion object {
         const val FIRST_SCAN_TICKS = 1L
         const val SCAN_TICKS = 10L
         const val IDLE_SCAN_TICKS = 40L
         const val SALE_SNAPSHOT_TTL_MS = 30_000L
 
-        val KNOWN_EVENTS = listOf(
+        internal fun formatAttribution(prefix: String, source: String): String = when {
+            source.startsWith("command /") -> "$prefix[command=${source.removePrefix("command ")},trigger=command]"
+            source.startsWith("menu of ") -> "$prefix[plugin=${source.removePrefix("menu of ")},trigger=menu]"
+            source == "menu" -> "$prefix[trigger=menu]"
+            else -> "$prefix[plugin=$source,trigger=event]"
+        }
+
+        private val KNOWN_EVENTS = listOf(
             KnownEvent("zAuctionHouse", "fr.maxlego08.zauctionhouse.api.event.events.stats.AuctionItemPurchasedEvent", "getBuyer"),
             KnownEvent("zAuctionHouse", "fr.maxlego08.zauctionhouse.api.event.events.remove.AuctionRemovePurchasedItemEvent", "getPlayer"),
             KnownEvent("zAuctionHouse", "fr.maxlego08.zauctionhouse.api.event.events.remove.AuctionRemoveExpiredItemEvent", "getPlayer"),
@@ -723,6 +771,13 @@ class PluginDeliveries(
             KnownEvent("EconomyShopGUI", "me.gypopo.economyshopgui.api.events.PostTransactionEvent", "getPlayer", Role.SALE_END),
             KnownEvent("EconomyShopGUI-Premium", "me.gypopo.economyshopgui.api.events.PreTransactionEvent", "getPlayer", Role.SALE_START),
             KnownEvent("EconomyShopGUI-Premium", "me.gypopo.economyshopgui.api.events.PostTransactionEvent", "getPlayer", Role.SALE_END),
+            KnownEvent("ShopGUIPlus", "net.brcdev.shopgui.event.ShopPreTransactionEvent", "getPlayer", Role.SALE_START),
+            KnownEvent("ShopGUIPlus", "net.brcdev.shopgui.event.ShopPostTransactionEvent", "getPlayer", Role.SALE_END),
+            KnownEvent("PlayerAuctions", "com.olziedev.playerauctions.api.events.auction.PlayerAuctionBuyEvent", "getBuyer"),
+            KnownEvent("AxAuctions", "com.artillexstudios.axauctions.api.events.AxAuctionsBuyEvent", "getBuyer"),
+            KnownEvent("ExcellentCrates", "su.nightexpress.excellentcrates.api.event.CrateObtainRewardEvent", "getPlayer"),
+            KnownEvent("CrazyCrates", "com.badbones69.crazycrates.api.events.PlayerPrizeEvent", "getPlayer"),
+            KnownEvent("DonutOrders", "me.donut.orders.api.event.OrderCollectEvent", "getPlayer"),
         )
     }
 }

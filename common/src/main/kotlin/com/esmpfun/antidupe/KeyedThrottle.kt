@@ -12,11 +12,10 @@ internal class KeyedThrottle(
 ) {
     private val lastAllowed = ConcurrentHashMap<String, Long>()
 
-    fun allow(key: String): Boolean {
-        val now = clock()
+    fun allow(key: String, now: Long = clock(), windowMsOverride: Long = windowMs): Boolean {
         var allowed = false
         lastAllowed.compute(key) { _, prev ->
-            if (prev == null || now - prev >= windowMs) {
+            if (prev == null || now - prev >= windowMsOverride) {
                 allowed = true
                 now
             } else {
@@ -24,7 +23,7 @@ internal class KeyedThrottle(
             }
         }
         if (allowed && lastAllowed.size > maxEntries) {
-            lastAllowed.entries.removeIf { now - it.value >= windowMs }
+            lastAllowed.entries.removeIf { now - it.value >= windowMsOverride }
             if (lastAllowed.size > maxEntries) lastAllowed.clear()
         }
         return allowed

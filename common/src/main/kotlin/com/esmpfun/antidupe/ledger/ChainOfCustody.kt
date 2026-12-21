@@ -23,6 +23,7 @@ class ChainOfCustody private constructor(
     val ownershipManager: OwnershipManager,
     val witnessManager: WitnessManager,
     val reconciliationEngine: ReconciliationEngine,
+    private val suspicionManager: SuspicionManager,
     private val eventHandler: LedgerEventHandler,
     private val scope: CoroutineScope,
     private val trackedMaterialsView: Set<Material>,
@@ -32,14 +33,22 @@ class ChainOfCustody private constructor(
     private val sweepStaggerMs: Long,
     private val worldStock: WorldStock,
     private val deliveries: PluginDeliveries?,
-    private val settleTracker: SettleTracker
+    private val settleTracker: SettleTracker,
+    private val acceptV1Override: Boolean?,
+    private val flagUnknownKeysAsForged: Boolean,
+    private val keyRotationGraceDays: Int,
+    private val retentionDays: Int,
+    private val archivePruned: Boolean,
+    private val onRemoteAlert: ((DupeAlert) -> Unit)?
 ) {
     private var maintenanceJob: Job? = null
     private var sweepJob: Job? = null
     private var seedJob: Job? = null
     private var verifyJob: Job? = null
     @Volatile private var started = false
+    @Volatile private var lastCompactionAt: Long = 0L
     @Volatile internal var onClearVerdictHook: ((UUID) -> Unit)? = null
+    @Volatile internal var onMaintenanceHook: (() -> Unit)? = null
 
     companion object {
         internal const val MAX_SOURCE_LABEL_LENGTH = 64
@@ -88,7 +97,15 @@ class ChainOfCustody private constructor(
             acceptV1Marks: String = "AUTO",
             flagUnknownKeysAsForged: Boolean = false,
             markPluginDeliveries: Boolean = true,
-            startImmediately: Boolean = true
+            startImmediately: Boolean = true,
+            keyRotationGraceDays: Int = 0,
+            deliveryConfig: PluginDeliveries.DeliveryConfig = PluginDeliveries.DeliveryConfig(),
+            hopperLogWindowMs: Long = 60_000L,
+            maxHopperTrailEntries: Int = 10_000,
+            verdictTtlDays: Int = 0,
+            retentionDays: Int = 0,
+            archivePruned: Boolean = true,
+            onRemoteAlert: ((DupeAlert) -> Unit)? = null
         ): ChainOfCustody {
             val acceptV1Override: Boolean? = when (acceptV1Marks.uppercase()) {
                 "ACCEPT" -> true
@@ -101,7 +118,8 @@ class ChainOfCustody private constructor(
                     ledgerStorage,
                     logger,
                     acceptV1Override = acceptV1Override,
-                    flagUnknownKeysAsForged = flagUnknownKeysAsForged
+                    flagUnknownKeysAsForged = flagUnknownKeysAsForged,
+                    graceDays = keyRotationGraceDays
                 )
             } else null
             val acceptUnsigned = when (unsignedMarks.uppercase()) {
@@ -124,7 +142,23 @@ class ChainOfCustody private constructor(
                     else "Marks without a signature are not trusted.")
             }
             val witnessManager = WitnessManager(plugin, witnessRadius, verifiedThreshold, suspiciousSoloRatio)
-            val suspicionManager = SuspicionManager(sensitivity, java.io.File(plugin.dataFolder, "confirmed-dupers.txt"))
+            val suspicionManager = SuspicionManager(
+                sensitivity = sensitivity,
+                confirmedFile = java.io.File(plugin.dataFolder, "confirmed-dupers.txt"),
+                verdictTtlDays = verdictTtlDays,
+                onPersist = { record ->
+                    scope.launch {
+                        runCatching { ledgerStorage.saveSuspicionRecord(record) }
+                        runCatching { ledgerStorage.publishSuspicionEvent(record, record.playerId) }
+                    }
+                },
+                onDelete = { playerId ->
+                    scope.launch {
+                        runCatching { ledgerStorage.deleteSuspicionRecord(playerId) }
+                        runCatching { ledgerStorage.publishSuspicionEvent(null, playerId) }
+                    }
+                }
+            )
             val settleTracker = SettleTracker()
 
             lateinit var cocRef: ChainOfCustody
@@ -178,7 +212,9 @@ class ChainOfCustody private constructor(
                 hopperMode = hopperMode,
                 blockCollectToCursor = blockCollectToCursor,
                 settle = settleTracker,
-                worldStock = worldStock
+                worldStock = worldStock,
+                hopperLogWindowMs = hopperLogWindowMs,
+                maxHopperTrailEntries = maxHopperTrailEntries
             )
 
             ownershipManager.onForgedMark = { actor, claimed, item ->
@@ -199,11 +235,16 @@ class ChainOfCustody private constructor(
                 }
             }
             val otherKeyWarnedAt = java.util.concurrent.atomic.AtomicLong(0)
+            val lastUnknownKeyId = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            ownershipManager.onOtherKeyDetail = { keyId, _ ->
+                lastUnknownKeyId.set(keyId)
+            }
             ownershipManager.onOtherKey = {
                 val now = System.currentTimeMillis()
                 val last = otherKeyWarnedAt.get()
                 if (now - last > 6 * 3600_000L && otherKeyWarnedAt.compareAndSet(last, now)) {
-                    logger.warning("[Marks] Some items carry owner marks signed with a key this server does not have," +
+                    val keyNote = lastUnknownKeyId.get()?.let { " (key '$it')" }.orEmpty()
+                    logger.warning("[Marks] Some items carry owner marks signed with a key this server does not have$keyNote," +
                         " so they count as unmarked. This happens when items come from another server through an" +
                         " inventory sync plugin. Copy plugins/BetterAntiDupe/mark-signing.key from that server to this" +
                         " one and restart. Servers that share a Redis database share the key by themselves." +
@@ -213,15 +254,30 @@ class ChainOfCustody private constructor(
 
             val deliveries = if (markPluginDeliveries) {
                 PluginDeliveries(plugin, ledgerStorage, ownershipManager, trackedMaterials,
-                    settleTracker, scope, scheduler, logger, worldStock)
+                    settleTracker, scope, scheduler, logger, worldStock, deliveryConfig)
             } else null
 
             val immutableTrackedMaterials = java.util.Collections.unmodifiableSet(LinkedHashSet(trackedMaterials))
             val coc = ChainOfCustody(plugin, ledgerStorage, ownershipManager, witnessManager,
-                reconciliationEngine, eventHandler, scope, immutableTrackedMaterials, logger,
+                reconciliationEngine, suspicionManager, eventHandler, scope, immutableTrackedMaterials, logger,
                 scheduler, sweepIntervalMinutes, sweepStaggerMs,
-                worldStock, deliveries, settleTracker)
+                worldStock, deliveries, settleTracker,
+                acceptV1Override, flagUnknownKeysAsForged, keyRotationGraceDays,
+                retentionDays, archivePruned, onRemoteAlert)
             cocRef = coc
+
+            ledgerStorage.setEventBusListener(object : EventBusListener {
+                override fun onRemoteAlert(alert: DupeAlert) {
+                    coc.onRemoteAlert?.invoke(alert)
+                }
+                override fun onRemoteSuspicion(playerId: UUID, record: SuspicionRecord?) {
+                    if (record == null) coc.suspicionManager.applyRemoteClear(playerId)
+                    else coc.suspicionManager.applyRemoteUpdate(record)
+                }
+                override fun onRemoteKeyringUpdate() {
+                    scope.launch { runCatching { coc.reloadSharedKeyring() } }
+                }
+            })
 
             if (startImmediately) coc.start()
             return coc
@@ -243,6 +299,15 @@ class ChainOfCustody private constructor(
         }
 
         migrateLegacyChains()
+        runCatching {
+            val storedRecords = ledgerStorage.loadAllSuspicionRecords()
+            val migrated = suspicionManager.hydrate(storedRecords)
+            for (rec in migrated) {
+                runCatching { ledgerStorage.saveSuspicionRecord(rec) }
+            }
+        }.onFailure {
+            logger.warning("[CoC] Could not load saved suspicion records: ${it.message}")
+        }
         seedJob = scope.launch {
             val backoffsMs = longArrayOf(5_000L, 15_000L, 30_000L, 60_000L, 120_000L)
             for (attempt in 0..backoffsMs.size) {
@@ -436,11 +501,65 @@ class ChainOfCustody private constructor(
     fun getSuspect(player: UUID): SuspectProfile? = reconciliationEngine.getSuspect(player)
     fun clearSuspect(player: UUID) = reconciliationEngine.clearSuspect(player)
 
-    fun confirmSuspect(player: UUID) = reconciliationEngine.confirmSuspect(player)
+    fun confirmSuspect(player: UUID, confirmedBy: String? = null, reason: String? = null) =
+        reconciliationEngine.confirmSuspect(player, confirmedBy, reason)
+    fun suspicionRecord(player: UUID): SuspicionRecord? = reconciliationEngine.suspicionRecord(player)
+    fun allSuspicionRecords(): List<SuspicionRecord> = reconciliationEngine.allSuspicionRecords()
     /** Clears suspicion and removes the player from the suspect list, unlike [clearSuspect]. */
     fun clearVerdict(player: UUID) = reconciliationEngine.clearVerdict(player)
     /** Current effective suspicion, 0 to 100. */
     fun suspicionOf(player: UUID): Double = reconciliationEngine.suspicionOf(player)
+
+    suspend fun publishAlertEvent(alert: DupeAlert) = ledgerStorage.publishAlertEvent(alert)
+
+    suspend fun savePendingEnforcement(record: PendingEnforcement) = ledgerStorage.savePendingEnforcement(record)
+    suspend fun getPendingEnforcements(player: UUID): List<PendingEnforcement> = ledgerStorage.getPendingEnforcements(player)
+    suspend fun deletePendingEnforcement(player: UUID, material: Material) = ledgerStorage.deletePendingEnforcement(player, material)
+    suspend fun clearPendingEnforcements(player: UUID) = ledgerStorage.clearPendingEnforcements(player)
+
+    suspend fun rotateSigningKey(): MarkKeyring.RotateResult {
+        val result = MarkKeyring.rotate(
+            plugin.dataFolder, ledgerStorage, logger,
+            acceptV1Override = acceptV1Override,
+            flagUnknownKeysAsForged = flagUnknownKeysAsForged
+        )
+        ownershipManager.updateSigner(result.signer)
+        runCatching { ledgerStorage.publishKeyringEvent() }
+        return result
+    }
+
+    suspend fun retireSigningKey(keyId: String): MarkKeyring.RetireResult {
+        val result = MarkKeyring.retire(
+            plugin.dataFolder, ledgerStorage, logger, keyId,
+            acceptV1Override = acceptV1Override,
+            flagUnknownKeysAsForged = flagUnknownKeysAsForged
+        )
+        if (result is MarkKeyring.RetireResult.Retired) {
+            ownershipManager.updateSigner(result.signer)
+            runCatching { ledgerStorage.publishKeyringEvent() }
+        }
+        return result
+    }
+
+    suspend fun reloadSharedKeyring(): Boolean {
+        if (!ownershipManager.signing) return false
+        val loaded = MarkKeyring.load(
+            plugin.dataFolder, ledgerStorage, logger,
+            acceptV1Override = acceptV1Override,
+            flagUnknownKeysAsForged = flagUnknownKeysAsForged,
+            graceDays = keyRotationGraceDays
+        )
+        ownershipManager.updateSigner(loaded.signer)
+        return loaded.adopted || loaded.retiredOnLoad.isNotEmpty()
+    }
+
+    internal fun hopperDiagnostics(): HopperAutomationListener.HopperDiagnostics =
+        eventHandler.hopperDiagnostics()
+
+    suspend fun backupTo(targetFile: java.io.File): BackupResult = ledgerStorage.backupTo(targetFile)
+
+    suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult =
+        ledgerStorage.compactHistory(cutoffMs, archiveDir)
 
     private val joinBaseline = JoinBaseline(ledgerStorage, settleTracker)
 
@@ -526,12 +645,25 @@ class ChainOfCustody private constructor(
                     // 30 days: long enough to catch latent chunk-load dupes, short enough to
                     // bound disk use.
                     ledgerStorage.prunePickupHistory(30L * 86_400_000L)
+                    ledgerStorage.prunePendingEnforcements(com.esmpfun.antidupe.enforce.EnforcementService.PENDING_TTL_MS)
+                    onMaintenanceHook?.invoke()
                     eventHandler.pruneAuthorizedDrops()
                     eventHandler.pruneHopperTrail()
                     reconciliationEngine.pruneMaintenance()
                     deliveries?.pruneMaintenance()
                     // Decays transient heat and earned suspicion floor.
                     reconciliationEngine.decaySuspicion()
+                    val now = System.currentTimeMillis()
+                    if (retentionDays > 0 && now - lastCompactionAt >= 86_400_000L) {
+                        lastCompactionAt = now
+                        val cutoff = now - retentionDays.toLong() * 86_400_000L
+                        val archiveDir = if (archivePruned) java.io.File(plugin.dataFolder, "archives") else null
+                        val compacted = compactHistory(cutoff, archiveDir)
+                        if (compacted.entriesPruned > 0) {
+                            val archiveNote = compacted.archiveFile?.let { " (archived to ${it.name})" }.orEmpty()
+                            logger.info("[CoC] Compacted ${compacted.entriesPruned} old ledger entry/entries across ${compacted.playersCompacted} player(s)$archiveNote")
+                        }
+                    }
                     logger.fine("[CoC] Maintenance completed")
                 } catch (e: Exception) {
                     logger.warning("[CoC] Maintenance error: ${e.message}")

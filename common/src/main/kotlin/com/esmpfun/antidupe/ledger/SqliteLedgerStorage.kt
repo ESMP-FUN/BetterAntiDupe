@@ -146,6 +146,30 @@ class SqliteLedgerStorage private constructor(
                             v TEXT NOT NULL
                         )
                     """.trimIndent())
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS pending_enforcement (
+                            player TEXT NOT NULL,
+                            player_name TEXT NOT NULL,
+                            material TEXT NOT NULL,
+                            wanted INTEGER NOT NULL,
+                            severity TEXT NOT NULL,
+                            message_key TEXT NOT NULL,
+                            created_at INTEGER NOT NULL,
+                            PRIMARY KEY (player, material)
+                        )
+                    """.trimIndent())
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS player_suspicion (
+                            player TEXT PRIMARY KEY,
+                            floor REAL NOT NULL DEFAULT 0,
+                            last_floor_bump INTEGER NOT NULL DEFAULT 0,
+                            confirmed INTEGER NOT NULL DEFAULT 0,
+                            confirmed_by TEXT,
+                            confirmed_at INTEGER NOT NULL DEFAULT 0,
+                            expires_at INTEGER NOT NULL DEFAULT 0,
+                            reason TEXT
+                        )
+                    """.trimIndent())
 
                     // SQLite has no ADD COLUMN IF NOT EXISTS, so look first. Rows written before
                     // hash version 2 default to 1: hashes that did not cover the metadata.
@@ -740,6 +764,267 @@ class SqliteLedgerStorage private constructor(
             conn.createStatement().use { it.execute("PRAGMA incremental_vacuum(200)") }
         }
         Unit
+    }
+
+    override suspend fun savePendingEnforcement(record: PendingEnforcement): Unit = withContext(db) {
+        conn.prepareStatement(
+            "INSERT INTO pending_enforcement(player, player_name, material, wanted, severity, message_key, created_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?) " +
+                "ON CONFLICT(player, material) DO UPDATE SET " +
+                "player_name = excluded.player_name, " +
+                "wanted = MAX(pending_enforcement.wanted, excluded.wanted), " +
+                "severity = excluded.severity, " +
+                "message_key = excluded.message_key, " +
+                "created_at = MAX(pending_enforcement.created_at, excluded.created_at)"
+        ).use { st ->
+            st.setString(1, record.playerId.toString())
+            st.setString(2, record.playerName)
+            st.setString(3, record.material.name)
+            st.setInt(4, record.wanted)
+            st.setString(5, record.severity.name)
+            st.setString(6, record.messageKey)
+            st.setLong(7, record.createdAt)
+            st.executeUpdate()
+        }
+    }
+
+    override suspend fun getPendingEnforcements(player: UUID): List<PendingEnforcement> = withContext(db) {
+        val out = ArrayList<PendingEnforcement>()
+        conn.prepareStatement(
+            "SELECT player_name, material, wanted, severity, message_key, created_at FROM pending_enforcement WHERE player=?"
+        ).use { st ->
+            st.setString(1, player.toString())
+            st.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val mat = LedgerEntry.materialOrNull(rs.getString(2)) ?: continue
+                    val sev = runCatching { Severity.valueOf(rs.getString(4)) }.getOrDefault(Severity.HIGH)
+                    out.add(
+                        PendingEnforcement(
+                            playerId = player,
+                            playerName = rs.getString(1),
+                            material = mat,
+                            wanted = rs.getInt(3),
+                            severity = sev,
+                            messageKey = rs.getString(5),
+                            createdAt = rs.getLong(6)
+                        )
+                    )
+                }
+            }
+        }
+        out
+    }
+
+    override suspend fun deletePendingEnforcement(player: UUID, material: Material): Unit = withContext(db) {
+        conn.prepareStatement("DELETE FROM pending_enforcement WHERE player=? AND material=?").use { st ->
+            st.setString(1, player.toString())
+            st.setString(2, material.name)
+            st.executeUpdate()
+        }
+    }
+
+    override suspend fun clearPendingEnforcements(player: UUID): Unit = withContext(db) {
+        conn.prepareStatement("DELETE FROM pending_enforcement WHERE player=?").use { st ->
+            st.setString(1, player.toString())
+            st.executeUpdate()
+        }
+    }
+
+    override suspend fun prunePendingEnforcements(olderThanMs: Long): Unit = withContext(db) {
+        val cutoff = System.currentTimeMillis() - olderThanMs
+        conn.prepareStatement("DELETE FROM pending_enforcement WHERE created_at < ?").use { st ->
+            st.setLong(1, cutoff)
+            st.executeUpdate()
+        }
+    }
+
+    override suspend fun saveSuspicionRecord(record: SuspicionRecord): Unit = withContext(db) {
+        conn.prepareStatement(
+            "INSERT INTO player_suspicion(player, floor, last_floor_bump, confirmed, confirmed_by, confirmed_at, expires_at, reason) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) " +
+                "ON CONFLICT(player) DO UPDATE SET " +
+                "floor = excluded.floor, last_floor_bump = excluded.last_floor_bump, " +
+                "confirmed = excluded.confirmed, confirmed_by = excluded.confirmed_by, " +
+                "confirmed_at = excluded.confirmed_at, expires_at = excluded.expires_at, reason = excluded.reason"
+        ).use { st ->
+            st.setString(1, record.playerId.toString())
+            st.setDouble(2, record.floor)
+            st.setLong(3, record.lastFloorBump)
+            st.setInt(4, if (record.confirmed) 1 else 0)
+            st.setString(5, record.confirmedBy)
+            st.setLong(6, record.confirmedAt)
+            st.setLong(7, record.expiresAt)
+            st.setString(8, record.reason)
+            st.executeUpdate()
+        }
+    }
+
+    override suspend fun loadSuspicionRecord(player: UUID): SuspicionRecord? = withContext(db) {
+        conn.prepareStatement(
+            "SELECT player, floor, last_floor_bump, confirmed, confirmed_by, confirmed_at, expires_at, reason " +
+                "FROM player_suspicion WHERE player=?"
+        ).use { st ->
+            st.setString(1, player.toString())
+            st.executeQuery().use { rs -> if (rs.next()) rowToSuspicion(rs) else null }
+        }
+    }
+
+    override suspend fun loadAllSuspicionRecords(): List<SuspicionRecord> = withContext(db) {
+        val out = ArrayList<SuspicionRecord>()
+        conn.createStatement().use { st ->
+            st.executeQuery(
+                "SELECT player, floor, last_floor_bump, confirmed, confirmed_by, confirmed_at, expires_at, reason FROM player_suspicion"
+            ).use { rs ->
+                while (rs.next()) {
+                    rowToSuspicion(rs)?.let { out.add(it) }
+                }
+            }
+        }
+        out
+    }
+
+    override suspend fun deleteSuspicionRecord(player: UUID): Unit = withContext(db) {
+        conn.prepareStatement("DELETE FROM player_suspicion WHERE player=?").use { st ->
+            st.setString(1, player.toString())
+            st.executeUpdate()
+        }
+    }
+
+    private fun rowToSuspicion(rs: java.sql.ResultSet): SuspicionRecord? {
+        val uuid = runCatching { UUID.fromString(rs.getString(1)) }.getOrNull() ?: return null
+        return SuspicionRecord(
+            playerId = uuid,
+            floor = rs.getDouble(2),
+            lastFloorBump = rs.getLong(3),
+            confirmed = rs.getInt(4) != 0,
+            confirmedBy = rs.getString(5),
+            confirmedAt = rs.getLong(6),
+            expiresAt = rs.getLong(7),
+            reason = rs.getString(8)
+        )
+    }
+
+    override suspend fun backupTo(targetFile: java.io.File): BackupResult = withContext(db) {
+        val started = System.currentTimeMillis()
+        try {
+            targetFile.parentFile?.mkdirs()
+            if (targetFile.exists()) targetFile.delete()
+            conn.prepareStatement("VACUUM INTO ?").use { st ->
+                st.setString(1, targetFile.canonicalPath)
+                st.execute()
+            }
+            val elapsed = System.currentTimeMillis() - started
+            BackupResult(
+                success = true,
+                file = targetFile,
+                sizeBytes = targetFile.length(),
+                durationMs = elapsed
+            )
+        } catch (e: Exception) {
+            BackupResult(success = false, file = targetFile, error = e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    override suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult = withContext(db) {
+        val players = ArrayList<UUID>()
+        conn.createStatement().use { st ->
+            st.executeQuery("SELECT DISTINCT player FROM ledger_entries WHERE ts < $cutoffMs").use { rs ->
+                while (rs.next()) {
+                    runCatching { UUID.fromString(rs.getString(1)) }.getOrNull()?.let { players.add(it) }
+                }
+            }
+        }
+        if (players.isEmpty()) return@withContext CompactionResult(0, 0, null)
+
+        var playersCompacted = 0
+        var entriesPruned = 0
+        val archiveLines = ArrayList<String>()
+
+        for (player in players) {
+            val allRows = ArrayList<Pair<Long, LedgerEntry>>()
+            conn.prepareStatement(
+                "SELECT rowid, id, player, ts, action, material, quantity, prev_hash, hash, metadata, hash_version " +
+                    "FROM ledger_entries WHERE player=? ORDER BY rowid ASC"
+            ).use { st ->
+                st.setString(1, player.toString())
+                st.executeQuery().use { rs ->
+                    while (rs.next()) allRows.add(rs.getLong(1) to rowToEntry(rs, offset = 1))
+                }
+            }
+            val prefix = allRows.takeWhile { it.second.timestamp < cutoffMs }
+            val prunable = prefix.filterNot { it.second.isChainReset() }
+            if (prunable.isEmpty()) continue
+            val lastPruned = prunable.last()
+            val remaining = allRows.filterNot { pair -> prunable.any { it.second.id == pair.second.id } }
+            val firstRemainingIsReset = remaining.firstOrNull()?.second?.isChainReset() == true
+
+            inTransaction {
+                val idsToDelete = prunable.dropLast(if (!firstRemainingIsReset) 1 else 0)
+                conn.prepareStatement("DELETE FROM ledger_entries WHERE id=?").use { del ->
+                    for ((_, entry) in idsToDelete) {
+                        del.setString(1, entry.id.toString())
+                        del.addBatch()
+                    }
+                    del.executeBatch()
+                }
+                if (!firstRemainingIsReset) {
+                    val checkpoint = LedgerEntry.create(
+                        player = player,
+                        action = LedgerAction.CHAIN_RESET,
+                        material = Material.AIR,
+                        quantity = 0,
+                        metadata = LedgerMetadata(notes = "COMPACT:pruned=${prunable.size}|prefixTip=${lastPruned.second.hash}"),
+                        prevHash = null
+                    )
+                    // Replace the last pruned row in-place to preserve exact rowid order ahead of kept rows.
+                    conn.prepareStatement(
+                        "UPDATE ledger_entries SET id=?, ts=?, action=?, material=?, quantity=?, prev_hash=?, hash=?, metadata=?, hash_version=? WHERE rowid=?"
+                    ).use { upd ->
+                        upd.setString(1, checkpoint.id.toString())
+                        upd.setLong(2, checkpoint.timestamp)
+                        upd.setString(3, checkpoint.action.name)
+                        upd.setString(4, checkpoint.material.name)
+                        upd.setInt(5, 0)
+                        upd.setString(6, null)
+                        upd.setString(7, checkpoint.hash)
+                        upd.setString(8, checkpoint.metadata.toJsonObject().toString())
+                        upd.setInt(9, checkpoint.hashVersion)
+                        upd.setLong(10, lastPruned.first)
+                        upd.executeUpdate()
+                    }
+                    if (remaining.isEmpty()) {
+                        conn.prepareStatement(
+                            "INSERT INTO ledger_player_tip(player, last_entry_id, last_hash, ts) VALUES (?, ?, ?, ?) " +
+                                "ON CONFLICT(player) DO UPDATE SET last_entry_id=excluded.last_entry_id, last_hash=excluded.last_hash, ts=excluded.ts"
+                        ).use { st ->
+                            st.setString(1, player.toString())
+                            st.setString(2, checkpoint.id.toString())
+                            st.setString(3, checkpoint.hash)
+                            st.setLong(4, checkpoint.timestamp)
+                            st.executeUpdate()
+                        }
+                    }
+                }
+            }
+            if (archiveDir != null) {
+                prunable.forEach { archiveLines.add(it.second.toJson()) }
+            }
+            playersCompacted++
+            entriesPruned += prunable.size
+        }
+
+        if (entriesPruned > 0) {
+            runCatching { conn.createStatement().use { it.execute("PRAGMA incremental_vacuum(500)") } }
+        }
+        val archiveFile = if (archiveDir != null && archiveLines.isNotEmpty()) {
+            archiveDir.mkdirs()
+            val file = java.io.File(archiveDir, "ledger-archive-${System.currentTimeMillis()}.jsonl.gz")
+            java.util.zip.GZIPOutputStream(file.outputStream().buffered()).bufferedWriter(Charsets.UTF_8).use { writer ->
+                archiveLines.forEach { line -> writer.write(line); writer.newLine() }
+            }
+            file
+        } else null
+        CompactionResult(playersCompacted, entriesPruned, archiveFile)
     }
 
     private val warnedUnknownMaterials = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())

@@ -159,6 +159,36 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
      */
     open suspend fun sharedSecret(name: String, candidate: String): String = candidate
 
+    open suspend fun readSharedValue(name: String): String? = null
+
+    open suspend fun writeSharedValue(name: String, value: String) {}
+
+    // --- Pending offline enforcement queue (S08-21) ---
+    open suspend fun savePendingEnforcement(record: PendingEnforcement) {}
+    open suspend fun getPendingEnforcements(player: UUID): List<PendingEnforcement> = emptyList()
+    open suspend fun deletePendingEnforcement(player: UUID, material: Material) {}
+    open suspend fun clearPendingEnforcements(player: UUID) {}
+    open suspend fun prunePendingEnforcements(olderThanMs: Long) {}
+
+    // --- Persistent suspicion & verdict history (S09-22) ---
+    open suspend fun saveSuspicionRecord(record: SuspicionRecord) {}
+    open suspend fun loadSuspicionRecord(player: UUID): SuspicionRecord? = null
+    open suspend fun loadAllSuspicionRecords(): List<SuspicionRecord> = emptyList()
+    open suspend fun deleteSuspicionRecord(player: UUID) {}
+
+    // --- Live backup & checkpoint-preserving compaction (S10-19) ---
+    open suspend fun backupTo(targetFile: java.io.File): BackupResult =
+        BackupResult(success = false, error = "Live backup is only supported on SQLite storage.")
+
+    open suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult =
+        CompactionResult(playersCompacted = 0, entriesPruned = 0, archiveFile = null)
+
+    // --- Cross-server event bus hooks (S10-18) ---
+    open fun setEventBusListener(listener: EventBusListener?) {}
+    open suspend fun publishAlertEvent(alert: DupeAlert) {}
+    open suspend fun publishSuspicionEvent(record: SuspicionRecord?, playerId: UUID) {}
+    open suspend fun publishKeyringEvent() {}
+
     private val worldStockFallback = ConcurrentHashMap<Pair<UUID, Material>, AtomicInteger>()
     private val worldStockLockStripes = Array(WORLD_STOCK_LOCK_STRIPES) { Mutex() }
     private val seedLock = Mutex()
@@ -271,6 +301,15 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         private var lastEntry: LedgerEntry? = null
         private var firstFailure: IntegrityResult? = null
 
+        private fun extractCompactPrefixTip(entry: LedgerEntry): String? {
+            val notes = entry.metadata.notes ?: return null
+            if (!notes.startsWith("COMPACT:")) return null
+            val marker = "prefixTip="
+            val idx = notes.indexOf(marker)
+            if (idx < 0) return null
+            return notes.substring(idx + marker.length).substringBefore('|').takeIf { it.isNotEmpty() }
+        }
+
         fun acceptMissing(missingId: UUID) {
             if (firstFailure == null) {
                 firstFailure = IntegrityResult(
@@ -308,7 +347,7 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                         errorArgs = mapOf("entry" to entry.id.toString())
                     )
                 } else {
-                    prevHash = entry.hash
+                    prevHash = extractCompactPrefixTip(entry) ?: entry.hash
                     lastValid = entry.id
                 }
                 return
@@ -506,12 +545,14 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                     val timeout = plugin.config.getLong("redis.timeout", 10L).coerceAtLeast(1L)
                     val tls = plugin.config.getBoolean("redis.tls", false)
                     val keyPrefix = plugin.config.getString("redis.key_prefix", "") ?: ""
+                    val pubSubSync = plugin.config.getBoolean("redis.pubsub_sync", true)
                     try {
                         RedisLedgerStorage.create(
                             host, port, pw, db, timeout, logger,
                             username = plugin.config.getString("redis.username", ""),
                             tls = tls,
-                            keyPrefix = keyPrefix
+                            keyPrefix = keyPrefix,
+                            pubSubSync = pubSubSync
                         )
                     } catch (e: Exception) {
                         classifyRedisError(e, host, port, db, tls).forEach { logger.severe(it) }
@@ -626,3 +667,44 @@ data class ChainReadResult(
     val entries: List<LedgerEntry>,
     val missingEntryIdAfterReset: UUID? = null
 )
+
+data class PendingEnforcement(
+    val playerId: UUID,
+    val playerName: String,
+    val material: Material,
+    val wanted: Int,
+    val severity: Severity,
+    val messageKey: String,
+    val createdAt: Long
+)
+
+data class SuspicionRecord(
+    val playerId: UUID,
+    val floor: Double = 0.0,
+    val lastFloorBump: Long = 0L,
+    val confirmed: Boolean = false,
+    val confirmedBy: String? = null,
+    val confirmedAt: Long = 0L,
+    val expiresAt: Long = 0L,
+    val reason: String? = null
+)
+
+data class BackupResult(
+    val success: Boolean,
+    val file: java.io.File? = null,
+    val sizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val error: String? = null
+)
+
+data class CompactionResult(
+    val playersCompacted: Int,
+    val entriesPruned: Int,
+    val archiveFile: java.io.File? = null
+)
+
+interface EventBusListener {
+    fun onRemoteAlert(alert: DupeAlert) {}
+    fun onRemoteSuspicion(playerId: UUID, record: SuspicionRecord?) {}
+    fun onRemoteKeyringUpdate() {}
+}

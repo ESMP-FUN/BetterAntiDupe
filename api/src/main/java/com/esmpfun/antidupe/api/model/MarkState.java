@@ -11,5 +11,7 @@ public enum MarkState {
     /** The signature does not match: the mark was faked. Not trusted. */
     FORGED,
     /** Signed with a key this server does not have, usually an item from another server. Not trusted. */
-    OTHER_KEY
+    OTHER_KEY,
+    /** Signed with a key this server intentionally retired during key rotation. Not trusted. */
+    RETIRED_KEY
 }

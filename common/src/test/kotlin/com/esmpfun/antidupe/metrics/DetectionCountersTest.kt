@@ -50,6 +50,10 @@ class DetectionCountersTest {
             "container_desync=3 (broken=2, teleport=1), rail=1 (piston_drop=1), reverted_placement=1 (roots=1)",
             DetectionCounters.formatSessionPreventionSummary()
         )
+        val session = DetectionCounters.sessionSnapshot()
+        assertEquals(3L, session.detections)
+        assertEquals(5L, session.itemsRemoved)
+        assertEquals(mapOf("BALANCE_DISCREPANCY" to 2L, "FORGED_MARK" to 1L), session.byType)
         DetectionCounters.reset()
         assertEquals("", DetectionCounters.formatSessionPreventionSummary())
         assertEquals(emptyMap(), DetectionCounters.preventionReasons())

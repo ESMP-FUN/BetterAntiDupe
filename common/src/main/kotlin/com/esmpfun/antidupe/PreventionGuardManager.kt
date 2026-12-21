@@ -141,10 +141,20 @@ internal class PreventionGuardManager(
             }
         }
 
+        val hiddenMenuConfig = HiddenMenuGuard.Config(
+            baseGraceMs = config.getLong("hidden_menu.base_grace_ms", HiddenMenuGuard.BASE_GRACE_MS),
+            maxGraceMs = config.getLong("hidden_menu.max_grace_ms", HiddenMenuGuard.MAX_GRACE_MS),
+            notifyPlayer = config.getBoolean("hidden_menu.notify_player", false)
+        ).clamped()
+
         // Independent guards: keep existing instance untouched when its toggle did not flip.
-        if (hiddenMenu && hiddenMenuGuard == null) {
-            hiddenMenuGuard = HiddenMenuGuard(logger, alert, scheduler).also(registerListener)
-        } else if (!hiddenMenu && hiddenMenuGuard != null) {
+        if (hiddenMenu) {
+            val guard = hiddenMenuGuard ?: HiddenMenuGuard(logger, alert, scheduler).also {
+                registerListener(it)
+                hiddenMenuGuard = it
+            }
+            guard.config = hiddenMenuConfig
+        } else if (hiddenMenuGuard != null) {
             unregisterListener(hiddenMenuGuard!!)
             hiddenMenuGuard = null
         }

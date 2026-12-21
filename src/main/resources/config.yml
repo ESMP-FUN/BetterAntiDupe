@@ -47,6 +47,14 @@ notifications:
   # messages.
   rate_limit_seconds: 30
 
+  # Optional server label included in webhook alerts and digests (useful when
+  # multiple servers share one channel).
+  server_name: ""
+
+  # Optional digest batching window in seconds (0 sends each alert immediately;
+  # e.g. 60 groups repeated alerts into one digest message per minute).
+  digest_window_seconds: 0
+
   # Discord: channel settings -> Integrations -> Webhooks -> New Webhook,
   # then paste the webhook URL here.
   discord:
@@ -74,6 +82,9 @@ notifications:
   generic:
     enabled: false
     url: ""
+    # Optional HMAC-SHA256 signing secret. When set, outgoing requests include
+    # X-BetterAntiDupe-Timestamp and X-BetterAntiDupe-Signature headers.
+    signing_secret: ""
 
 
 # =============================================================================
@@ -130,6 +141,26 @@ enforcement:
   # console tells you how many it could not reach.
   take_from_boxes: true
 
+  # Save removed items in removed-items/ as numbered quarantine cases so staff
+  # can inspect or restore false positives with /adp ledger restore <caseId>.
+  quarantine_enabled: true
+
+  # How many days to keep quarantine cases before maintenance deletes them.
+  quarantine_retention_days: 14
+
+  # Optional tiered escalation policy. When disabled, enforcement uses
+  # min_severity above and removes items directly when auto_delete_dupes is on.
+  escalation:
+    enabled: false
+    # Valid actions per tier: ALERT, QUARANTINE, QUARANTINE_AND_COMMAND
+    medium: ALERT
+    high: QUARANTINE
+    critical: QUARANTINE
+    # Optional console command run on QUARANTINE_AND_COMMAND (no leading /).
+    # Supports {player}, {uuid}, {severity}, {material}, {excess}, {amount}, {case_id}.
+    command: ""
+    command_cooldown_seconds: 300
+
 # Run a console command when you confirm a duper with /adp ledger confirm.
 # Write it without a leading /. {player} is replaced with their name. Leave
 # empty to do nothing.
@@ -157,6 +188,13 @@ storage:
 
   # Filename for the SQLITE records, inside this plugin's folder.
   sqlite_ledger_file: "ledger.db"
+
+  # Optional ledger history retention in days (0 keeps all history forever).
+  # Older entries are pruned with a hash-chain checkpoint so verification stays valid.
+  retention_days: 0
+
+  # Save pruned entries as compressed JSONL archives under archives/ before deletion.
+  archive_pruned: true
 
 # Only read when backend is REDIS above.
 # Make sure your Redis server has:
@@ -194,6 +232,10 @@ redis:
   # Give up on a Redis command after this many seconds. Keeps one unreachable
   # Redis from holding everything else up.
   timeout: 10
+
+  # Sync alerts, suspicion verdicts, and signing-key updates across servers in
+  # real time using Redis Pub/Sub.
+  pubsub_sync: true
 
 
 # =============================================================================
@@ -244,6 +286,16 @@ prevent-container-desync-dupers: true
 # opens are always allowed, so a slow connection never trips it.
 prevent-hidden-menu-dupers: true
 
+# Fine-tuning for the hidden-menu guard above. [reloads live]
+hidden_menu:
+  # Allow actions for this long after a menu opens (milliseconds) so normal
+  # latency never trips the guard.
+  base_grace_ms: 1000
+  # Maximum grace window after ping compensation (milliseconds).
+  max_grace_ms: 3000
+  # Briefly tell the player why their menu closed (throttled per player).
+  notify_player: false
+
 # When another plugin (land claims, region protection, a "the End is locked"
 # plugin) blocks a placement that replaces a chest or shulker box, the box
 # comes back while a copy of it drops on the ground, sometimes with everything
@@ -288,23 +340,37 @@ detection:
   # to raise an alert.
   sensitivity: 50
 
+  # Optional expiry for manual /adp ledger confirm verdicts in days.
+  # Set to 0 to keep confirmed verdicts until an admin runs /adp ledger clear.
+  verdict_ttl_days: 0
+
 # What to do when a hopper, dropper or hopper minecart moves a watched item by
 # itself, with no player touching it. This is how duped goods get washed: drop
 # them in a chest, let a hopper carry them somewhere else, and pick them up
 # looking clean.
-#   LOG   - write the route into the item's history so you can follow it
-#           afterwards (grouped to one entry per minute per destination so
-#           sorting systems do not flood history). Nobody is stopped.
-#   OFF   - ignore machine-moved items completely. Choose this if you run
-#           heavy redstone farms and want the smallest possible overhead.
-#   BLOCK - hoppers, droppers and hopper minecarts are not allowed to move
-#           watched items between containers or pick them up from the ground.
-#           Dispensers ejecting into the world and crafters are not blocked.
-#           This changes how the game plays, so only pick it if you mean it.
+#   LOG            - write the route into the item's history so you can follow it
+#                    afterwards (grouped to one entry per window per destination so
+#                    sorting systems do not flood history). Nobody is stopped.
+#   LOG_ENDPOINTS  - lighter logging that records only transfers leaving a tracked
+#                    container trail or crossing into a player-reachable endpoint.
+#   OFF            - ignore machine-moved items completely. Choose this if you run
+#                    heavy redstone farms and want the smallest possible overhead.
+#   BLOCK          - hoppers, droppers and hopper minecarts are not allowed to move
+#                    watched items between containers or pick them up from the ground.
+#                    Dispensers ejecting into the world and crafters are not blocked.
+#                    This changes how the game plays, so only pick it if you mean it.
+#   BLOCK_SHULKERS - allow normal items through hoppers while blocking shulker boxes
+#                    and filled containers from moving through automated transfers.
 # On Minecraft 26.4 a jukebox with a chest on top plays the music discs in that
 # chest, swapping them in and out by itself. That is allowed in every mode: the
 # discs only go back and forth between those two blocks and keep their mark.
 hopper_tracking: LOG
+
+# Coalescing window (seconds) for repeated hopper transfers to the same container.
+hopper_log_window_seconds: 60
+
+# Maximum number of in-memory hopper trail entries kept before pruning oldest.
+hopper_trail_max_entries: 10000
 
 # What happens when someone switches out of creative mode. [reloads live]
 # In creative, items can be made out of nothing, so the plugin cannot tell
@@ -407,6 +473,10 @@ ownership:
   # this on for standalone single-server setups to flag them as fake instead.
   flag_unknown_keys_as_forged: false
 
+  # Auto-retire previous signing keys this many days after rotation (0 keeps old
+  # keys forever until you retire them with /adp marks retire <keyId>).
+  key_rotation_grace_days: 0
+
   # Items players get from other plugins, such as an auction house, a shop,
   # an orders menu, a crate, a grave or a kit, still carry the mark of
   # whoever had them before, or none at all. They then look the same as the
@@ -417,6 +487,17 @@ ownership:
   # history so a diamond block bought from the auction house stacks with diamond
   # blocks the player mined. Items with a faked mark are left alone for staff alerts.
   mark_plugin_deliveries: true
+
+  # Optional filtering for plugin delivery watching.
+  plugin_deliveries:
+    # Command matching mode: DENYLIST (default), ALLOWLIST, or ALL.
+    command_mode: DENYLIST
+    # Commands for ALLOWLIST or extra exclusions for DENYLIST (without leading /).
+    commands: []
+    # Optional allowlist of plugin names to watch (empty = watch all except ignored).
+    trusted_plugins: []
+    # Plugin names whose menus/events should never trigger delivery watching.
+    ignored_plugins: []
 
 
 # =============================================================================
@@ -487,6 +568,20 @@ setup:
 # CRITICAL, ERROR, WARNING, INFO, DEBUG. CRITICAL and ERROR both map to the
 # same severe-only level. DEBUG shows extra [DEBUG] detail lines.
 console_log_level: INFO
+
+# Optional local exports for external monitoring and log tools. [reloads live]
+observability:
+  # Write every alert as a JSON line inside this plugin's folder.
+  alert_log:
+    enabled: false
+    file: "logs/alerts.jsonl"
+    max_file_size_mb: 10
+    max_backups: 5
+  # Periodically write Prometheus textfile metrics inside this plugin's folder.
+  prometheus:
+    enabled: false
+    file: "metrics/betterantidupe.prom"
+    interval_seconds: 60
 
 # Automatic update checks (via Modrinth, with GitHub Releases as fallback).
 # Restart the server after changing these settings.

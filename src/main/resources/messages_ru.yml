@@ -6,6 +6,9 @@
 enforcement:
   items-removed: "&c[AntiDupe] &f{amount}x {material} &7удалено из инвентаря, потому что происхождение не подтверждено. Обратитесь к администрации, если это ошибка."
 
+guards:
+  hidden-menu-closed: "&eОткрытое меню было закрыто, так как действие выполнено, пока меню оставалось открытым."
+
 alerts:
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
   broadcast-no-item: "&c&l[DUPE] &e{player} &7({type})&f: &c{details}"
@@ -97,22 +100,28 @@ commands:
     header: "&8&m-----------------------------------------"
     title: "&6&lКоманды BetterAntiDupe"
     admin-lines:
+      - "&e/adp status &7- Состояние системы"
+      - "&e/adp stats &7- Счётчики за текущий запуск"
+      - "&e/adp diag hoppers &7- Диагностика воронок и активные чанки"
       - "&e/adp ledger status &7- Состояние системы"
       - "&e/adp ledger balance <игрок> &7- Балансы предметов"
-      - "&e/adp ledger history <игрок> &7- Последние записи реестра"
+      - "&e/adp ledger history <игрок> [фильтр] &7- Последние записи реестра"
       - "&e/adp ledger witness <игрок> &7- Статистика свидетелей"
       - "&e/adp ledger suspects &7- Список подозреваемых"
       - "&e/adp ledger stash <игрок> &7- Где спрятаны предметы (кликабельно)"
       - "&e/adp ledger trust <игрок> &7- Рейтинг доверия"
+      - "&e/adp ledger quarantine [игрок] &7- Список дел карантина"
+      - "&e/adp ledger inspect <id> &7- Просмотр дела карантина"
     ledger-manage-lines:
       - "&e/adp ledger reconcile <игрок> &7- Принудительная сверка баланса"
-      - "&e/adp ledger confirm <игрок> &7- Подтвердить дюпера (фиксирует подозрение)"
+      - "&e/adp ledger confirm <игрок> [причина] &7- Подтвердить дюпера (фиксирует подозрение)"
       - "&e/adp ledger clear <игрок> &7- Ложное срабатывание (сброс подозрения)"
       - "&e/adp ledger accept <игрок> <предмет> [количество] &7- Записать честно полученный предмет, чтобы не было оповещений"
-    ledger-remove-line: "&e/adp ledger remove <игрок> &7- Забрать лишние предметы"
+    ledger-remove-line: "&e/adp ledger remove <игрок> &7- Забрать лишние предметы (или &e/adp ledger restore <id>&7)"
     ledger-verify-line: "&e/adp ledger verify [игрок] &7- Проверка целостности цепочки"
     admin-only-lines:
-      - "&e/adp marks &7- Состояние подписи меток владельца"
+      - "&e/adp marks [rotate|retire] &7- Состояние подписи меток владельца"
+      - "&e/adp backup [файл] &7- Сохранить резервную копию SQLite в backups/"
       - "&e/adp fixstacks [игрок] &7- Починить одинаковые предметы, которые не складываются в стак"
       - "&e/adp reload &7- Перезагрузить сообщения, оповещения и настройки изъятия"
       - "&e/adp test alert &7- Отправить тестовое оповещение в чат и каналы"
@@ -124,14 +133,17 @@ commands:
     - "&6&lКоманды реестра"
     - "&e/adp ledger status &7- Состояние системы и вершина цепочки"
     - "&e/adp ledger balance <игрок> &7- Балансы предметов игрока"
-    - "&e/adp ledger history <игрок> &7- Последние записи реестра"
+    - "&e/adp ledger history <игрок> [фильтр] &7- Последние записи реестра"
     - "&e/adp ledger witness <игрок> &7- Статистика свидетелей"
     - "&e/adp ledger suspects &7- Текущие подозреваемые"
     - "&e/adp ledger stash <игрок> &7- Где игрок спрятал предметы (кликабельно)"
+    - "&e/adp ledger quarantine [игрок] &7- Список дел карантина"
+    - "&e/adp ledger inspect <id> &7- Просмотр дела карантина"
     - "&e/adp ledger reconcile <игрок> &7- Принудительная сверка баланса"
     - "&e/adp ledger remove <игрок> &7- Забрать лишние предметы"
+    - "&e/adp ledger restore <id> &7- Вернуть предметы из дела карантина"
     - "&e/adp ledger trust <игрок> &7- Подробности рейтинга доверия"
-    - "&e/adp ledger confirm <игрок> &7- Подтвердить дюпера (фиксирует подозрение)"
+    - "&e/adp ledger confirm <игрок> [причина] &7- Подтвердить дюпера (фиксирует подозрение)"
     - "&e/adp ledger clear <игрок> &7- Ложное срабатывание (сброс подозрения)"
     - "&e/adp ledger accept <игрок> <предмет> [количество] &7- Предмет получен честно (награда или магазин): записать, чтобы не срабатывали оповещения"
     - "&e/adp ledger verify [игрок] &7- Проверка целостности цепочки"
@@ -151,6 +163,7 @@ commands:
     degraded-hooks: "&eНедоступно на этой сборке сервера: &f{hooks}"
     prevention-blocks: "&7Заблокировано дюпов (за запуск): &f{summary}"
     server-warnings: "&eПредупреждения конфигурации сервера: &f{warnings}"
+    tag-stripper: "&7Скрытие меток: &f{state} &8| &7пакеты: &f{inspected}&7, предметы: &f{stripped}&7, блоки: &f{blocks}&7, ошибки: &f{failures}"
 
   balance:
     none: "&7Нет отслеживаемых предметов у &e{player}"
@@ -160,8 +173,10 @@ commands:
 
   history:
     none: "&7Нет записей реестра для &e{player}"
+    filter-none: "&7Нет записей реестра для &e{player} &7по фильтру '&f{filter}&7'"
     header: "&6&lПоследние записи {player}"
     line: "  &7{time} &f{action} {qty} &e{material}{witness}"
+    attribution: " &8({note})"
     qty-gain: "&a+{n}"
     qty-loss: "&c{n}"
     witness-suffix: " &8[{count}С]"
@@ -215,7 +230,29 @@ commands:
     legend: "&8&o(предмет с наибольшим излишком по сумме всех оповещений)"
     entry: "  &e{player} &7- оповещений: &c{violations}"
     entry-top-material: " &7({material}: +{excess})"
+    verdict-confirmed: " &c[ПОДТВЕРЖДЁН {by}: {reason}]"
+    verdict-floor: " &e[база {floor}]"
     hint: "&8&oКоманда &e/adp ledger stash <игрок> &8&oпокажет, где спрятаны предметы."
+
+  quarantine:
+    none: "&7Открытых дел карантина нет."
+    header: "&6&lДела карантина ({count})"
+    entry: "  &e#{id} &f{player} &7- {amount}x &e{material} &8({time}) &7[{reason}]"
+
+  inspect:
+    not-found: "&cДело карантина с ID '{id}' не найдено."
+    state-restored: "&aВозвращено ({by})"
+    state-open: "&eОткрыто"
+    header: "&6&lДело карантина #{id}"
+    summary: "&7Игрок: &f{player} &8| &7Предметы: &f{amount}x {material} &8| &7Статус: {state}"
+    meta: "&7Создано: &f{time} &8| &7Истекает: &f{expires} &8| &7Стаков: &f{stacks} &8| &7Причина: &f{reason}"
+
+  restore:
+    not-found: "&cДело карантина с ID '{id}' не найдено."
+    already-restored: "&eДело #{id} уже возвращено ({by})."
+    must-be-online: "&c{player} должен быть в сети для возврата предметов."
+    busy: "&eДело #{id} уже возвращается. Подождите немного."
+    done: "&aДело #{id} ({amount}x {material}) возвращено игроку {player}."
 
   stash:
     none: "&7Нет записей о тайниках у &e{player}"
@@ -286,10 +323,39 @@ commands:
     header: "&6&lПодпись меток владельца"
     key-single: "&7Ключ подписи: &f{key}"
     key: "&7Ключ подписи: &f{key}&7, ещё принимается старых ключей: {previous}"
+    previous-ids: "&7ID предыдущих ключей: &f{ids}"
+    retired-ids: "&7ID выведенных ключей: &f{ids}"
     unsigned-trusted: "&7Метки до включения подписи: &aдоверяются&7, подписываются при переносе"
     unsigned-ignored: "&7Метки до включения подписи: &cне доверяются"
     resigned: "&7Старых меток подписано с последнего запуска: &f{count}"
     forged: "&7Предметов с поддельной меткой передано персоналу с последнего запуска: &f{count}"
+    diagnostics: "&7Проверки: &fбез-подписи ok={unsigned_ok}, нет={unsigned_no}, v1={v1}, превращено={transmuted}, старый-ключ={legacy_pdc}, чужой-ключ={other_key}, выведено={retired}"
+    unknown-keys: "&eНеизвестные ID ключей: &f{keys}"
+    guidance: "&7Примечание: &f{hint}"
+    rotate-confirm: "&eСменить активный ключ &f{key}&e? Старый останется для проверки. Выполните &f/adp marks rotate confirm"
+    rotate-done: "&aКлюч сменён: &f{old} &a-> &f{new}&a. Старые метки остаются действительными до вывода ключа."
+    retire-confirm: "&eВывести старый ключ &f{key}&e? Метки с ним перестанут приниматься. Выполните &f/adp marks retire {key} confirm"
+    retire-done: "&aКлюч &f{key}&a выведен."
+    retire-rejected: "&cНе удалось вывести ключ: {reason}"
+
+  stats:
+    header: "&6&lСтатистика запуска &7({minutes} мин.)"
+    totals: "&7Обнаружений: &f{detections} &8| &7Изъято предметов: &f{removed}"
+    by-severity: "&7По серьёзности: &f{summary}"
+    by-type: "&7По типу: &f{summary}"
+    prevention: "&7Заблокировано дюпов: &f{summary}"
+
+  diag:
+    hoppers-header: "&6&lДиагностика воронок &7(режим: {mode}, окно: {window}с)"
+    hoppers-trail: "&7Записей в следе: &f{size} / {max}"
+    hoppers-counts: "&7Увидено: &f{seen} &8| &7Записано: &f{logged} &8| &7Сжато: &f{throttled} &8| &7Пропущено: &f{endpoint} &8| &7Заблокировано: &f{blocked}"
+    hoppers-chunks: "&7Самые активные чанки: &f{chunks}"
+
+  backup:
+    invalid-name: "&cИмя файла не может содержать разделители пути или '..'."
+    start: "&7Создание резервной копии &fbackups/{file}&7..."
+    done: "&aКопия сохранена в &fbackups/{file} &a({kb} КБ за {ms}мс)."
+    failed: "&cОшибка резервного копирования: {error}"
 
   test:
     no-channels: "&7Discord, Telegram, Slack и webhook не включены, поэтому тест ушёл только в чат."

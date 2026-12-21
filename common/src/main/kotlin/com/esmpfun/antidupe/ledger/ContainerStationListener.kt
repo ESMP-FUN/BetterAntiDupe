@@ -481,34 +481,7 @@ internal class ContainerStationListener(private val core: LedgerFlowCore) : List
                 materials.addAll(core.containedTracked(stack).keys)
             }
             if (materials.isNotEmpty()) {
-                val window = LedgerFlowCore.SideWindow()
-                val preSnap = core.snapshotSide(player, materials, includePersonalInputs = true)
-                val loc = player.location
-                core.openWindow(id, window)
-                core.settle.begin(id)
-                core.scheduler.runForEntityLater(player, 1, Runnable {
-                    try {
-                        core.closeWindow(id, window)
-                        val postSnap = core.snapshotSide(player, materials, includePersonalInputs = false)
-                        val meta = LedgerMetadata.fromLocation(loc).copy(notes = "MENU_CLOSE_SPILL")
-                        for ((mat, before) in preSnap.markCounts) {
-                            val move = SideAccounting.settle(
-                                before, postSnap.markCounts[mat] ?: MarkCounts.ZERO, window.adjust[mat] ?: MarkCounts.ZERO
-                            )
-                            if (move.debit > 0) core.appendAsync(id, LedgerAction.DROP, mat, -move.debit, meta)
-                        }
-                        if (core.worldStock != null) {
-                            val out = HashMap<Pair<UUID, Material>, Int>()
-                            for (key in preSnap.owners.keys + postSnap.owners.keys + window.ownerAdjust.keys) {
-                                val d = (postSnap.owners[key] ?: 0) - (preSnap.owners[key] ?: 0) - (window.ownerAdjust[key] ?: 0)
-                                if (d < 0) out[key] = -d
-                            }
-                            core.stockOut(out)
-                        }
-                    } finally {
-                        core.settle.end(id)
-                    }
-                })
+                core.sideDiffCoordinator.scheduleCloseSpill(player, materials)
             }
         }
         if (!core.reconcileOnInventoryClose) return
@@ -578,6 +551,7 @@ internal class ContainerStationListener(private val core: LedgerFlowCore) : List
                 return
             }
             if (mark.state == OwnershipManager.MarkState.OTHER_KEY ||
+                mark.state == OwnershipManager.MarkState.RETIRED_KEY ||
                 (mark.state == OwnershipManager.MarkState.UNSIGNED && mark.trusted == null)
             ) {
                 return

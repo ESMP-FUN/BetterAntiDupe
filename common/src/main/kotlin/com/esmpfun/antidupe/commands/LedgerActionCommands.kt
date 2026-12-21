@@ -21,13 +21,19 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
     /** Players whose confirmed removal is still running, so a second click cannot remove twice. */
     private val removing: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
 
+    /** Quarantine case IDs currently being restored, so a second click cannot restore twice. */
+    private val restoring: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     fun subcommands(): List<LedgerSubcommand> = listOf(
         LedgerSubcommand(
             name = "confirm",
             permission = "antidupe.ledger.manage",
             execute = { sender, coc, args ->
-                if (args.size < 2) support.usage(sender, "/adp ledger confirm <player>")
-                else ledgerVerdict(sender, coc, args[1], confirm = true)
+                if (args.size < 2) support.usage(sender, "/adp ledger confirm <player> [reason]")
+                else {
+                    val reason = if (args.size > 2) args.drop(2).joinToString(" ").trim().take(120) else null
+                    ledgerVerdict(sender, coc, args[1], confirm = true, reason = reason)
+                }
             },
             tabComplete = { sender, _, args ->
                 if (args.size == 3) support.suspectAndOnlineNames(sender, args[2]) else emptyList()
@@ -90,13 +96,21 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                     else -> emptyList()
                 }
             }
+        ),
+        LedgerSubcommand(
+            name = "restore",
+            permission = "antidupe.ledger.remove",
+            execute = { sender, coc, args ->
+                if (args.size < 2) support.usage(sender, "/adp ledger restore <caseId>")
+                else ledgerRestore(sender, coc, args[1])
+            }
         )
     )
 
-    private fun ledgerVerdict(sender: CommandSender, coc: ChainOfCustody, playerName: String, confirm: Boolean) {
+    private fun ledgerVerdict(sender: CommandSender, coc: ChainOfCustody, playerName: String, confirm: Boolean, reason: String? = null) {
         support.resolvePlayer(playerName, sender) { uuid, resolvedName ->
             if (confirm) {
-                coc.confirmSuspect(uuid)
+                coc.confirmSuspect(uuid, confirmedBy = sender.name, reason = reason)
                 sender.sendMessage(Messages.msgFor(sender, "commands.verdict.confirmed", "player" to resolvedName))
                 // The detection. prefix is where this key used to live; old configs still work.
                 val cmd = (support.plugin.config.getString("on_confirm_command", null)?.takeIf { it.isNotBlank() }
@@ -290,5 +304,94 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                 })
             })
         }
+    }
+
+    private fun ledgerRestore(sender: CommandSender, coc: ChainOfCustody, rawCaseId: String) {
+        val vault = support.enforcement()?.quarantineVault ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+            return
+        }
+        val record = vault.findCase(rawCaseId) ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.restore.not-found", "id" to rawCaseId))
+            return
+        }
+        val meta = record.meta
+        if (meta.isRestored) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.restore.already-restored",
+                "id" to meta.caseId, "by" to (meta.restoredBy ?: "staff")))
+            return
+        }
+        val target = org.bukkit.Bukkit.getPlayer(meta.playerUuid) ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.restore.must-be-online", "player" to meta.playerName))
+            return
+        }
+        if (!restoring.add(meta.caseId)) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.restore.busy", "id" to meta.caseId))
+            return
+        }
+        val senderLocale = Messages.localeOf(sender)
+        val restoredBy = sender.name
+        support.scheduler.runForEntity(target, Runnable {
+            try {
+                if (!target.isOnline) {
+                    restoring.remove(meta.caseId)
+                    support.scheduler.runMain(Runnable {
+                        sender.sendMessage(Messages.formatForLocale(senderLocale, "commands.restore.must-be-online", "player" to meta.playerName))
+                    })
+                    return@Runnable
+                }
+                val fresh = vault.findCase(meta.caseId)
+                if (fresh != null && fresh.meta.isRestored) {
+                    restoring.remove(meta.caseId)
+                    support.scheduler.runMain(Runnable {
+                        sender.sendMessage(Messages.formatForLocale(senderLocale, "commands.restore.already-restored",
+                            "id" to meta.caseId, "by" to (fresh.meta.restoredBy ?: "staff")))
+                    })
+                    return@Runnable
+                }
+                val copies = record.items.map { stack ->
+                    stack.clone().also { coc.ownershipManager.setOwnerDeep(it, target.uniqueId) }
+                }
+                val grantedCounts = LinkedHashMap<Material, Int>()
+                for (copy in copies) {
+                    for ((mat, qty) in coc.ownershipManager.collectTrackedCountsDeep(copy, coc.trackedMaterials)) {
+                        grantedCounts[mat] = (grantedCounts[mat] ?: 0) + qty
+                    }
+                }
+                if (grantedCounts.isEmpty() && meta.amount > 0 && !meta.material.isAir) {
+                    grantedCounts[meta.material] = meta.amount
+                }
+                val overflow = if (copies.isNotEmpty()) {
+                    target.inventory.addItem(*copies.toTypedArray()).values
+                } else emptyList()
+                for (drop in overflow) {
+                    target.world.dropItemNaturally(target.location, drop)
+                }
+                vault.markRestored(meta.caseId, restoredBy)
+                support.launchReplying(sender) {
+                    try {
+                        for ((mat, qty) in grantedCounts) {
+                            if (qty > 0 && !mat.isAir) {
+                                coc.recordSystemGrant(meta.playerUuid, mat, qty, "quarantine-restore #${meta.caseId}")
+                            }
+                        }
+                        support.scheduler.runMain(Runnable {
+                            sender.sendMessage(Messages.formatForLocale(senderLocale, "commands.restore.done",
+                                "id" to meta.caseId, "player" to target.name, "amount" to meta.amount, "material" to meta.material.name))
+                        })
+                    } finally {
+                        restoring.remove(meta.caseId)
+                    }
+                }
+            } catch (e: Exception) {
+                restoring.remove(meta.caseId)
+                throw e
+            }
+        }, Runnable {
+            restoring.remove(meta.caseId)
+            support.scheduler.runMain(Runnable {
+                sender.sendMessage(Messages.formatForLocale(senderLocale, "commands.restore.must-be-online", "player" to meta.playerName))
+            })
+        })
     }
 }

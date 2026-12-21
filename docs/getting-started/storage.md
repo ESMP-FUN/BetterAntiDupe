@@ -5,7 +5,7 @@
 **Several servers behind BungeeCord or Velocity?** Read on. When players carry items from one server to another, every server needs to see the same records. Otherwise a diamond block duped on Survival-1 and carried to Survival-2 looks brand new when it arrives. Redis is how the servers share.
 
 * **When you need Redis:** if your servers share player inventories (through a plugin such as HuskSync or MySQLPlayerDataBridge), point all of them at one shared Redis. If each server has completely separate inventories and players never carry items between them, each server can stay on its own `SQLITE` file (or use its own `redis.database` / `redis.key_prefix`).
-* **Confirmed dupers are per server:** `/adp ledger confirm` verdicts are stored locally in `confirmed-dupers.txt` on each server, so confirm a duper on every server where they should stay under close watch.
+* **Confirmed dupers are synced across Redis:** `/adp ledger confirm` verdicts are persisted in the active database (SQLite or Redis) and mirrored in `confirmed-dupers.txt`. On Redis networks with `redis.pubsub_sync: true`, alerts, suspicion verdicts, and signing-key rotations sync across servers in real time.
 
 ## 1. Have a Redis running
 
@@ -34,7 +34,9 @@ redis:
 Use the same `host`, `port` and `database` on all of them. `database` is just a number that keeps these records apart from anything else on that Redis. `redis.timeout` (default `10` seconds) sets how long to wait before giving up on a stalled Redis command, so an unreachable Redis cannot hang the server.
 
 * **Redis Cluster caveat:** standalone Redis and Redis Sentinel support numbered databases like `database: 1`. Redis Cluster only supports `database: 0`; if you use Redis Cluster and share it with another app, set `database: 0` and set a `redis.key_prefix` (for example `"adp"`) on every server.
-* **Single-server SQLite filename:** on one server using `backend: SQLITE`, the records file defaults to `storage.sqlite_ledger_file: "ledger.db"` inside `plugins/BetterAntiDupe/`.
+* **Single-server SQLite filename:** on one server using `backend: SQLITE`, the records file defaults to `storage.sqlite_ledger_file: "ledger.db"` inside `plugins/BetterAntiDupe/`. Run `/adp backup [file]` to save a consistent live backup under `backups/` without stopping the server.
+* **Optional history retention:** set `storage.retention_days` above `0` to prune entries older than that many days behind a hash-chain checkpoint so verification stays valid. With `storage.archive_pruned: true` (default), pruned entries are written to compressed JSONL files under `archives/` before deletion.
+* **Live Redis Pub/Sub sync:** `redis.pubsub_sync` (default `true`) broadcasts alerts, suspicion verdict updates, and signing-key updates across connected servers in real time.
 
 <details>
 

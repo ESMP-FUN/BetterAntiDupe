@@ -7,14 +7,11 @@ import org.bukkit.block.BlockFace
 import org.bukkit.block.BrushableBlock
 import org.bukkit.block.Campfire
 import org.bukkit.block.Chest
-import org.bukkit.block.Container
 import org.bukkit.block.DecoratedPot
 import org.bukkit.block.Jukebox
 import org.bukkit.block.Lectern
 import org.bukkit.block.data.Directional
 import org.bukkit.block.data.Powerable
-import org.bukkit.entity.Ageable
-import org.bukkit.entity.Entity
 import org.bukkit.entity.ItemFrame
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Player
@@ -30,7 +27,6 @@ import org.bukkit.event.block.BlockExplodeEvent
 import org.bukkit.event.block.BlockPistonExtendEvent
 import org.bukkit.event.block.BlockPistonRetractEvent
 import org.bukkit.event.block.BlockPlaceEvent
-import org.bukkit.event.block.BlockShearEntityEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.entity.EntityExplodeEvent
@@ -38,26 +34,21 @@ import org.bukkit.event.entity.EntityPlaceEvent
 import org.bukkit.event.hanging.HangingBreakByEntityEvent
 import org.bukkit.event.hanging.HangingBreakEvent
 import org.bukkit.event.hanging.HangingPlaceEvent
-import org.bukkit.event.inventory.InventoryType
-import org.bukkit.event.player.PlayerBucketEmptyEvent
-import org.bukkit.event.player.PlayerBucketEntityEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerInteractEvent
-import org.bukkit.event.player.PlayerShearEntityEvent
 import org.bukkit.event.player.PlayerTakeLecternBookEvent
 import org.bukkit.event.vehicle.VehicleDestroyEvent
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.InventoryHolder
 import org.bukkit.inventory.ItemStack
-import java.lang.reflect.Method
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Handles world blocks and non-inventory entities: block placements, containers breaking/exploding,
  * pistons, dispensers, pots, lecterns, shelves, jukeboxes, allays, entity/hanging placement, item
- * frames, armor stands, sulfur cubes, and optional Paper-only listeners (beacon, crafter, trial loot).
+ * frames, and armor stands. Backed by [SideDiffCoordinator] and [WorldEntityPolicies].
  */
 internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listener {
 
@@ -84,16 +75,6 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
     private val pendingPlaces = ConcurrentHashMap<UUID, PendingPlaceDiff>()
     private val frameContents = ConcurrentHashMap<UUID, FrameContent>()
     private val framePoppedAt = ConcurrentHashMap<UUID, Long>()
-    private val degradedHooksList = java.util.concurrent.CopyOnWriteArrayList<String>()
-
-    val degradedHooks: List<String> get() = degradedHooksList.toList()
-
-    private val shearDropsMethod: Method? by lazy {
-        runCatching { PlayerShearEntityEvent::class.java.getMethod("getDrops") }.getOrNull()
-    }
-    private val blockShearDropsMethod: Method? by lazy {
-        runCatching { BlockShearEntityEvent::class.java.getMethod("getDrops") }.getOrNull()
-    }
 
     init {
         core.registerFlushHandler { player, fromQuit ->
@@ -272,52 +253,32 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
             addAll(contents.keys)
         }
         val playerId = player.uniqueId
-        val preSnap = core.snapshotSide(player, trackedMats)
-        val preTotal = preSnap.markCounts.values.sumOf { it.total }
         val one = core.tallySingle(held)
         val loc = block.location
-        val window = LedgerFlowCore.SideWindow()
-        core.openWindow(playerId, window)
-        core.settle.begin(playerId)
-        core.scheduler.runAtLocationLater(loc, 1, Runnable {
-            var handedOff = false
-            try {
+        core.sideDiffCoordinator.scheduleVerifiedPut(
+            player = player,
+            trackedMats = trackedMats,
+            creativePolicy = SideDiffCoordinator.CreativePolicy.STOCK_ONLY_NO_LEDGER,
+            targetLocation = loc,
+            verify = {
                 val potAfter = (loc.block.state as? DecoratedPot)?.inventory?.item
                     ?.takeIf { it.type == type }?.amount ?: 0
                 val hopperBelow = loc.block.getRelative(BlockFace.DOWN).type == Material.HOPPER
-                if (potAfter <= potBefore && !(hopperBelow && potBefore < maxStack)) return@Runnable
-                val finish = Runnable {
-                    try {
-                        core.closeWindow(playerId, window)
-                        if (!creative) {
-                            val postSnap = core.snapshotSide(player, trackedMats)
-                            val postTotal = postSnap.markCounts.values.sumOf { it.total }
-                            val adjustTotal = trackedMats.sumOf { window.adjust[it]?.total ?: 0 }
-                            if (postTotal - preTotal - adjustTotal >= 0) return@Runnable
-                            val meta = LedgerMetadata.fromLocation(loc).copy(containerType = "DECORATED_POT")
-                            core.appendDebits(playerId, LedgerAction.CONTAINER_PUT, type, core.byMaterial(one), meta)
-                        }
-                        core.stockOut(one)
-                    } finally {
-                        core.settle.end(playerId)
-                    }
+                WorldEntityPolicies.PotAndLecternPolicy.potAcceptedItem(potBefore, potAfter, hopperBelow, maxStack)
+            },
+            onConfirmed = { _, preSnap, window ->
+                if (!creative) {
+                    val postSnap = core.snapshotSide(player, trackedMats)
+                    val preTotal = preSnap.markCounts.values.sumOf { it.total }
+                    val postTotal = postSnap.markCounts.values.sumOf { it.total }
+                    val adjustTotal = trackedMats.sumOf { window.adjust[it]?.total ?: 0 }
+                    if (postTotal - preTotal - adjustTotal >= 0) return@scheduleVerifiedPut
+                    val meta = LedgerMetadata.fromLocation(loc).copy(containerType = "DECORATED_POT")
+                    core.appendDebits(playerId, LedgerAction.CONTAINER_PUT, type, core.byMaterial(one), meta)
                 }
-                handedOff = true
-                if (core.scheduler.isFolia && !core.scheduler.isOwnedByCurrentRegion(player)) {
-                    core.scheduler.runForEntity(player, finish, onRetired = Runnable {
-                        core.closeWindow(playerId, window)
-                        core.settle.end(playerId)
-                    })
-                } else {
-                    finish.run()
-                }
-            } finally {
-                if (!handedOff) {
-                    core.closeWindow(playerId, window)
-                    core.settle.end(playerId)
-                }
+                core.stockOut(one)
             }
-        })
+        )
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -362,47 +323,28 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
         val type = held.type
         val creative = player.gameMode == GameMode.CREATIVE
         val playerId = player.uniqueId
-        val preTotal = core.countPlayerSide(player, type)
         val stored = core.tallySingle(held)
-        val window = LedgerFlowCore.SideWindow()
-        core.openWindow(playerId, window)
-        core.settle.begin(playerId)
-        core.scheduler.runAtLocationLater(loc, 1, Runnable {
-            var handedOff = false
-            try {
+        core.sideDiffCoordinator.scheduleVerifiedPut(
+            player = player,
+            trackedMats = setOf(type),
+            creativePolicy = SideDiffCoordinator.CreativePolicy.STOCK_ONLY_NO_LEDGER,
+            targetLocation = loc,
+            verify = {
                 val book = (loc.block.state as? Lectern)?.inventory?.getItem(0)
-                if (book?.type != type) return@Runnable
-                val finish = Runnable {
-                    try {
-                        core.closeWindow(playerId, window)
-                        if (!creative) {
-                            val postTotal = core.countPlayerSide(player, type)
-                            val adjust = window.adjust[type]?.total ?: 0
-                            if (!StationAccounting.lecternBookPlaced(false, true, preTotal, postTotal - adjust)) return@Runnable
-                            val meta = LedgerMetadata.fromLocation(loc).copy(containerType = "LECTERN")
-                            core.appendDebits(playerId, LedgerAction.CONTAINER_PUT, type, core.byMaterial(stored), meta)
-                        }
-                        core.stockOut(stored)
-                    } finally {
-                        core.settle.end(playerId)
-                    }
+                WorldEntityPolicies.PotAndLecternPolicy.lecternBookAccepted(book?.type == type)
+            },
+            onConfirmed = { _, preSnap, window ->
+                if (!creative) {
+                    val preTotal = preSnap.markCounts[type]?.total ?: 0
+                    val postTotal = core.countPlayerSide(player, type)
+                    val adjust = window.adjust[type]?.total ?: 0
+                    if (!StationAccounting.lecternBookPlaced(false, true, preTotal, postTotal - adjust)) return@scheduleVerifiedPut
+                    val meta = LedgerMetadata.fromLocation(loc).copy(containerType = "LECTERN")
+                    core.appendDebits(playerId, LedgerAction.CONTAINER_PUT, type, core.byMaterial(stored), meta)
                 }
-                handedOff = true
-                if (core.scheduler.isFolia && !core.scheduler.isOwnedByCurrentRegion(player)) {
-                    core.scheduler.runForEntity(player, finish, onRetired = Runnable {
-                        core.closeWindow(playerId, window)
-                        core.settle.end(playerId)
-                    })
-                } else {
-                    finish.run()
-                }
-            } finally {
-                if (!handedOff) {
-                    core.closeWindow(playerId, window)
-                    core.settle.end(playerId)
-                }
+                core.stockOut(stored)
             }
-        })
+        )
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -520,6 +462,13 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
     fun onArmorStandManipulate(event: org.bukkit.event.player.PlayerArmorStandManipulateEvent) {
         val player = event.player
         if (core.shouldSkip(player)) return
+        if (!WorldEntityPolicies.ArmorStandSwapPolicy.canSwap(
+                heldIsAir = event.playerItem.type.isAir,
+                heldAmount = event.playerItem.amount,
+                slotIsAir = event.armorStandItem.type.isAir,
+                isCreative = player.gameMode == GameMode.CREATIVE
+            )
+        ) return
         val materials = HashSet<Material>()
         val ceiling = HashMap<Material, Int>()
         core.considerTracked(event.playerItem, null, materials)
@@ -552,51 +501,32 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
         val loc = frame.location
         val one = core.tallySingle(held)
         val creative = player.gameMode == GameMode.CREATIVE
-        val preSnap = core.snapshotSide(player, trackedMats)
-        val preTotal = preSnap.markCounts.values.sumOf { it.total }
-        val window = LedgerFlowCore.SideWindow()
-        core.openWindow(playerId, window)
-        core.settle.begin(playerId)
-        core.scheduler.runForEntityLater(frame, 1, Runnable {
-            var handedOff = false
-            try {
-                val liveMatch = frame.isValid && frame.item.type == type
+        var liveMatch = false
+        core.sideDiffCoordinator.scheduleVerifiedPut(
+            player = player,
+            trackedMats = trackedMats,
+            creativePolicy = SideDiffCoordinator.CreativePolicy.STOCK_ONLY_NO_LEDGER,
+            targetEntity = frame,
+            verify = {
+                liveMatch = frame.isValid && frame.item.type == type
                 val poppedSameTick = (framePoppedAt[frameUuid] ?: 0L) >= startedAt
-                if (!liveMatch && !poppedSameTick) return@Runnable
-                val finish = Runnable {
-                    try {
-                        core.closeWindow(playerId, window)
-                        if (!creative) {
-                            val postSnap = core.snapshotSide(player, trackedMats)
-                            val postTotal = postSnap.markCounts.values.sumOf { it.total }
-                            val adjustTotal = trackedMats.sumOf { window.adjust[it]?.total ?: 0 }
-                            if (postTotal - preTotal - adjustTotal >= 0) return@Runnable
-                            val meta = LedgerMetadata.fromLocation(loc)
-                                .copy(containerType = "ITEM_FRAME", containerLocation = "${loc.world?.name},${loc.blockX},${loc.blockY},${loc.blockZ}")
-                            core.appendDebits(playerId, LedgerAction.FRAME_PUT, type, core.byMaterial(one), meta)
-                        }
-                        core.stockOut(one)
-                        if (liveMatch) frameContents[frameUuid] = FrameContent(type, 1, playerId, contents)
-                    } finally {
-                        core.settle.end(playerId)
-                    }
+                liveMatch || poppedSameTick
+            },
+            onConfirmed = { _, preSnap, window ->
+                if (!creative) {
+                    val postSnap = core.snapshotSide(player, trackedMats)
+                    val preTotal = preSnap.markCounts.values.sumOf { it.total }
+                    val postTotal = postSnap.markCounts.values.sumOf { it.total }
+                    val adjustTotal = trackedMats.sumOf { window.adjust[it]?.total ?: 0 }
+                    if (postTotal - preTotal - adjustTotal >= 0) return@scheduleVerifiedPut
+                    val meta = LedgerMetadata.fromLocation(loc)
+                        .copy(containerType = "ITEM_FRAME", containerLocation = "${loc.world?.name},${loc.blockX},${loc.blockY},${loc.blockZ}")
+                    core.appendDebits(playerId, LedgerAction.FRAME_PUT, type, core.byMaterial(one), meta)
                 }
-                handedOff = true
-                if (core.scheduler.isFolia && !core.scheduler.isOwnedByCurrentRegion(player)) {
-                    core.scheduler.runForEntity(player, finish, onRetired = Runnable {
-                        core.closeWindow(playerId, window)
-                        core.settle.end(playerId)
-                    })
-                } else {
-                    finish.run()
-                }
-            } finally {
-                if (!handedOff) {
-                    core.closeWindow(playerId, window)
-                    core.settle.end(playerId)
-                }
+                core.stockOut(one)
+                if (liveMatch) frameContents[frameUuid] = FrameContent(type, 1, playerId, contents)
             }
-        })
+        )
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -688,20 +618,20 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
                 val inv = (state as? Chest)?.blockInventory ?: runCatching { state.inventory }.getOrNull() ?: return
                 for (stack in inv.contents) {
                     if (stack == null || stack.type.isAir) continue
-                    core.authorizeItemAndContents(stack, loc, source, ctx)
+                    core.authorizeItemAndContents(stack, loc, source, ctx, ExpectedDropRegistry.DropSourceCategory.CONTAINER_SPILL)
                 }
             }
             is Campfire -> {
                 for (slot in 0 until state.size) {
                     val stack = state.getItem(slot) ?: continue
                     if (stack.type.isAir) continue
-                    core.authorizeItemAndContents(stack, loc, source, ctx)
+                    core.authorizeItemAndContents(stack, loc, source, ctx, ExpectedDropRegistry.DropSourceCategory.CONTAINER_SPILL)
                 }
             }
             is BrushableBlock -> {
                 val stack = runCatching { state.item }.getOrNull() ?: return
                 if (stack.type.isAir) return
-                core.authorizeItemAndContents(stack, loc, source, ctx)
+                core.authorizeItemAndContents(stack, loc, source, ctx, ExpectedDropRegistry.DropSourceCategory.CONTAINER_SPILL)
             }
         }
     }
@@ -783,243 +713,6 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
         val type = block.type
         if (!type.name.endsWith("SHULKER_BOX") && type != Material.DRAGON_EGG) return
         if (core.isTracked(type)) core.authorizeDrop(type, 1, block.location, null, "PISTON_BREAK:${type.name}")
-    }
-
-    fun registerSulfurCubeSwallow() {
-        SulfurCubeAccess.listenForSwallow(core.plugin) { player, cube, oldItem, newItem ->
-            try {
-                onSulfurCubeSwallow(player, cube, oldItem, newItem)
-            } catch (e: Exception) {
-                core.logger.warning("[Ledger] could not record a sulfur cube swallow: ${e.message}")
-            }
-        }
-    }
-
-    private fun onSulfurCubeSwallow(player: Player, cube: Entity, oldItem: ItemStack?, newItem: ItemStack) {
-        if (core.shouldSkip(player)) return
-        if ((cube as? Ageable)?.isAdult == false) return
-        val old = oldItem?.takeIf { !it.type.isAir }
-        if (old != null && old.type == newItem.type) return
-
-        val inventory = player.inventory
-        val held = listOf(inventory.itemInMainHand, inventory.itemInOffHand)
-            .firstOrNull { !it.type.isAir && it.isSimilar(newItem) }
-        val loc = cube.location
-        val where = "${loc.world?.name},${loc.blockX},${loc.blockY},${loc.blockZ}"
-
-        if (held != null) {
-            val oneStack = core.singleCopy(held)
-            if (core.isTracked(oneStack.type) || core.containedTracked(oneStack).isNotEmpty()) {
-                val one = core.tally(oneStack)
-                if (player.gameMode != GameMode.CREATIVE) {
-                    core.recordWindowLoss(player.uniqueId, oneStack, 1)
-                    val meta = LedgerMetadata.fromLocation(loc).copy(containerType = "SULFUR_CUBE", containerLocation = where)
-                    core.appendDebits(player.uniqueId, LedgerAction.ENTITY_PUT, oneStack.type, core.byMaterial(one), meta)
-                }
-                core.stockOut(one)
-            }
-        }
-        if (old != null) {
-            core.authorizeItemAndContents(old, loc, player.uniqueId, "SULFUR_CUBE_EJECT:$where")
-        }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onSulfurCubeShear(event: PlayerShearEntityEvent) {
-        if (event.entity.type.name != "SULFUR_CUBE") return
-        val loc = event.entity.location
-        @Suppress("UNCHECKED_CAST")
-        val drops = shearDropsMethod?.let { runCatching { it.invoke(event) as? List<ItemStack> }.getOrNull() } ?: return
-        val ctx = "SULFUR_CUBE_SHEAR:${loc.world?.name},${loc.blockX},${loc.blockY},${loc.blockZ}"
-        for (drop in drops) core.authorizeItemAndContents(drop, loc, event.player.uniqueId, ctx)
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onBlockShearEntity(event: BlockShearEntityEvent) {
-        if (event.entity.type.name != "SULFUR_CUBE") return
-        val loc = event.entity.location
-        @Suppress("UNCHECKED_CAST")
-        val drops = blockShearDropsMethod?.let { runCatching { it.invoke(event) as? List<ItemStack> }.getOrNull() } ?: return
-        val ctx = "SULFUR_CUBE_DISPENSER_SHEAR:${loc.world?.name},${loc.blockX},${loc.blockY},${loc.blockZ}"
-        for (drop in drops) core.authorizeItemAndContents(drop, loc, null, ctx)
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onBucketEntity(event: PlayerBucketEntityEvent) {
-        if (event.entity.type.name != "SULFUR_CUBE") return
-        val player = event.player
-        if (core.shouldSkip(player)) return
-        val inner = SulfurCubeAccess.absorbedItem(event.entityBucket, core.logger) ?: return
-        val outerTracked = core.isTracked(inner.type)
-        val nested = core.containedTracked(inner)
-        if (!outerTracked && nested.isEmpty()) return
-
-        val ceiling = HashMap<Material, Int>()
-        if (outerTracked) ceiling.merge(inner.type, inner.amount, Int::plus)
-        for ((m, c) in nested) ceiling.merge(m, c, Int::plus)
-        val loc = event.entity.location
-        core.scheduleSideDiff(
-            player = player,
-            materials = ceiling.keys.toSet(),
-            label = "SULFUR_CUBE",
-            loc = loc,
-            ceiling = ceiling,
-            isEntity = true,
-            trackStock = true,
-        )
-        if (player.inventory.firstEmpty() < 0) {
-            core.authorizeItemAndContents(inner, loc, player.uniqueId, "SULFUR_CUBE_BUCKET_SPILL")
-        }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun onBucketEmpty(event: PlayerBucketEmptyEvent) {
-        val bucketMat = SulfurCubeAccess.bucketMaterial ?: return
-        if (event.bucket != bucketMat) return
-        val player = event.player
-        if (core.shouldSkip(player)) return
-        val hand = event.hand
-        val bucket = listOfNotNull(core.heldIn(player, hand), event.itemStack)
-            .firstOrNull { it.type == bucketMat } ?: return
-        val inner = SulfurCubeAccess.absorbedItem(bucket, core.logger) ?: return
-        val outerTracked = core.isTracked(inner.type)
-        val nested = core.containedTracked(inner)
-        if (!outerTracked && nested.isEmpty()) return
-
-        val trackedMats = buildSet {
-            if (outerTracked) add(inner.type)
-            addAll(nested.keys)
-        }
-        val creative = player.gameMode == GameMode.CREATIVE
-        val innerTally = core.tally(inner)
-        val loc = event.block.location
-        val playerId = player.uniqueId
-        val preSnap = core.snapshotSide(player, trackedMats)
-        val preTotal = preSnap.markCounts.values.sumOf { it.total }
-        val window = LedgerFlowCore.SideWindow()
-        core.openWindow(playerId, window)
-        core.settle.begin(playerId)
-        core.scheduler.runForEntityLater(player, 1, Runnable {
-            try {
-                core.closeWindow(playerId, window)
-                if (!creative) {
-                    val postSnap = core.snapshotSide(player, trackedMats)
-                    val postTotal = postSnap.markCounts.values.sumOf { it.total }
-                    val adjustTotal = trackedMats.sumOf { window.adjust[it]?.total ?: 0 }
-                    if (postTotal - preTotal - adjustTotal >= 0) return@Runnable
-                    val meta = LedgerMetadata.fromLocation(loc).withContainer("SULFUR_CUBE", loc)
-                    core.appendDebits(playerId, LedgerAction.ENTITY_PUT, inner.type, core.byMaterial(innerTally), meta)
-                }
-                core.stockOut(innerTally)
-            } finally {
-                core.settle.end(playerId)
-            }
-        })
-    }
-
-    fun registerOptionalListeners(register: (Listener) -> Unit, createSpigotBeacon: () -> Listener) {
-        degradedHooksList.clear()
-        registerSulfurCubeSwallow()
-        if (SulfurCubeAccess.bucketMaterial != null &&
-            (!SulfurCubeAccess.hasContentsSupport || shearDropsMethod == null)
-        ) {
-            degradedHooksList.add("Sulfur Cubes (Paper 26.2+ required)")
-            core.logger.warning(
-                "[Ledger] Sulfur Cube tracking needs Paper 26.2 or newer on this server build." +
-                    " Sulfur Cube swallows, shears, and bucket contents will not be tracked."
-            )
-        }
-        val beaconRegistered = try {
-            Class.forName("io.papermc.paper.event.player.PlayerChangeBeaconEffectEvent")
-            register(BeaconListener())
-            true
-        } catch (_: ClassNotFoundException) {
-            false
-        } catch (_: LinkageError) {
-            false
-        }
-        if (!beaconRegistered) {
-            try {
-                register(createSpigotBeacon())
-                core.logger.info("[Ledger] Using Spigot beacon payment fallback")
-            } catch (e: Exception) {
-                degradedHooksList.add("Beacon payments")
-                core.logger.warning("[Ledger] Could not start beacon payment tracking: ${e.message}")
-            }
-        }
-        try {
-            Class.forName("org.bukkit.event.block.CrafterCraftEvent")
-            register(CrafterListener())
-        } catch (_: ClassNotFoundException) {
-            degradedHooksList.add("Crafters")
-            core.logger.warning("[Ledger] Crafter tracking is unavailable on this server build; items crafted by crafters will not be pre-authorized.")
-        } catch (_: LinkageError) {
-            degradedHooksList.add("Crafters")
-            core.logger.warning("[Ledger] Crafter tracking is unavailable on this server build; items crafted by crafters will not be pre-authorized.")
-        }
-        try {
-            Class.forName("org.bukkit.event.block.BlockDispenseLootEvent")
-            register(DispenseLootListener())
-        } catch (_: ClassNotFoundException) {
-            degradedHooksList.add("Trial Spawner/Vault loot")
-            core.logger.warning("[Ledger] Trial Spawner and Vault loot tracking is unavailable on this server build; those rewards will not be pre-authorized.")
-        } catch (_: LinkageError) {
-            degradedHooksList.add("Trial Spawner/Vault loot")
-            core.logger.warning("[Ledger] Trial Spawner and Vault loot tracking is unavailable on this server build; those rewards will not be pre-authorized.")
-        }
-    }
-
-    private inner class BeaconListener : Listener {
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-        fun onPay(event: io.papermc.paper.event.player.PlayerChangeBeaconEffectEvent) {
-            if (!event.willConsumeItem()) return
-            val player = event.player
-            if (core.shouldSkip(player)) return
-            val top = player.openInventory.topInventory
-            if (top.type != InventoryType.BEACON) return
-            val payment = top.getItem(0) ?: return
-            if (!core.isTracked(payment.type) || core.ownershipManager.getOwner(payment) == null) return
-            core.recordWindowLoss(player.uniqueId, payment, 1)
-            val meta = LedgerMetadata.fromLocation(event.beacon.location).copy(containerType = "BEACON", notes = "BEACON_PAYMENT")
-            core.appendAsync(player.uniqueId, LedgerAction.CONSUME, payment.type, -1, meta)
-        }
-    }
-
-    private inner class CrafterListener : Listener {
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-        fun onCraft(event: org.bukkit.event.block.CrafterCraftEvent) {
-            val state = event.block.state as? Container
-            if (state != null && core.worldStock != null) {
-                val used = HashMap<Pair<UUID, Material>, Int>()
-                for (stack in state.inventory.contents) {
-                    if (stack == null || stack.type.isAir || !core.isTracked(stack.type)) continue
-                    val owner = core.ownershipManager.getOwner(stack) ?: continue
-                    used.merge(owner to stack.type, 1, Int::plus)
-                }
-                if (used.isNotEmpty()) core.drawDown(used)
-            }
-            val result = event.result
-            if (result.type.isAir) return
-            val crafterData = event.block.blockData as? org.bukkit.block.data.type.Crafter ?: return
-            val facing = runCatching { BlockFace.valueOf(crafterData.orientation.name.substringBefore('_')) }.getOrNull() ?: return
-            val targetBlock = event.block.getRelative(facing)
-            if (targetBlock.state !is InventoryHolder) {
-                core.authorizeItemAndContents(result, targetBlock.location, null, "CRAFTER")
-            }
-        }
-    }
-
-    private inner class DispenseLootListener : Listener {
-        @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-        fun onDispenseLoot(event: org.bukkit.event.block.BlockDispenseLootEvent) {
-            val loc = event.block.location
-            val sourcePlayer = event.player?.uniqueId
-            val ctx = "TRIAL_LOOT:${event.block.type.name}"
-            for (item in event.dispensedLoot) {
-                if (item == null || item.type.isAir) continue
-                core.authorizeItemAndContents(item, loc, sourcePlayer, ctx)
-            }
-        }
     }
 
     private companion object {

@@ -890,10 +890,13 @@ class ReconciliationEngine(
 
     fun flagWitnessPattern(player: UUID) = suspicion.addHeat(player)
 
-    fun confirmSuspect(player: UUID) {
-        suspicion.confirm(player)
+    fun confirmSuspect(player: UUID, confirmedBy: String? = null, reason: String? = null) {
+        suspicion.confirm(player, confirmedBy = confirmedBy, reason = reason)
         onContested(player)
     }
+
+    fun suspicionRecord(player: UUID): SuspicionRecord? = suspicion.recordOf(player)
+    fun allSuspicionRecords(): List<SuspicionRecord> = suspicion.allRecords()
 
     fun clearVerdict(player: UUID) {
         suspicion.clear(player)

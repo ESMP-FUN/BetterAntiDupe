@@ -6,6 +6,9 @@
 enforcement:
   items-removed: "&c[AntiDupe] &f{amount}x {material} &7se quitó de tu inventario porque no se pudo justificar su origen. Contacta al equipo si crees que fue un error."
 
+guards:
+  hidden-menu-closed: "&eTu menú abierto se cerró porque realizaste una acción mientras seguía abierto."
+
 alerts:
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
   broadcast-no-item: "&c&l[DUPE] &e{player} &7({type})&f: &c{details}"
@@ -97,22 +100,28 @@ commands:
     header: "&8&m-----------------------------------------"
     title: "&6&lComandos de BetterAntiDupe"
     admin-lines:
+      - "&e/adp status &7- Estado del sistema"
+      - "&e/adp stats &7- Contadores de la sesión desde el inicio"
+      - "&e/adp diag hoppers &7- Contadores de tolvas y chunks más activos"
       - "&e/adp ledger status &7- Estado del sistema"
       - "&e/adp ledger balance <jugador> &7- Saldos de objetos"
-      - "&e/adp ledger history <jugador> &7- Entradas recientes del registro"
+      - "&e/adp ledger history <jugador> [filtro] &7- Entradas recientes del registro"
       - "&e/adp ledger witness <jugador> &7- Estadísticas de testigos"
       - "&e/adp ledger suspects &7- Lista de sospechosos"
       - "&e/adp ledger stash <jugador> &7- Dónde escondió los objetos (con clic)"
       - "&e/adp ledger trust <jugador> &7- Puntuación de confianza"
+      - "&e/adp ledger quarantine [jugador] &7- Ver casos de cuarentena guardados"
+      - "&e/adp ledger inspect <id> &7- Ver detalles de un caso de cuarentena"
     ledger-manage-lines:
       - "&e/adp ledger reconcile <jugador> &7- Forzar comprobación de saldo"
-      - "&e/adp ledger confirm <jugador> &7- Confirmar un duper real (fija la sospecha)"
+      - "&e/adp ledger confirm <jugador> [motivo] &7- Confirmar un duper real (fija la sospecha)"
       - "&e/adp ledger clear <jugador> &7- Marcar falso positivo (reinicia la sospecha)"
       - "&e/adp ledger accept <jugador> <objeto> [cantidad] &7- Registrar un objeto legítimo para que deje de alertar"
-    ledger-remove-line: "&e/adp ledger remove <jugador> &7- Retirar lo que lleva de más"
+    ledger-remove-line: "&e/adp ledger remove <jugador> &7- Retirar lo que lleva de más (o &e/adp ledger restore <id>&7)"
     ledger-verify-line: "&e/adp ledger verify [jugador] &7- Verificar la integridad de la cadena"
     admin-only-lines:
-      - "&e/adp marks &7- Estado de las firmas de marcas de dueño"
+      - "&e/adp marks [rotate|retire] &7- Estado de las firmas de marcas de dueño"
+      - "&e/adp backup [archivo] &7- Guardar copia SQLite en vivo en backups/"
       - "&e/adp fixstacks [jugador] &7- Hacer que objetos iguales que no se apilan vuelvan a apilarse"
       - "&e/adp reload &7- Recargar mensajes, alertas y ajustes de retirada"
       - "&e/adp test alert &7- Enviar una alerta de prueba al chat y a tus canales"
@@ -124,14 +133,17 @@ commands:
     - "&6&lComandos del registro"
     - "&e/adp ledger status &7- Estado del sistema y último registro"
     - "&e/adp ledger balance <jugador> &7- Saldos de objetos del jugador"
-    - "&e/adp ledger history <jugador> &7- Entradas recientes del registro"
+    - "&e/adp ledger history <jugador> [filtro] &7- Entradas recientes del registro"
     - "&e/adp ledger witness <jugador> &7- Estadísticas de testigos"
     - "&e/adp ledger suspects &7- Lista de sospechosos actuales"
     - "&e/adp ledger stash <jugador> &7- Dónde escondió objetos (con clic)"
+    - "&e/adp ledger quarantine [jugador] &7- Ver casos de cuarentena guardados"
+    - "&e/adp ledger inspect <id> &7- Ver detalles de un caso de cuarentena"
     - "&e/adp ledger reconcile <jugador> &7- Forzar comprobación de saldo"
     - "&e/adp ledger remove <jugador> &7- Retirar lo que lleva de más"
+    - "&e/adp ledger restore <id> &7- Devolver un caso de cuarentena a su dueño"
     - "&e/adp ledger trust <jugador> &7- Detalles de la puntuación de confianza"
-    - "&e/adp ledger confirm <jugador> &7- Confirmar un duper real (fija la sospecha)"
+    - "&e/adp ledger confirm <jugador> [motivo] &7- Confirmar un duper real (fija la sospecha)"
     - "&e/adp ledger clear <jugador> &7- Marcar falso positivo (reinicia la sospecha)"
     - "&e/adp ledger accept <jugador> <objeto> [cantidad] &7- Consiguió este objeto de forma legítima (recompensa o tienda): registrarlo para que deje de alertar"
     - "&e/adp ledger verify [jugador] &7- Verificar la integridad de la cadena"
@@ -151,6 +163,7 @@ commands:
     degraded-hooks: "&eNo disponible en esta versión del servidor: &f{hooks}"
     prevention-blocks: "&7Dupeos bloqueados (esta sesión): &f{summary}"
     server-warnings: "&eAvisos de configuración del servidor: &f{warnings}"
+    tag-stripper: "&7Ocultación de marcas: &f{state} &8| &7paquetes: &f{inspected}&7, objetos: &f{stripped}&7, bloques: &f{blocks}&7, errores: &f{failures}"
 
   balance:
     none: "&7No hay objetos vigilados para &e{player}"
@@ -160,8 +173,10 @@ commands:
 
   history:
     none: "&7No hay entradas en el registro para &e{player}"
+    filter-none: "&7No hay entradas en el registro para &e{player} &7con el filtro '&f{filter}&7'"
     header: "&6&lHistorial reciente de {player}"
     line: "  &7{time} &f{action} {qty} &e{material}{witness}"
+    attribution: " &8({note})"
     qty-gain: "&a+{n}"
     qty-loss: "&c{n}"
     witness-suffix: " &8[{count}T]"
@@ -215,7 +230,29 @@ commands:
     legend: "&8&o(el objeto que más llevó de más, sumado en todas sus alertas)"
     entry: "  &e{player} &7- alertas: &c{violations}"
     entry-top-material: " &7({material}: +{excess})"
+    verdict-confirmed: " &c[CONFIRMADO por {by}: {reason}]"
+    verdict-floor: " &e[base {floor}]"
     hint: "&8&oUsa &e/adp ledger stash <jugador> &8&opara ver dónde escondió los objetos."
+
+  quarantine:
+    none: "&7No hay casos de cuarentena abiertos."
+    header: "&6&lCasos de cuarentena ({count})"
+    entry: "  &e#{id} &f{player} &7- {amount}x &e{material} &8({time}) &7[{reason}]"
+
+  inspect:
+    not-found: "&cNo existe ningún caso de cuarentena con ID '{id}'."
+    state-restored: "&aDevuelto por {by}"
+    state-open: "&eAbierto"
+    header: "&6&lCaso de cuarentena #{id}"
+    summary: "&7Jugador: &f{player} &8| &7Objetos: &f{amount}x {material} &8| &7Estado: {state}"
+    meta: "&7Creado: &f{time} &8| &7Caduca: &f{expires} &8| &7Montones: &f{stacks} &8| &7Motivo: &f{reason}"
+
+  restore:
+    not-found: "&cNo existe ningún caso de cuarentena con ID '{id}'."
+    already-restored: "&eEl caso #{id} ya fue devuelto por {by}."
+    must-be-online: "&c{player} debe estar conectado para devolver los objetos."
+    busy: "&eEl caso #{id} ya se está devolviendo. Espera un momento."
+    done: "&aCaso #{id} ({amount}x {material}) devuelto a {player}."
 
   stash:
     none: "&7No hay escondites registrados para &e{player}"
@@ -286,10 +323,39 @@ commands:
     header: "&6&lFirma de marcas de dueño"
     key-single: "&7Clave de firma: &f{key}"
     key: "&7Clave de firma: &f{key}&7, más {previous} clave(s) antigua(s) aún aceptada(s)"
+    previous-ids: "&7ID(s) de claves anteriores: &f{ids}"
+    retired-ids: "&7ID(s) de claves retiradas: &f{ids}"
     unsigned-trusted: "&7Marcas anteriores a la firma: &aconfiables&7, y se firman al llevarlas"
     unsigned-ignored: "&7Marcas anteriores a la firma: &cno confiables"
     resigned: "&7Marcas antiguas firmadas desde el último inicio: &f{count}"
     forged: "&7Objetos con marca falsa reportados al staff desde el último inicio: &f{count}"
+    diagnostics: "&7Comprobaciones: &fsin-firma ok={unsigned_ok}, no={unsigned_no}, v1={v1}, convertidas={transmuted}, clave-antigua={legacy_pdc}, otra-clave={other_key}, retiradas={retired}"
+    unknown-keys: "&eIDs de claves desconocidas vistos: &f{keys}"
+    guidance: "&7Nota: &f{hint}"
+    rotate-confirm: "&e¿Rotar la clave activa &f{key}&e? La antigua sigue sirviendo para verificar. Ejecuta &f/adp marks rotate confirm"
+    rotate-done: "&aClave rotada: &f{old} &a-> &f{new}&a. Las marcas antiguas siguen siendo válidas hasta retirarlas."
+    retire-confirm: "&e¿Retirar la clave anterior &f{key}&e? Las marcas firmadas con ella dejarán de ser confiables. Ejecuta &f/adp marks retire {key} confirm"
+    retire-done: "&aClave &f{key}&a retirada."
+    retire-rejected: "&cNo se pudo retirar la clave: {reason}"
+
+  stats:
+    header: "&6&lEstadísticas de la sesión &7({minutes} min)"
+    totals: "&7Detecciones: &f{detections} &8| &7Objetos retirados: &f{removed}"
+    by-severity: "&7Por gravedad: &f{summary}"
+    by-type: "&7Por tipo: &f{summary}"
+    prevention: "&7Dupeos bloqueados: &f{summary}"
+
+  diag:
+    hoppers-header: "&6&lDiagnóstico de tolvas &7(modo: {mode}, ventana: {window}s)"
+    hoppers-trail: "&7Entradas en rastro: &f{size} / {max}"
+    hoppers-counts: "&7Vistos: &f{seen} &8| &7Registrados: &f{logged} &8| &7Limitados: &f{throttled} &8| &7Omitidos por punto: &f{endpoint} &8| &7Bloqueados: &f{blocked}"
+    hoppers-chunks: "&7Chunks más activos: &f{chunks}"
+
+  backup:
+    invalid-name: "&cEl nombre de archivo no puede contener separadores de ruta ni '..'."
+    start: "&7Creando copia en vivo &fbackups/{file}&7..."
+    done: "&aCopia guardada en &fbackups/{file} &a({kb} KB en {ms}ms)."
+    failed: "&cError al crear la copia: {error}"
 
   test:
     no-channels: "&7No hay Discord, Telegram, Slack ni webhook activado, así que la prueba solo se envió al chat."

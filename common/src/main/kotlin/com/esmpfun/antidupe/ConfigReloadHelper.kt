@@ -20,12 +20,14 @@ val LIVE_KEYS = listOf(
     "prevent-rail-dupers", "prevent-carpet-dupers", "prevent-string-dupers",
     "prevent-gravity-dupers", "prevent-tnt-dupers", "prevent-container-desync-dupers",
     "prevent-hidden-menu-dupers", "prevent-reverted-placement-dupers", "prevent-disconnect-dupers",
-    "prevent-shutdown-dupers", "setup"
+    "prevent-shutdown-dupers", "hidden_menu", "observability", "setup"
 )
 
 private val VALID_BACKENDS = setOf("SQLITE", "REDIS", "MEMORY")
 private val VALID_UNSIGNED_POLICIES = setOf("AUTO", "ACCEPT", "IGNORE")
 private val VALID_UPDATE_MODES = setOf("off", "check-only", "notify", "download", "auto-stage")
+private val VALID_DELIVERY_COMMAND_MODES = setOf("ALLOWLIST", "DENYLIST", "ALL")
+private val VALID_ESCALATION_ACTIONS = setOf("ALERT", "QUARANTINE", "QUARANTINE_AND_COMMAND")
 internal val VALID_ENFORCEMENT_SIGNALS = setOf("entity-dupe", "balance-discrepancy", "drop-excess")
 
 internal data class MaterialParseResult(
@@ -97,9 +99,52 @@ internal fun validateLiveConfig(config: FileConfiguration): ValidationReport {
         warnings += "notifications.rate_limit_seconds ($rateLimit) cannot be negative; using 0."
     }
 
+    val digestWindow = config.getLong("notifications.digest_window_seconds", 0L)
+    if (digestWindow < 0L || digestWindow > 3600L) {
+        warnings += "notifications.digest_window_seconds ($digestWindow) must be between 0 and 3600; clamping."
+    }
+
+    val baseGraceMs = config.getLong("hidden_menu.base_grace_ms", HiddenMenuGuard.BASE_GRACE_MS)
+    if (baseGraceMs < HiddenMenuGuard.MIN_BASE_GRACE_MS || baseGraceMs > HiddenMenuGuard.MAX_CONFIG_BASE_GRACE_MS) {
+        warnings += "hidden_menu.base_grace_ms ($baseGraceMs) must be between ${HiddenMenuGuard.MIN_BASE_GRACE_MS} and ${HiddenMenuGuard.MAX_CONFIG_BASE_GRACE_MS}; clamping."
+    }
+    val maxGraceMs = config.getLong("hidden_menu.max_grace_ms", HiddenMenuGuard.MAX_GRACE_MS)
+    if (maxGraceMs < baseGraceMs || maxGraceMs > HiddenMenuGuard.MAX_CONFIG_GRACE_MS) {
+        warnings += "hidden_menu.max_grace_ms ($maxGraceMs) should be >= base_grace_ms and <= ${HiddenMenuGuard.MAX_CONFIG_GRACE_MS}; clamping."
+    }
+
     val maxItems = config.getInt("enforcement.max_items_per_action", 0)
     if (maxItems < 0) {
         warnings += "enforcement.max_items_per_action ($maxItems) cannot be negative; treating as no limit (0)."
+    }
+
+    val quarantineRetention = config.getInt("enforcement.quarantine_retention_days", 14)
+    if (quarantineRetention < 1 || quarantineRetention > 365) {
+        warnings += "enforcement.quarantine_retention_days ($quarantineRetention) must be between 1 and 365; clamping."
+    }
+
+    for (tier in listOf("medium", "high", "critical")) {
+        val raw = config.getString("enforcement.escalation.$tier")
+        if (!raw.isNullOrBlank() && raw.trim().uppercase() !in VALID_ESCALATION_ACTIONS) {
+            warnings += "Unknown enforcement.escalation.$tier '$raw'. Valid values: ${VALID_ESCALATION_ACTIONS.joinToString(", ")}."
+        }
+    }
+    val escCooldown = config.getLong("enforcement.escalation.command_cooldown_seconds", 300L)
+    if (escCooldown < 0L) {
+        warnings += "enforcement.escalation.command_cooldown_seconds ($escCooldown) cannot be negative; using 0."
+    }
+
+    val alertLogMaxMb = config.getInt("observability.alert_log.max_file_size_mb", 10)
+    if (alertLogMaxMb < 1 || alertLogMaxMb > 500) {
+        warnings += "observability.alert_log.max_file_size_mb ($alertLogMaxMb) must be between 1 and 500; clamping."
+    }
+    val alertLogBackups = config.getInt("observability.alert_log.max_backups", 5)
+    if (alertLogBackups < 1 || alertLogBackups > 20) {
+        warnings += "observability.alert_log.max_backups ($alertLogBackups) must be between 1 and 20; clamping."
+    }
+    val promInterval = config.getInt("observability.prometheus.interval_seconds", 60)
+    if (promInterval < 10 || promInterval > 3600) {
+        warnings += "observability.prometheus.interval_seconds ($promInterval) must be between 10 and 3600; clamping."
     }
 
     val crashPauseMinutes = config.getLong("enforcement.after_crash_pause_minutes", 30L)
@@ -203,7 +248,39 @@ internal fun validateStartupConfig(
         warnings += "Unknown ownership.accept_v1_marks '$acceptV1Marks'; using AUTO. Valid values: AUTO, ACCEPT, IGNORE."
     }
 
-    val updateMode = (config.getString("update.mode", "notify") ?: "notify").trim().lowercase()
+    val keyGraceDays = config.getInt("ownership.key_rotation_grace_days", 0)
+    if (keyGraceDays < 0) {
+        warnings += "ownership.key_rotation_grace_days ($keyGraceDays) cannot be negative; using 0 (never auto-retire)."
+    }
+
+    val deliveryCmdMode = (config.getString("ownership.plugin_deliveries.command_mode", "DENYLIST") ?: "DENYLIST").uppercase()
+    if (deliveryCmdMode !in VALID_DELIVERY_COMMAND_MODES) {
+        warnings += "Unknown ownership.plugin_deliveries.command_mode '$deliveryCmdMode'; using DENYLIST. Valid values: ALLOWLIST, DENYLIST, ALL."
+    }
+
+    val hopperWindowSec = config.getLong("hopper_log_window_seconds", 60L)
+    if (hopperWindowSec < 1L || hopperWindowSec > 3600L) {
+        warnings += "hopper_log_window_seconds ($hopperWindowSec) must be between 1 and 3600; clamping."
+    }
+
+    val hopperTrailCap = config.getInt("hopper_trail_max_entries", 10_000)
+    if (hopperTrailCap < 100 || hopperTrailCap > 100_000) {
+        warnings += "hopper_trail_max_entries ($hopperTrailCap) must be between 100 and 100000; clamping."
+    }
+
+    val verdictTtlDays = config.getInt("detection.verdict_ttl_days", 0)
+    if (verdictTtlDays < 0) {
+        warnings += "detection.verdict_ttl_days ($verdictTtlDays) cannot be negative; using 0 (verdicts do not expire)."
+    }
+
+    val retentionDays = config.getInt("storage.retention_days", 0)
+    if (retentionDays < 0) {
+        warnings += "storage.retention_days ($retentionDays) cannot be negative; using 0 (keep forever)."
+    }
+
+    val rawUpdateMode = (config.getString("update.mode", "notify") ?: "notify").trim().lowercase()
+    // SnakeYAML (YAML 1.1) parses unquoted `mode: off` as boolean false.
+    val updateMode = if (rawUpdateMode == "false") "off" else rawUpdateMode
     if (updateMode !in VALID_UPDATE_MODES) {
         warnings += "Unknown update.mode '$updateMode'; valid values: ${VALID_UPDATE_MODES.joinToString(", ")}."
     }

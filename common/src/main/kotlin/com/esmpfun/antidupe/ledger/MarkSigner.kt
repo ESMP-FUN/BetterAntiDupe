@@ -27,10 +27,11 @@ import javax.crypto.spec.SecretKeySpec
 class MarkSigner(
     secrets: List<ByteArray>,
     val acceptV1: Boolean = true,
-    private val flagUnknownKeysAsForged: Boolean = false
+    private val flagUnknownKeysAsForged: Boolean = false,
+    retiredKeyIds: Set<String> = emptySet()
 ) {
 
-    enum class Verdict { VALID, FORGED, OTHER_KEY }
+    enum class Verdict { VALID, FORGED, OTHER_KEY, RETIRED_KEY }
 
     private class Key(val id: String, secret: ByteArray) {
         val keySpec = SecretKeySpec(secret, ALGORITHM)
@@ -39,6 +40,7 @@ class MarkSigner(
     }
 
     private val ring: List<Key>
+    private val retiredSet: Set<String>
 
     init {
         require(secrets.isNotEmpty()) { "no signing key" }
@@ -47,11 +49,32 @@ class MarkSigner(
             val copy = raw.copyOf()
             Key(idOf(copy), copy)
         }
+        val activeIds = ring.mapTo(HashSet()) { it.id }
+        retiredSet = retiredKeyIds
+            .map { it.trim().lowercase() }
+            .filter { it.length == KEY_ID_CHARS && it !in activeIds }
+            .toSet()
     }
 
     val currentKeyId: String get() = ring.first().id
 
     val previousKeyCount: Int get() = ring.size - 1
+
+    val previousKeyIds: List<String> get() = ring.drop(1).map { it.id }
+
+    val retiredIds: Set<String> get() = retiredSet
+
+    fun extractKeyId(signature: String): String? {
+        val first = signature.indexOf(':')
+        if (first != KEY_ID_CHARS) return null
+        val id = signature.substring(0, first)
+        return if (id.all { it in '0'..'9' || it in 'a'..'f' }) id else null
+    }
+
+    fun isV1Signature(signature: String): Boolean {
+        val first = signature.indexOf(':')
+        return first > 0 && signature.indexOf(':', first + 1) < 0 && looksSigned(signature, first)
+    }
 
     internal fun sign(owner: UUID): String = ring.first().let { "${it.id}:${mac(it, owner)}" }
 
@@ -82,7 +105,13 @@ class MarkSigner(
         if (!looksSigned(signature, split)) return Verdict.FORGED
         val keyId = signature.substring(0, split)
         val matching = ring.filter { it.id == keyId }
-        if (matching.isEmpty()) return if (flagUnknownKeysAsForged) Verdict.FORGED else Verdict.OTHER_KEY
+        if (matching.isEmpty()) {
+            return when {
+                keyId in retiredSet -> Verdict.RETIRED_KEY
+                flagUnknownKeysAsForged -> Verdict.FORGED
+                else -> Verdict.OTHER_KEY
+            }
+        }
         val given = signature.substring(split + 1).toByteArray(Charsets.US_ASCII)
         for (key in matching) {
             val cached = key.cache[owner]
@@ -104,7 +133,13 @@ class MarkSigner(
         if (!looksSignedV2(signature, first, second)) return Verdict.FORGED
         val keyId = signature.substring(0, first)
         val matching = ring.filter { it.id == keyId }
-        if (matching.isEmpty()) return if (flagUnknownKeysAsForged) Verdict.FORGED else Verdict.OTHER_KEY
+        if (matching.isEmpty()) {
+            return when {
+                keyId in retiredSet -> Verdict.RETIRED_KEY
+                flagUnknownKeysAsForged -> Verdict.FORGED
+                else -> Verdict.OTHER_KEY
+            }
+        }
         val materialName = material.name
         val cacheKey = owner to materialName
         val given = signature.substring(second + 1).toByteArray(Charsets.US_ASCII)
@@ -212,7 +247,9 @@ class MarkKeyFile(private val file: File) {
         val keys: List<ByteArray>,
         val legacyMarks: LegacyMarks,
         val created: String,
-        val acceptV1: Boolean = true
+        val acceptV1: Boolean = true,
+        val previousAddedAt: Map<String, String> = emptyMap(),
+        val retiredKeyIds: Set<String> = emptySet()
     )
 
     fun exists(): Boolean = file.isFile
@@ -223,6 +260,8 @@ class MarkKeyFile(private val file: File) {
         var primary: ByteArray? = null
         var corruptPrimary = false
         val previous = ArrayList<ByteArray>()
+        val previousAddedAt = LinkedHashMap<String, String>()
+        val retiredKeyIds = LinkedHashSet<String>()
         var legacy = LegacyMarks.ACCEPT
         var acceptV1 = true
         var created = ""
@@ -258,6 +297,20 @@ class MarkKeyFile(private val file: File) {
                         previous.add(decoded)
                     }
                 }
+                "previous-added" -> {
+                    val colon = value.indexOf(':')
+                    if (colon > 0) {
+                        val id = value.substring(0, colon).trim().lowercase()
+                        val ts = value.substring(colon + 1).trim()
+                        if (id.length == 4 && ts.isNotEmpty()) previousAddedAt[id] = ts
+                    }
+                }
+                "retired-id" -> {
+                    val id = value.trim().lowercase()
+                    if (id.length == 4 && id.all { it in '0'..'9' || it in 'a'..'f' }) {
+                        retiredKeyIds.add(id)
+                    }
+                }
                 "legacy-marks" -> when {
                     value.equals("ACCEPT", true) -> legacy = LegacyMarks.ACCEPT
                     value.equals("IGNORE", true) -> legacy = LegacyMarks.IGNORE
@@ -286,7 +339,14 @@ class MarkKeyFile(private val file: File) {
             }
             return null
         }
-        return Contents(listOf(active) + previous, legacy, created, acceptV1)
+        return Contents(
+            keys = listOf(active) + previous,
+            legacyMarks = legacy,
+            created = created,
+            acceptV1 = acceptV1,
+            previousAddedAt = previousAddedAt,
+            retiredKeyIds = retiredKeyIds
+        )
     }
 
     private fun warnIfLoosePermissions(logger: Logger?) {
@@ -333,6 +393,12 @@ class MarkKeyFile(private val file: File) {
             contents.keys.forEachIndexed { i, key ->
                 appendLine("${if (i == 0) "key" else "previous"}=${encoder.encodeToString(key)}")
             }
+            for ((keyId, addedAt) in contents.previousAddedAt) {
+                appendLine("previous-added=$keyId:$addedAt")
+            }
+            for (retiredId in contents.retiredKeyIds.sorted()) {
+                appendLine("retired-id=$retiredId")
+            }
         }
         val dirPath = (parent ?: File(".")).toPath()
         val tmpPath = try {
@@ -376,17 +442,178 @@ class MarkKeyFile(private val file: File) {
 /** Loads or creates the key file and, on a shared backend, adopts the key every server uses. */
 object MarkKeyring {
 
-    class Loaded(val signer: MarkSigner, val legacyMarks: MarkKeyFile.LegacyMarks, val created: Boolean, val adopted: Boolean)
+    class Loaded(
+        val signer: MarkSigner,
+        val legacyMarks: MarkKeyFile.LegacyMarks,
+        val created: Boolean,
+        val adopted: Boolean,
+        val retiredOnLoad: List<String> = emptyList()
+    )
+
+    data class RotateResult(
+        val signer: MarkSigner,
+        val newKeyId: String,
+        val previousKeyId: String
+    )
+
+    sealed class RetireResult {
+        class Retired(val signer: MarkSigner, val retiredKeyId: String) : RetireResult()
+        class Rejected(val reason: String) : RetireResult()
+    }
 
     private const val FILE_NAME = "mark-signing.key"
     private const val SHARED_NAME = "mark-signing-key"
+    internal const val SHARED_KEYRING_NAME = "mark-signing-keyring"
+
+    internal fun serializeKeyring(contents: MarkKeyFile.Contents): String {
+        val encoder = Base64.getEncoder()
+        val obj = org.json.JSONObject()
+        obj.put("active", encoder.encodeToString(contents.keys.first()))
+        val prevArr = org.json.JSONArray()
+        for (k in contents.keys.drop(1)) {
+            val id = MarkSigner.idOf(k)
+            val entry = org.json.JSONObject()
+                .put("key", encoder.encodeToString(k))
+            contents.previousAddedAt[id]?.let { entry.put("addedAt", it) }
+            prevArr.put(entry)
+        }
+        obj.put("previous", prevArr)
+        val retiredArr = org.json.JSONArray()
+        contents.retiredKeyIds.sorted().forEach { retiredArr.put(it) }
+        obj.put("retired", retiredArr)
+        return obj.toString()
+    }
+
+    internal fun mergeRemoteKeyring(
+        local: MarkKeyFile.Contents,
+        remoteJson: String?,
+        remoteActiveFallback: String? = null
+    ): Pair<MarkKeyFile.Contents, Boolean> {
+        val decoder = Base64.getDecoder()
+        fun decodeValid(b64: String?): ByteArray? =
+            if (b64.isNullOrBlank()) null
+            else runCatching { decoder.decode(b64) }.getOrNull()?.takeIf { it.size >= MarkSigner.MIN_KEY_BYTES }
+
+        var changed = false
+        val mergedRetired = LinkedHashSet(local.retiredKeyIds)
+        val mergedAddedAt = LinkedHashMap(local.previousAddedAt)
+        val mergedPrevious = ArrayList<ByteArray>()
+        val seenIds = HashSet<String>()
+
+        var active = local.keys.first()
+        var remoteActive: ByteArray? = null
+        val remotePrevious = ArrayList<Pair<ByteArray, String?>>()
+
+        if (!remoteJson.isNullOrBlank()) {
+            val obj = runCatching { org.json.JSONObject(remoteJson) }.getOrNull()
+            if (obj != null) {
+                remoteActive = decodeValid(obj.optString("active", ""))
+                obj.optJSONArray("retired")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optString(i, "").trim().lowercase()
+                        if (id.length == 4 && mergedRetired.add(id)) changed = true
+                    }
+                }
+                obj.optJSONArray("previous")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val entry = arr.optJSONObject(i) ?: continue
+                        val bytes = decodeValid(entry.optString("key", "")) ?: continue
+                        val addedAt = entry.optString("addedAt", "").takeIf { it.isNotBlank() }
+                        remotePrevious.add(bytes to addedAt)
+                    }
+                }
+            }
+        }
+        if (remoteActive == null) remoteActive = decodeValid(remoteActiveFallback)
+        if (remoteActive != null && !remoteActive.contentEquals(active)) {
+            val oldActive = active
+            active = remoteActive
+            seenIds.add(MarkSigner.idOf(active))
+            val oldId = MarkSigner.idOf(oldActive)
+            if (oldId !in mergedRetired && seenIds.add(oldId)) {
+                mergedPrevious.add(oldActive)
+                mergedAddedAt.putIfAbsent(oldId, Instant.now().toString())
+            }
+            changed = true
+        } else {
+            seenIds.add(MarkSigner.idOf(active))
+        }
+
+        for (k in local.keys.drop(1)) {
+            val id = MarkSigner.idOf(k)
+            if (id in mergedRetired) {
+                changed = true
+                continue
+            }
+            if (seenIds.add(id)) mergedPrevious.add(k)
+        }
+        for ((k, addedAt) in remotePrevious) {
+            val id = MarkSigner.idOf(k)
+            if (id in mergedRetired) continue
+            if (seenIds.add(id)) {
+                mergedPrevious.add(k)
+                changed = true
+            }
+            if (addedAt != null && !mergedAddedAt.containsKey(id)) {
+                mergedAddedAt[id] = addedAt
+                changed = true
+            }
+        }
+        // Drop timestamps for keys no longer in previous.
+        val activePrevIds = mergedPrevious.mapTo(HashSet()) { MarkSigner.idOf(it) }
+        mergedAddedAt.keys.retainAll(activePrevIds)
+        mergedRetired.remove(MarkSigner.idOf(active))
+
+        return MarkKeyFile.Contents(
+            keys = listOf(active) + mergedPrevious,
+            legacyMarks = local.legacyMarks,
+            created = local.created,
+            acceptV1 = local.acceptV1,
+            previousAddedAt = mergedAddedAt,
+            retiredKeyIds = mergedRetired
+        ) to changed
+    }
+
+    internal fun applyGraceRetirement(
+        contents: MarkKeyFile.Contents,
+        graceDays: Int,
+        now: Instant = Instant.now()
+    ): Pair<MarkKeyFile.Contents, List<String>> {
+        if (graceDays <= 0 || contents.keys.size <= 1) return contents to emptyList()
+        val cutoff = now.minusSeconds(graceDays.toLong() * 86_400L)
+        val kept = ArrayList<ByteArray>()
+        val retiredNow = ArrayList<String>()
+        val nextRetired = LinkedHashSet(contents.retiredKeyIds)
+        val nextAdded = LinkedHashMap(contents.previousAddedAt)
+        for (key in contents.keys.drop(1)) {
+            val id = MarkSigner.idOf(key)
+            val added = contents.previousAddedAt[id]?.let { runCatching { Instant.parse(it) }.getOrNull() }
+            if (added != null && added.isBefore(cutoff)) {
+                nextRetired.add(id)
+                nextAdded.remove(id)
+                retiredNow.add(id)
+            } else {
+                kept.add(key)
+            }
+        }
+        if (retiredNow.isEmpty()) return contents to emptyList()
+        return MarkKeyFile.Contents(
+            keys = listOf(contents.keys.first()) + kept,
+            legacyMarks = contents.legacyMarks,
+            created = contents.created,
+            acceptV1 = contents.acceptV1,
+            previousAddedAt = nextAdded,
+            retiredKeyIds = nextRetired
+        ) to retiredNow
+    }
 
     suspend fun load(
         dataFolder: File,
         storage: LedgerStorage,
         logger: Logger,
         acceptV1Override: Boolean? = null,
-        flagUnknownKeysAsForged: Boolean = false
+        flagUnknownKeysAsForged: Boolean = false,
+        graceDays: Int = 0
     ): Loaded {
         val rawFile = File(dataFolder, FILE_NAME)
         val keyFile = MarkKeyFile(rawFile)
@@ -421,32 +648,122 @@ object MarkKeyring {
         }
 
         val encoder = Base64.getEncoder()
-        val local = encoder.encodeToString(contents.keys.first())
-        val shared = storage.sharedSecret(SHARED_NAME, local)
-        var adopted = false
-        if (shared != local) {
-            val sharedKey = runCatching { Base64.getDecoder().decode(shared) }.getOrNull()?.takeIf { it.size >= MarkSigner.MIN_KEY_BYTES }
-            if (sharedKey == null) {
-                logger.warning("[Marks] The shared signing key '$SHARED_NAME' in the database is not valid Base64" +
-                    " or is shorter than ${MarkSigner.MIN_KEY_BYTES} bytes, so this server is keeping its own key." +
-                    " Fix or remove '$SHARED_NAME' in your shared storage and restart to sync keys.")
-            } else {
-                contents = MarkKeyFile.Contents(
-                    listOf(sharedKey) + contents.keys.filterNot { it.contentEquals(sharedKey) },
-                    contents.legacyMarks,
-                    contents.created,
-                    contents.acceptV1
-                )
-                keyFile.save(contents)
-                adopted = true
-            }
+        val localB64 = encoder.encodeToString(contents.keys.first())
+        val shared = storage.sharedSecret(SHARED_NAME, localB64)
+        val remoteKeyring = storage.readSharedValue(SHARED_KEYRING_NAME)
+        val (merged, adopted) = mergeRemoteKeyring(contents, remoteKeyring, remoteActiveFallback = shared.takeIf { it != localB64 })
+        contents = merged
+        if (shared != localB64 && !adopted) {
+            logger.warning("[Marks] The shared signing key '$SHARED_NAME' in the database is not valid Base64" +
+                " or is shorter than ${MarkSigner.MIN_KEY_BYTES} bytes, so this server is keeping its own key." +
+                " Fix or remove '$SHARED_NAME' in your shared storage and restart to sync keys.")
+        }
+
+        val (afterGrace, retiredOnLoad) = applyGraceRetirement(contents, graceDays)
+        contents = afterGrace
+        if (adopted || retiredOnLoad.isNotEmpty()) {
+            keyFile.save(contents)
+        }
+        if (retiredOnLoad.isNotEmpty()) {
+            logger.info("[Marks] Auto-retired ${retiredOnLoad.size} signing key(s) past grace period (${graceDays}d): ${retiredOnLoad.joinToString(", ")}")
+        }
+        if (remoteKeyring == null || retiredOnLoad.isNotEmpty()) {
+            runCatching { storage.writeSharedValue(SHARED_KEYRING_NAME, serializeKeyring(contents)) }
         }
         val effectiveAcceptV1 = acceptV1Override ?: contents.acceptV1
         return Loaded(
-            MarkSigner(contents.keys, acceptV1 = effectiveAcceptV1, flagUnknownKeysAsForged = flagUnknownKeysAsForged),
+            MarkSigner(
+                contents.keys,
+                acceptV1 = effectiveAcceptV1,
+                flagUnknownKeysAsForged = flagUnknownKeysAsForged,
+                retiredKeyIds = contents.retiredKeyIds
+            ),
             contents.legacyMarks,
             created,
-            adopted
+            adopted,
+            retiredOnLoad
         )
+    }
+
+    suspend fun rotate(
+        dataFolder: File,
+        storage: LedgerStorage,
+        logger: Logger,
+        acceptV1Override: Boolean? = null,
+        flagUnknownKeysAsForged: Boolean = false
+    ): RotateResult {
+        val keyFile = MarkKeyFile(File(dataFolder, FILE_NAME))
+        val current = keyFile.load(logger)
+            ?: throw IllegalStateException("$FILE_NAME is missing or unreadable")
+        val oldActive = current.keys.first()
+        val oldId = MarkSigner.idOf(oldActive)
+        val newActive = MarkSigner.newSecret()
+        val newId = MarkSigner.idOf(newActive)
+        val nowIso = Instant.now().toString()
+        val nextAddedAt = LinkedHashMap(current.previousAddedAt).apply { put(oldId, nowIso) }
+        val nextRetired = LinkedHashSet(current.retiredKeyIds).apply { remove(oldId); remove(newId) }
+        val updated = MarkKeyFile.Contents(
+            keys = listOf(newActive) + current.keys.filterNot { it.contentEquals(newActive) },
+            legacyMarks = current.legacyMarks,
+            created = current.created,
+            acceptV1 = current.acceptV1,
+            previousAddedAt = nextAddedAt,
+            retiredKeyIds = nextRetired
+        )
+        keyFile.save(updated)
+        val encoder = Base64.getEncoder()
+        storage.writeSharedValue(SHARED_NAME, encoder.encodeToString(newActive))
+        storage.writeSharedValue(SHARED_KEYRING_NAME, serializeKeyring(updated))
+        val signer = MarkSigner(
+            updated.keys,
+            acceptV1 = acceptV1Override ?: updated.acceptV1,
+            flagUnknownKeysAsForged = flagUnknownKeysAsForged,
+            retiredKeyIds = updated.retiredKeyIds
+        )
+        logger.info("[Marks] Rotated signing key: $oldId -> $newId (old key kept for verification)")
+        return RotateResult(signer, newId, oldId)
+    }
+
+    suspend fun retire(
+        dataFolder: File,
+        storage: LedgerStorage,
+        logger: Logger,
+        keyId: String,
+        acceptV1Override: Boolean? = null,
+        flagUnknownKeysAsForged: Boolean = false
+    ): RetireResult {
+        val normalized = keyId.trim().lowercase()
+        val keyFile = MarkKeyFile(File(dataFolder, FILE_NAME))
+        val current = keyFile.load(logger)
+            ?: return RetireResult.Rejected("$FILE_NAME is missing or unreadable.")
+        val activeId = MarkSigner.idOf(current.keys.first())
+        if (normalized == activeId) {
+            return RetireResult.Rejected("Cannot retire the active signing key ($activeId). Rotate first.")
+        }
+        val previous = current.keys.drop(1)
+        val remaining = previous.filterNot { MarkSigner.idOf(it) == normalized }
+        if (remaining.size == previous.size) {
+            return RetireResult.Rejected("Key '$normalized' is not an active previous key.")
+        }
+        val nextAdded = LinkedHashMap(current.previousAddedAt).apply { remove(normalized) }
+        val nextRetired = LinkedHashSet(current.retiredKeyIds).apply { add(normalized) }
+        val updated = MarkKeyFile.Contents(
+            keys = listOf(current.keys.first()) + remaining,
+            legacyMarks = current.legacyMarks,
+            created = current.created,
+            acceptV1 = current.acceptV1,
+            previousAddedAt = nextAdded,
+            retiredKeyIds = nextRetired
+        )
+        keyFile.save(updated)
+        storage.writeSharedValue(SHARED_KEYRING_NAME, serializeKeyring(updated))
+        val signer = MarkSigner(
+            updated.keys,
+            acceptV1 = acceptV1Override ?: updated.acceptV1,
+            flagUnknownKeysAsForged = flagUnknownKeysAsForged,
+            retiredKeyIds = updated.retiredKeyIds
+        )
+        logger.info("[Marks] Retired signing key $normalized; marks signed with it now report RETIRED_KEY.")
+        return RetireResult.Retired(signer, normalized)
     }
 }
