@@ -1,0 +1,294 @@
+package com.esmpfun.antidupe.commands
+
+import com.esmpfun.antidupe.humanizeEnumName
+import com.esmpfun.antidupe.ledger.ChainOfCustody
+import com.esmpfun.antidupe.util.Chat
+import com.esmpfun.antidupe.util.Chat.sendChat
+import com.esmpfun.antidupe.util.Messages
+import org.bukkit.Material
+import org.bukkit.command.CommandSender
+import org.bukkit.entity.Player
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+internal class LedgerActionCommands(private val support: CommandSupport) {
+
+    companion object {
+        private const val MAX_ACCEPT_AMOUNT = 100_000
+        private val AMOUNT_PRESETS = listOf("1", "8", "16", "64")
+    }
+
+    /** Players whose confirmed removal is still running, so a second click cannot remove twice. */
+    private val removing: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
+
+    fun subcommands(): List<LedgerSubcommand> = listOf(
+        LedgerSubcommand(
+            name = "confirm",
+            permission = "antidupe.ledger.manage",
+            execute = { sender, coc, args ->
+                if (args.size < 2) support.usage(sender, "/adp ledger confirm <player>")
+                else ledgerVerdict(sender, coc, args[1], confirm = true)
+            },
+            tabComplete = { sender, _, args ->
+                if (args.size == 3) support.suspectAndOnlineNames(sender, args[2]) else emptyList()
+            }
+        ),
+        LedgerSubcommand(
+            name = "clear",
+            permission = "antidupe.ledger.manage",
+            execute = { sender, coc, args ->
+                if (args.size < 2) support.usage(sender, "/adp ledger clear <player>")
+                else ledgerVerdict(sender, coc, args[1], confirm = false)
+            },
+            tabComplete = { sender, _, args ->
+                if (args.size == 3) support.suspectAndOnlineNames(sender, args[2]) else emptyList()
+            }
+        ),
+        LedgerSubcommand(
+            name = "accept",
+            permission = "antidupe.ledger.manage",
+            execute = { sender, coc, args ->
+                if (args.size < 3) support.usage(sender, "/adp ledger accept <player> <item> [amount]")
+                else ledgerAccept(sender, coc, args[1], args[2], args.getOrNull(3))
+            },
+            tabComplete = { sender, coc, args ->
+                when (args.size) {
+                    3 -> support.suspectAndOnlineNames(sender, args[2])
+                    4 -> support.trackedItemNames(coc, args[3])
+                    5 -> AMOUNT_PRESETS.filter { it.startsWith(args[4]) }
+                    else -> emptyList()
+                }
+            }
+        ),
+        LedgerSubcommand(
+            name = "reconcile",
+            permission = "antidupe.ledger.manage",
+            execute = { sender, coc, args ->
+                if (args.size < 2) support.usage(sender, "/adp ledger reconcile <player>")
+                else ledgerReconcile(sender, coc, args[1])
+            },
+            tabComplete = { sender, _, args ->
+                if (args.size == 3) support.onlineNames(sender, args[2]) else emptyList()
+            }
+        ),
+        LedgerSubcommand(
+            name = "remove",
+            permission = "antidupe.ledger.remove",
+            execute = { sender, coc, args ->
+                when {
+                    args.size < 2 -> support.usage(sender, "/adp ledger remove <player>")
+                    args.size == 2 -> ledgerRemove(sender, coc, args[1], confirmed = false)
+                    args.size == 3 && args[2].equals("confirm", ignoreCase = true) ->
+                        ledgerRemove(sender, coc, args[1], confirmed = true)
+                    else -> support.usage(sender, "/adp ledger remove <player> [confirm]")
+                }
+            },
+            tabComplete = { sender, _, args ->
+                when (args.size) {
+                    3 -> support.onlineNames(sender, args[2])
+                    4 -> listOf("confirm").filter { it.startsWith(args[3].lowercase()) }
+                    else -> emptyList()
+                }
+            }
+        )
+    )
+
+    private fun ledgerVerdict(sender: CommandSender, coc: ChainOfCustody, playerName: String, confirm: Boolean) {
+        support.resolvePlayer(playerName, sender) { uuid, resolvedName ->
+            if (confirm) {
+                coc.confirmSuspect(uuid)
+                sender.sendMessage(Messages.msgFor(sender, "commands.verdict.confirmed", "player" to resolvedName))
+                // The detection. prefix is where this key used to live; old configs still work.
+                val cmd = (support.plugin.config.getString("on_confirm_command", null)?.takeIf { it.isNotBlank() }
+                    ?: support.plugin.config.getString("detection.on_confirm_command", ""))
+                    ?.trim()
+                    ?.removePrefix("/")
+                    .orEmpty()
+                if (cmd.isNotEmpty()) {
+                    val resolved = cmd.replace("{player}", resolvedName)
+                    support.scheduler.runMain(Runnable {
+                        support.plugin.server.dispatchCommand(support.plugin.server.consoleSender, resolved)
+                    })
+                    sender.sendMessage(Messages.msgFor(sender, "commands.verdict.ran-command", "command" to resolved))
+                }
+            } else {
+                coc.clearVerdict(uuid)
+                sender.sendMessage(Messages.msgFor(sender, "commands.verdict.cleared", "player" to resolvedName))
+            }
+        }
+    }
+
+    /** Records items the player got legitimately (a reward, a shop) and clears the alert they caused. */
+    private fun ledgerAccept(sender: CommandSender, coc: ChainOfCustody, playerName: String, itemName: String, amountText: String?) {
+        val material = Material.matchMaterial(itemName)
+        if (material == null || !material.isItem) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.accept.unknown-item", "item" to itemName))
+            return
+        }
+        if (material !in coc.trackedMaterials) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.accept.not-tracked", "item" to material.key.key))
+            return
+        }
+        val amount = if (amountText == null) {
+            1
+        } else {
+            val parsed = amountText.toIntOrNull()
+            if (parsed == null || parsed <= 0 || parsed > MAX_ACCEPT_AMOUNT) {
+                sender.sendMessage(Messages.msgFor(sender, "commands.accept.invalid-amount",
+                    "amount" to amountText, "max" to MAX_ACCEPT_AMOUNT))
+                return
+            }
+            parsed
+        }
+        support.resolvePlayer(playerName, sender) { uuid, resolvedName ->
+            support.launchReplying(sender) {
+                coc.recordSystemGrant(uuid, material, amount, "accepted by ${sender.name}")
+                coc.clearVerdict(uuid)
+                support.scheduler.runMain(Runnable {
+                    sender.sendMessage(Messages.msgFor(sender, "commands.accept.done",
+                        "player" to resolvedName, "amount" to amount, "item" to material.key.key))
+                })
+            }
+        }
+    }
+
+    private fun ledgerReconcile(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
+        val target = support.requireOnlineExact(sender, playerName, "commands.reconcile.must-be-online") ?: return
+        if (!support.allowExpensiveAction(sender, "reconcile")) return
+        sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.running", "player" to target.name))
+        coc.reconcileAsync(target, ignoreCooldown = true) { result ->
+            support.scheduler.runMain(Runnable {
+                if (result.skipped) {
+                    val reason = result.reasonKey?.let { Messages.msgFor(sender, it) } ?: result.reason ?: ""
+                    sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.skipped", "reason" to reason))
+                    return@Runnable
+                }
+                when {
+                    result.dupeDetected -> {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.dupe-detected"))
+                        result.discrepancies.forEach { d ->
+                            sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.discrepancy",
+                                "material" to humanizeEnumName(d.material.name), "actual" to d.actual,
+                                "expected" to d.expected, "excess" to d.excess))
+                        }
+                        result.tmarViolations.forEach { t ->
+                            sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.tmar",
+                                "material" to humanizeEnumName(t.material.name), "acquired" to t.acquired,
+                                "limit" to t.limit, "window" to t.windowMinutes))
+                        }
+                    }
+                    result.discrepancies.isNotEmpty() || result.tmarViolations.isNotEmpty() -> {
+                        val headerKey = if (result.discrepancies.isEmpty()) "commands.reconcile.tmar-only"
+                            else "commands.reconcile.minor-surplus"
+                        sender.sendMessage(Messages.msgFor(sender, headerKey))
+                        result.discrepancies.forEach { d ->
+                            sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.discrepancy",
+                                "material" to humanizeEnumName(d.material.name), "actual" to d.actual,
+                                "expected" to d.expected, "excess" to d.excess))
+                        }
+                        result.tmarViolations.forEach { t ->
+                            sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.tmar",
+                                "material" to humanizeEnumName(t.material.name), "acquired" to t.acquired,
+                                "limit" to t.limit, "window" to t.windowMinutes))
+                        }
+                    }
+                    else -> sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.clean"))
+                }
+            })
+        }
+    }
+
+    /**
+     * Without `confirm` this only lists the surplus, with a click to confirm. The confirmed run
+     * counts again, so it removes what is extra at that moment, not what the preview showed.
+     */
+    private fun ledgerRemove(sender: CommandSender, coc: ChainOfCustody, playerName: String, confirmed: Boolean) {
+        val service = support.enforcement() ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+            return
+        }
+        val target = support.requireOnlineExact(sender, playerName, "commands.remove.must-be-online") ?: return
+        val targetId = target.uniqueId
+        if (confirmed && !removing.add(targetId)) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.remove.busy", "player" to target.name))
+            return
+        }
+        fun done() { if (confirmed) removing.remove(targetId) }
+        // Only counts: a preview must not alert, and with automatic removal on, a confirmed run
+        // would otherwise remove the surplus twice.
+        coc.reconcileAsync(target, ignoreCooldown = true, quiet = true) { result ->
+            if (result.skipped) {
+                done()
+                support.scheduler.runMain(Runnable {
+                    val reason = result.reasonKey?.let { Messages.msgFor(sender, it) } ?: result.reason ?: ""
+                    sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.skipped", "reason" to reason))
+                })
+                return@reconcileAsync
+            }
+            val surplus = result.discrepancies.filter { it.excess > 0 }
+            if (surplus.isEmpty()) {
+                done()
+                support.scheduler.runMain(Runnable {
+                    sender.sendMessage(Messages.msgFor(sender, "commands.remove.nothing", "player" to target.name))
+                })
+                return@reconcileAsync
+            }
+            if (!confirmed) {
+                support.scheduler.runMain(Runnable {
+                    sender.sendMessage(Messages.msgFor(sender, "commands.remove.preview-header", "player" to target.name))
+                    surplus.forEach { d ->
+                        sender.sendMessage(Messages.msgFor(sender, "commands.remove.preview-line",
+                            "excess" to d.excess, "material" to d.material.name,
+                            "actual" to d.actual, "expected" to d.expected))
+                    }
+                    if (sender is Player) {
+                        sender.sendChat(Chat.line()
+                            .text(Messages.msgFor(sender, "commands.remove.preview-confirm").trimEnd() + " ")
+                            .clickRunCommand(Messages.msgFor(sender, "commands.remove.confirm-button"),
+                                "/adp ledger remove ${target.name} confirm",
+                                hover = Messages.msgFor(sender, "commands.remove.confirm-hover"))
+                            .build())
+                    } else {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.remove.preview-confirm-console",
+                            "player" to target.name))
+                    }
+                })
+                return@reconcileAsync
+            }
+            support.scheduler.runForEntity(target, Runnable {
+                val outcome = try {
+                    if (!target.isOnline) emptyList() else surplus.map { d ->
+                        val removed = try {
+                            service.removeSurplusNow(target, d.material, d.excess, sender.name)
+                        } catch (e: Exception) {
+                            support.plugin.logger.warning("[Enforce] Manual removal failed for ${target.name}: ${e.message}")
+                            0
+                        }
+                        d to removed
+                    }
+                } finally {
+                    done()
+                }
+                if (outcome.isEmpty()) {
+                    support.scheduler.runMain(Runnable {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.remove.must-be-online"))
+                    })
+                    return@Runnable
+                }
+                support.scheduler.runMain(Runnable {
+                    for ((d, removed) in outcome) {
+                        if (removed > 0) sender.sendMessage(Messages.msgFor(sender, "commands.remove.removed",
+                            "removed" to removed, "material" to d.material.name))
+                        if (removed < d.excess) sender.sendMessage(Messages.msgFor(sender, "commands.remove.unreachable",
+                            "amount" to (d.excess - removed), "material" to d.material.name))
+                    }
+                })
+            }, Runnable {
+                done()
+                support.scheduler.runMain(Runnable {
+                    sender.sendMessage(Messages.msgFor(sender, "commands.remove.must-be-online"))
+                })
+            })
+        }
+    }
+}

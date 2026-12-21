@@ -233,4 +233,75 @@ class MessagesTest {
         assertTrue(consoleText.contains("Elytra"), "Expected fallback name in console text: $consoleText")
         assertFalse(consoleText.contains("item.minecraft.elytra"))
     }
+
+    @Test
+    fun `listForLocale handles null with non-English default and console sendChat expands translatables`() {
+        val defaults = yaml("""
+            lines:
+              - "Hello"
+        """.trimIndent())
+        val de = yaml("""
+            lines:
+              - "Hallo"
+        """.trimIndent())
+        Messages.loadForTest(YamlConfiguration(), defaults, mapOf("de" to de), language = "de")
+        assertEquals(listOf("Hallo"), Messages.listFor(null, "lines"))
+
+        val received = mutableListOf<String>()
+        val console = java.lang.reflect.Proxy.newProxyInstance(
+            MessagesTest::class.java.classLoader,
+            arrayOf(org.bukkit.command.ConsoleCommandSender::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "sendMessage" -> {
+                    (args?.firstOrNull() as? String)?.let(received::add)
+                    null
+                }
+                else -> null
+            }
+        } as org.bukkit.command.ConsoleCommandSender
+
+        val parts = Chat.withTranslatable("§aGot {material}", "{material}", "item.minecraft.mace", "Mace")
+        with(Chat) { console.sendChat(parts) }
+        assertEquals(1, received.size)
+        assertTrue(received.single().contains("Mace"))
+        assertFalse(received.single().contains("item.minecraft.mace"))
+    }
+
+    @Test
+    fun `init warns on malformed messages yml and missing bundled translation`() {
+        val dir = kotlin.io.path.createTempDirectory("bad-messages-test").toFile()
+        try {
+            File(dir, "messages.yml").writeText("commands: [unclosed\n", Charsets.UTF_8)
+            val warnings = mutableListOf<String>()
+            val logger = java.util.logging.Logger.getAnonymousLogger().apply {
+                useParentHandlers = false
+                addHandler(object : java.util.logging.Handler() {
+                    override fun publish(record: java.util.logging.LogRecord) { warnings.add(record.message) }
+                    override fun flush() {}
+                    override fun close() {}
+                })
+            }
+            val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as sun.misc.Unsafe
+            val plugin = unsafe.allocateInstance(StubMessagesPlugin::class.java) as StubMessagesPlugin
+            plugin.resources = mapOf(
+                "messages.yml" to "hello: \"Hello\"\n"
+            )
+            org.bukkit.plugin.java.JavaPlugin::class.java.getDeclaredField("dataFolder").apply { isAccessible = true }.set(plugin, dir)
+            org.bukkit.plugin.java.JavaPlugin::class.java.getDeclaredField("logger").apply { isAccessible = true }.set(plugin, logger)
+
+            Messages.init(plugin, language = "de")
+            assertTrue(warnings.any { it.contains("Could not parse messages.yml") }, "Expected YAML warning, got: $warnings")
+            assertTrue(warnings.any { it.contains("messages_de.yml") }, "Expected missing translation warning, got: $warnings")
+            assertEquals("Hello", Messages.msg("hello"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private class StubMessagesPlugin : org.bukkit.plugin.java.JavaPlugin() {
+        var resources: Map<String, String> = emptyMap()
+        override fun getResource(filename: String): java.io.InputStream? =
+            resources[filename]?.byteInputStream(Charsets.UTF_8)
+    }
 }

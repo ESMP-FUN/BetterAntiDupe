@@ -19,6 +19,8 @@ class SqliteLedgerStorage private constructor(
     logger: Logger
 ) : LedgerStorage(logger) {
 
+    override val backendName: String = "SQLite"
+
     /**
      * One thread for all SQLite access. The per-player append mutex leaves different players'
      * writes concurrent, and those would interleave autoCommit and commit on this single shared

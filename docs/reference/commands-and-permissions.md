@@ -48,10 +48,12 @@ Not sure how these fit together? [When an alert comes in](../using-it/when-an-al
 | Permission                | Default | What it does |
 | ------------------------- | ------- | ------------ |
 | `antidupe.alerts`         | op      | See dupe alerts in chat. No commands. |
-| `antidupe.ledger.view`    | op      | Read-only ledger commands (`status`, `balance`, `history`, `witness`, `suspects`, `stash`, `trust`, `verify`, `help`) and alert buttons |
-| `antidupe.ledger.manage`  | op      | Ledger actions (`reconcile`, `remove`, `confirm`, `clear`, `accept`) |
+| `antidupe.ledger.view`    | op      | Read-only ledger commands (`status`, `balance`, `history`, `witness`, `suspects`, `stash`, `trust`, `help`) and alert buttons |
+| `antidupe.ledger.manage`  | op      | Ledger actions (`reconcile`, `confirm`, `clear`, `accept`) |
+| `antidupe.ledger.remove`  | op      | Preview and remove surplus items from online players (`/adp ledger remove`) |
+| `antidupe.ledger.verify`  | op      | Verify ledger hash-chain integrity (`/adp ledger verify [player]`) |
 | `antidupe.ledger.tp`      | op      | Teleport to stash coordinates from clickable links (`/adp ledger tp`) |
-| `antidupe.ledger`         | op      | All three ledger permissions above |
+| `antidupe.ledger`         | op      | All five ledger permissions above |
 | `antidupe.admin.setup`    | op      | Only `/adp setup`, and the reminder about it when joining |
 | `antidupe.admin.update`   | op      | Only `/adp update` (check, download, restore, status) |
 | `antidupe.admin`          | op      | Everything above, plus `/adp reload`, `/adp marks`, `/adp fixstacks` and `/adp test` |
@@ -59,5 +61,5 @@ Not sure how these fit together? [When an alert comes in](../using-it/when-an-al
 | `antidupe.tag.view`       | nobody  | See the plugin's hidden mark on items in your own game. Changes apply within a few seconds without relogging. For troubleshooting. |
 
 {% hint style="info" %}
-**Splitting duties with LuckPerms:** give helpers `antidupe.alerts` so they can shout when something comes in, moderators `antidupe.ledger.view` (plus `antidupe.ledger.tp` if they should teleport to stashes) so they can investigate without deleting items or running confirm commands, and keep `antidupe.ledger.manage` and `antidupe.admin` for trusted admins. Do not grant the wildcard `antidupe.*`, because that also grants `antidupe.witness.exempt` and `antidupe.tag.view`.
+**Splitting duties with LuckPerms:** give helpers `antidupe.alerts` so they can shout when something comes in, moderators `antidupe.ledger.view` (plus `antidupe.ledger.tp` if they should teleport to stashes) so they can investigate without deleting items or running confirm commands, and keep `antidupe.ledger.manage`, `antidupe.ledger.remove`, `antidupe.ledger.verify`, and `antidupe.admin` for trusted admins. Do not grant the wildcard `antidupe.*`, because that also grants `antidupe.witness.exempt` and `antidupe.tag.view`.
 {% endhint %}

@@ -24,15 +24,36 @@
 # -----------------------------------------------------------------------------
 tracked_materials:
   - DIAMOND_BLOCK
+  # Keep scrap, ingot, and block together so none of them can be crafted into
+  # another to wash an untracked copy.
+  - NETHERITE_SCRAP
   - NETHERITE_INGOT
   # Nine ingots in one block: without it, blocks could be copied unseen and
   # crafted back into ingots that look honestly made.
   - NETHERITE_BLOCK
+  - NETHERITE_UPGRADE_SMITHING_TEMPLATE
   - BEACON
+  - NETHER_STAR
   - ENCHANTED_GOLDEN_APPLE
   - SHULKER_BOX
+  # Two shells craft into a shulker box.
+  - SHULKER_SHELL
   - ELYTRA
-  - NETHER_STAR
+  - DRAGON_EGG
+  - HEAVY_CORE
+  - MACE
+  - TOTEM_OF_UNDYING
+  - TRIDENT
+
+# Optional high-volume additions (keep both halves of a pair together):
+# Adding common items tracks every pickup and chest move, which grows the
+# database faster. If you want them watched, uncomment both sides of any pair
+# so an untracked ingredient cannot be crafted into a tracked block:
+#   - DIAMOND               (pair with DIAMOND_BLOCK above)
+#   - EMERALD               (pair with EMERALD_BLOCK below)
+#   - EMERALD_BLOCK
+#   - ANCIENT_DEBRIS        (pair with NETHERITE_SCRAP above)
+#   - WITHER_SKELETON_SKULL (pair with NETHER_STAR above)
 
 # -----------------------------------------------------------------------------
 # How many a player could honestly gain in one minute
@@ -48,8 +69,20 @@ tracked_materials:
 tmar_limits:
   DIAMOND_BLOCK: 10
   ENCHANTED_GOLDEN_APPLE: 2
+  NETHERITE_SCRAP: 40
   NETHERITE_INGOT: 15
+  NETHERITE_BLOCK: 3
+  NETHERITE_UPGRADE_SMITHING_TEMPLATE: 10
   BEACON: 5
+  NETHER_STAR: 5
+  ELYTRA: 3
+  SHULKER_BOX: 6
+  SHULKER_SHELL: 20
+  DRAGON_EGG: 1
+  HEAVY_CORE: 2
+  MACE: 2
+  TOTEM_OF_UNDYING: 10
+  TRIDENT: 4
 
 # -----------------------------------------------------------------------------
 # How many unexplained extras are worth an alert
@@ -60,12 +93,20 @@ tmar_limits:
 # -----------------------------------------------------------------------------
 alert_thresholds:
   ENCHANTED_GOLDEN_APPLE: 1
+  DRAGON_EGG: 1
+  HEAVY_CORE: 1
+  MACE: 1
   BEACON: 1
   NETHER_STAR: 1
   ELYTRA: 1
-  NETHERITE_INGOT: 2
+  TRIDENT: 1
+  TOTEM_OF_UNDYING: 2
   NETHERITE_BLOCK: 1
+  NETHERITE_INGOT: 2
+  NETHERITE_UPGRADE_SMITHING_TEMPLATE: 2
+  NETHERITE_SCRAP: 4
   # Applies to every dyed shulker box colour unless overridden individually.
   SHULKER_BOX: 1
+  SHULKER_SHELL: 4
   DIAMOND_BLOCK: 3
   default: 5

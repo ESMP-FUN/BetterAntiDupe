@@ -186,4 +186,33 @@ class ConfigReloadHelperTest {
         assertTrue(report.warnings.any { it.contains("tmar_limits") && it.contains("WATER") })
         assertTrue(report.warnings.any { it.contains("alert_thresholds") && it.contains("LEGACY_BEACON") })
     }
+
+    @Test
+    fun `bundled materials yml entries are valid and match DEFAULT_TRACKED_MATERIALS`() {
+        val materialsFile = File("../src/main/resources/materials.yml")
+        assertTrue(materialsFile.isFile, "Expected materials.yml at ${materialsFile.absolutePath}")
+        val materials = YamlConfiguration.loadConfiguration(materialsFile)
+        val tracked = materials.getStringList("tracked_materials")
+        assertEquals(DEFAULT_TRACKED_MATERIALS, tracked)
+        for (raw in tracked) {
+            val parsed = parseConfiguredMaterial(raw)
+            assertTrue(parsed.material != null, "tracked_materials entry '$raw' failed: ${parsed.warningReason}")
+        }
+        materials.getConfigurationSection("tmar_limits")?.let { section ->
+            for (key in section.getKeys(false)) {
+                val parsed = parseConfiguredMaterial(key)
+                assertTrue(parsed.material != null, "tmar_limits entry '$key' failed: ${parsed.warningReason}")
+                assertTrue(section.getInt(key) > 0, "tmar_limits.$key must be positive")
+            }
+        }
+        materials.getConfigurationSection("alert_thresholds")?.let { section ->
+            for (key in section.getKeys(false)) {
+                if (!key.equals("default", ignoreCase = true)) {
+                    val parsed = parseConfiguredMaterial(key)
+                    assertTrue(parsed.material != null, "alert_thresholds entry '$key' failed: ${parsed.warningReason}")
+                }
+                assertTrue(section.getInt(key) > 0, "alert_thresholds.$key must be positive")
+            }
+        }
+    }
 }

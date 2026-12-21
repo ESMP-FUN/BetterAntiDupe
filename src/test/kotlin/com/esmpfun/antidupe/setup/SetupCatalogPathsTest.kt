@@ -64,6 +64,19 @@ class SetupCatalogPathsTest {
     }
 
     @Test
+    fun `every choice default matches config yml`() {
+        val config = bundled("config.yml")
+        SetupCatalog.steps.filterIsInstance<SetupStep.Choice>().forEach { step ->
+            val actual = config.get(step.configPath)
+            assertEquals(
+                step.defaultValue.toString(),
+                actual?.toString(),
+                "'${step.configPath}' ships as $actual, the tour says ${step.defaultValue}"
+            )
+        }
+    }
+
+    @Test
     fun `language is the first setup step`() {
         assertEquals("language", SetupCatalog.steps.first().id)
     }
@@ -75,17 +88,20 @@ class SetupCatalogPathsTest {
             "dialog-title", "chat-header", "complete-title", "currently", "on", "off",
             "turn-on", "turn-off", "turn-on-hover", "turn-off-hover", "use-hover",
             "back", "back-hover", "skip", "skip-hover", "pause", "pause-hover",
-            "stop", "stop-hover", "done", "cpu-use", "cpu.tiny", "cpu.little",
-            "cpu.medium", "cpu.high", "requires-plugin-button", "reminder-hover",
-            "not-set", "default-suffix", "value-no-limit", "value-one-stack",
-            "value-items", "value-1-minute", "value-minutes", "value-seconds",
+            "stop", "stop-hover", "done", "reminder-hover",
+            "not-set", "default-suffix", "value-no-limit", "value-1-item", "value-one-stack",
+            "value-four-stacks", "value-items", "value-1-minute", "value-minutes",
+            "value-1-second", "value-seconds",
         ).map { "setup.ui.$it" }
         val strings = SetupCatalog.steps.flatMap { step ->
             listOf(step.titleKey) + ((step as? SetupStep.Choice)?.options?.map { it.labelKey } ?: emptyList())
         } + listOf(
             "setup.reminder", "setup.reminder-button", "setup.reminder-resume", "setup.reminder-resume-button",
             "setup.paused", "setup.stopped", "setup.usage", "setup.player-only", "setup.invalid-step",
-            "setup.missing-option", "setup.requires-plugin", "commands.help.setup-line",
+            "setup.missing-option", "setup.invalid-action", "setup.invalid-option", "setup.not-active",
+            "setup.save-failed", "commands.help.setup-line", "commands.cooldown", "commands.verify.busy",
+            "commands.help.update-line", "commands.help.ledger-remove-line", "commands.help.ledger-verify-line",
+            "commands.status.summary", "commands.remove.preview-confirm-console",
         ) + uiKeys
         strings.forEach { key -> assertTrue(messages.isString(key), "messages.yml has no text for '$key'") }
         val lists = SetupCatalog.steps.map { it.descKey } + listOf("setup.intro", "setup.complete")
@@ -154,9 +170,6 @@ class SetupCatalogPathsTest {
         for (action in LedgerAction.entries) {
             val key = "commands.history.actions.${action.name.lowercase().replace('_', '-')}"
             assertTrue(english.isString(key), "messages.yml missing '$key'")
-        }
-        for (impact in CpuImpact.entries) {
-            assertTrue(english.isString(impact.labelKey), "messages.yml missing '${impact.labelKey}'")
         }
     }
 

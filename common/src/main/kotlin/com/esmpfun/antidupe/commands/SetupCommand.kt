@@ -1,56 +1,64 @@
 package com.esmpfun.antidupe.commands
 
 import com.esmpfun.antidupe.platform.PlatformScheduler
+import com.esmpfun.antidupe.setup.FallbackCapableSetupTour
 import com.esmpfun.antidupe.setup.SetupController
 import com.esmpfun.antidupe.setup.SetupReminderService
 import com.esmpfun.antidupe.setup.SetupStep
 import com.esmpfun.antidupe.setup.SetupTour
 import com.esmpfun.antidupe.setup.SetupTourChat
-import com.esmpfun.antidupe.setup.SetupTourDialog
 import com.esmpfun.antidupe.util.Messages
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.logging.Logger
 
 /**
  * `/adp setup`, the opt-in settings tour: `/adp setup` starts it, `/adp setup continue` resumes
- * a paused one. The chat buttons call back with enable|disable|skip|prev|pause <step>,
- * set <step> <option> and stop.
+ * a paused one, `/adp setup chat` uses clickable chat instead of Paper Dialogs. The chat buttons
+ * call back with enable|disable|skip|prev|pause <step>, set <step> <option>, and stop.
  */
 class SetupCommand(
     private val scheduler: PlatformScheduler,
     private val controller: SetupController,
+    private val logger: Logger? = null,
+    initialDialogTour: SetupTour? = createDialogTour(scheduler, controller, logger)
 ) {
     private val chatTour = SetupTourChat(controller)
+    private val forcedChat: MutableSet<UUID> = ConcurrentHashMap.newKeySet()
 
-    // The check lives here, not on SetupTourDialog: naming that class at all would make the
-    // JVM link it, and on a server without the Dialog API linking it fails.
-    private val dialogTour: SetupTour? =
-        if (runCatching { Class.forName("io.papermc.paper.dialog.Dialog") }.isSuccess) {
-            SetupTourDialog(scheduler, controller)
-        } else null
+    @Volatile
+    private var dialogTour: SetupTour? = initialDialogTour?.also { tour ->
+        if (tour is FallbackCapableSetupTour) {
+            tour.onDialogFailure = { player, index, intro, error ->
+                handleDialogFailure(player, index, intro, error)
+            }
+        }
+    }
 
     fun execute(sender: CommandSender, args: List<String>) {
         if (!sender.hasPermission(SetupReminderService.PERMISSION)) {
-            sender.sendMessage(Messages.msgFor(sender, "commands.no-permission-admin")); return
+            sender.sendMessage(Messages.msgFor(sender, "commands.no-permission-admin"))
+            return
         }
         val player = sender as? Player ?: run {
-            sender.sendMessage(Messages.msgFor(sender, "setup.player-only")); return
+            sender.sendMessage(Messages.msgFor(sender, "setup.player-only"))
+            return
         }
 
         when (args.getOrNull(0)?.lowercase()) {
-            null, "start" -> startTour(player)
+            null, "start" -> startTour(player, forceChat = false)
+            "chat" -> startTourInChat(player)
             "continue", "resume" -> continueTour(player)
             "enable" -> applyToggle(player, args, enabled = true)
             "disable" -> applyToggle(player, args, enabled = false)
             "skip" -> indexArg(player, args)?.let { renderNext(player, it) }
             "set" -> applyChoice(player, args)
-            "prev" -> indexArg(player, args)?.let { chatTour.render(player, (it - 1).coerceAtLeast(0)) }
-            "pause" -> indexArg(player, args)?.let {
-                controller.jumpTo(player.uniqueId, it)
-                controller.pause(player.uniqueId)
-                player.sendMessage(Messages.msgFor(player, "setup.paused"))
-            }
+            "prev" -> indexArg(player, args)?.let { chatTour.render(player, (it - 1).coerceAtLeast(0), intro = false) }
+            "pause" -> pauseTour(player, args)
             "stop" -> {
+                forcedChat.remove(player.uniqueId)
                 controller.stop(player.uniqueId)
                 player.sendMessage(Messages.msgFor(player, "setup.stopped"))
             }
@@ -58,54 +66,91 @@ class SetupCommand(
         }
     }
 
-    private fun startTour(player: Player) {
+    fun onPlayerQuit(uuid: UUID) {
+        forcedChat.remove(uuid)
+    }
+
+    private fun startTour(player: Player, forceChat: Boolean) {
+        if (forceChat) forcedChat.add(player.uniqueId) else forcedChat.remove(player.uniqueId)
         controller.start(player.uniqueId)
         render(player, 0, intro = true)
     }
 
+    private fun startTourInChat(player: Player) {
+        forcedChat.add(player.uniqueId)
+        if (controller.hasResumable(player.uniqueId)) {
+            chatTour.render(player, controller.resume(player.uniqueId), intro = false)
+        } else {
+            controller.start(player.uniqueId)
+            chatTour.render(player, 0, intro = true)
+        }
+    }
+
     private fun continueTour(player: Player) {
-        if (!controller.hasPaused(player.uniqueId)) { startTour(player); return }
+        if (!controller.hasResumable(player.uniqueId)) {
+            startTour(player, forceChat = player.uniqueId in forcedChat)
+            return
+        }
         render(player, controller.resume(player.uniqueId), intro = false)
+    }
+
+    private fun pauseTour(player: Player, args: List<String>) {
+        val index = if (args.size >= 2) {
+            indexArg(player, args) ?: return
+        } else {
+            controller.activeIndex(player.uniqueId) ?: run {
+                player.sendMessage(Messages.msgFor(player, "setup.not-active"))
+                return
+            }
+        }
+        controller.jumpTo(player.uniqueId, index)
+        controller.pause(player.uniqueId)
+        player.sendMessage(Messages.msgFor(player, "setup.paused"))
     }
 
     private fun applyToggle(player: Player, args: List<String>, enabled: Boolean) {
         val index = indexArg(player, args) ?: return
-        val toggle = controller.stepAt(index) as? SetupStep.Toggle
-        if (toggle != null) {
-            controller.applyToggle(toggle.configPath, enabled) {
-                runForPlayer(player) { renderNext(player, index) }
-            }
-        } else {
-            renderNext(player, index)
+        val toggle = controller.stepAt(index) as? SetupStep.Toggle ?: run {
+            player.sendMessage(Messages.msgFor(player, "setup.invalid-action"))
+            return
+        }
+        controller.applyToggle(
+            toggle.configPath,
+            enabled,
+            onError = { controller.runForPlayer(player) { player.sendMessage(Messages.msgFor(player, "setup.save-failed")) } }
+        ) {
+            controller.runForPlayer(player) { renderNext(player, index) }
         }
     }
 
     private fun applyChoice(player: Player, args: List<String>) {
         val index = indexArg(player, args) ?: return
-        val optionId = args.getOrNull(2) ?: run { player.sendMessage(Messages.msgFor(player, "setup.missing-option")); return }
-        val choice = controller.stepAt(index) as? SetupStep.Choice
-        val opt = choice?.options?.firstOrNull { it.optionId == optionId }
-        if (choice != null && opt != null) {
-            controller.applyChoice(choice.configPath, opt.value) {
-                runForPlayer(player) { renderNext(player, index) }
-            }
-        } else {
-            renderNext(player, index)
+        val optionId = args.getOrNull(2) ?: run {
+            player.sendMessage(Messages.msgFor(player, "setup.missing-option"))
+            return
         }
-    }
-
-    private fun runForPlayer(player: Player, action: () -> Unit) {
-        if (scheduler.isFolia) {
-            scheduler.runForEntity(player, Runnable { if (player.isOnline) action() })
-        } else {
-            action()
+        val choice = controller.stepAt(index) as? SetupStep.Choice ?: run {
+            player.sendMessage(Messages.msgFor(player, "setup.invalid-action"))
+            return
+        }
+        val opt = choice.options.firstOrNull { it.optionId.equals(optionId, ignoreCase = true) } ?: run {
+            player.sendMessage(Messages.msgFor(player, "setup.invalid-option", "option" to optionId))
+            return
+        }
+        controller.applyChoice(
+            choice.configPath,
+            opt.value,
+            onError = { controller.runForPlayer(player) { player.sendMessage(Messages.msgFor(player, "setup.save-failed")) } }
+        ) {
+            controller.runForPlayer(player) { renderNext(player, index) }
         }
     }
 
     private fun indexArg(player: Player, args: List<String>): Int? {
         val i = args.getOrNull(1)?.toIntOrNull()
         if (i == null || i < 0 || i >= controller.stepCount) {
-            player.sendMessage(Messages.msgFor(player, "setup.invalid-step")); return null
+            player.sendMessage(Messages.msgFor(player, "setup.invalid-step"))
+            return null
         }
         return i
     }
@@ -113,20 +158,74 @@ class SetupCommand(
     /** The chat buttons carry on in chat. */
     private fun renderNext(player: Player, index: Int) {
         val next = index + 1
-        if (next >= controller.stepCount) chatTour.complete(player) else chatTour.render(player, next)
+        if (next >= controller.stepCount) chatTour.complete(player) else chatTour.render(player, next, intro = false)
     }
 
     private fun render(player: Player, index: Int, intro: Boolean) {
-        val tour = dialogTour
+        val tour = if (player.uniqueId in forcedChat) null else dialogTour
         if (tour != null) {
-            tour.render(player, index)
+            try {
+                tour.render(player, index, intro)
+                return
+            } catch (t: Throwable) {
+                handleDialogFailure(player, index, intro, t)
+                return
+            }
+        }
+        chatTour.render(player, index, intro)
+    }
+
+    private fun handleDialogFailure(player: Player, index: Int?, intro: Boolean, error: Throwable) {
+        val linkage = error is LinkageError || error.cause is LinkageError
+        if (linkage) {
+            if (dialogTour != null) {
+                logger?.warning("[Setup] Paper Dialog API failed (${error.javaClass.simpleName}: ${error.message}); switching /adp setup to chat mode.")
+                dialogTour = null
+            }
         } else {
-            if (intro) chatTour.intro(player)
-            chatTour.render(player, index)
+            logger?.warning("[Setup] Could not open setup dialog for ${player.name} (${error.message}); falling back to chat mode.")
+        }
+        forcedChat.add(player.uniqueId)
+        if (index != null) {
+            chatTour.render(player, index, intro)
+        } else {
+            chatTour.complete(player)
         }
     }
 
     companion object {
-        val SUBCOMMANDS = listOf("start", "continue", "stop")
+        val SUBCOMMANDS = listOf("start", "continue", "chat", "pause", "stop")
+
+        private val REQUIRED_DIALOG_CLASSES = listOf(
+            "io.papermc.paper.dialog.Dialog",
+            "io.papermc.paper.registry.data.dialog.ActionButton",
+            "io.papermc.paper.registry.data.dialog.DialogBase",
+            "io.papermc.paper.registry.data.dialog.action.DialogAction",
+            "io.papermc.paper.registry.data.dialog.body.DialogBody",
+            "io.papermc.paper.registry.data.dialog.type.DialogType"
+        )
+
+        // Loaded by name so Spigot and older servers without Paper's Dialog API never link SetupTourDialog.
+        internal fun createDialogTour(
+            scheduler: PlatformScheduler,
+            controller: SetupController,
+            logger: Logger?
+        ): SetupTour? = try {
+            val dialogClass = Class.forName(REQUIRED_DIALOG_CLASSES.first())
+            for (name in REQUIRED_DIALOG_CLASSES.drop(1)) {
+                Class.forName(name)
+            }
+            Player::class.java.getMethod("showDialog", dialogClass)
+            val tourClass = Class.forName("com.esmpfun.antidupe.setup.SetupTourDialog")
+            val ctor = tourClass.getConstructor(PlatformScheduler::class.java, SetupController::class.java)
+            ctor.newInstance(scheduler, controller) as SetupTour
+        } catch (_: ClassNotFoundException) {
+            null
+        } catch (_: NoSuchMethodException) {
+            null
+        } catch (t: Throwable) {
+            logger?.warning("[Setup] Paper Dialog API is unavailable (${t.javaClass.simpleName}: ${t.message}); using chat tour.")
+            null
+        }
     }
 }

@@ -21,7 +21,7 @@
 # settings one at a time and saves your answers here.
 # =============================================================================
 
-# Language for all in-game messages. Bundled options:
+# Language for all in-game messages. [reloads live] Bundled options:
 #   en (English), pt_BR (Português do Brasil), es (Español),
 #   de (Deutsch), ru (Русский), pl (Polski),
 #   auto (uses each player's own Minecraft language, falling back to English)
@@ -31,7 +31,7 @@ language: en
 
 
 # =============================================================================
-# [Part 1] - Telling you when something happens
+# [Part 1] - Telling you when something happens [reloads live]
 # =============================================================================
 # Admins in game always get a message. This section is for getting the same
 # alerts somewhere you will actually see them when you are not playing.
@@ -77,14 +77,17 @@ notifications:
 
 
 # =============================================================================
-# [Part 2] - What happens when a duper is caught
+# [Part 2] - What happens when a duper is caught [reloads live]
 # =============================================================================
 # Out of the box the plugin only tells you. It never takes anything off a
 # player unless you turn both of the first two switches the right way.
 
-# Watch and record only. While this is on, nothing is ever removed from
-# anyone's inventory, no matter what the rest of this section says. Leave it
-# on until you have watched the alerts for a while and trust them.
+# Watch and record only. While this is on, automatic removal never runs, no
+# matter what the rest of this section says. Leave it on until you have watched
+# the alerts for a while and trust them.
+# Note: admins with antidupe.ledger.remove can still remove extras by hand with
+# /adp ledger remove <player> confirm (that command also ignores
+# max_items_per_action).
 shadow_mode: true
 
 # Take duped items back automatically. Only does anything with
@@ -128,12 +131,13 @@ enforcement:
   take_from_boxes: true
 
 # Run a console command when you confirm a duper with /adp ledger confirm.
-# {player} is replaced with their name. Leave empty to do nothing.
+# Write it without a leading /. {player} is replaced with their name. Leave
+# empty to do nothing.
 # For example: "tempban {player} 7d Item duplication"
 on_confirm_command: ""
 
 # =============================================================================
-# [Part 3] - Running more than one server
+# [Part 3] - Running more than one server [restart needed]
 # =============================================================================
 # ▰▰▰▰ One server only? Nothing here needs changing. Skip to [Blocking]. ▰▰▰▰
 #
@@ -193,7 +197,7 @@ redis:
 
 
 # =============================================================================
-# [Blocking] - Stopping the classic dupe machines
+# [Blocking] - Stopping the classic dupe machines [restart needed]
 # =============================================================================
 # These contraptions copy blocks in the world before any item exists, so there
 # is nothing to record and nothing to compare. Instead the trick each one
@@ -261,7 +265,7 @@ prevent-reverted-placement-dupers: true
 # of it in 26.2; this covers every version. Costs nothing for normal players.
 prevent-disconnect-dupers: true
 
-# Close every open window when the server starts shutting down. On restart the
+# Close every open window when the server starts shutting down. [reloads live] On restart the
 # server saves player data and world data as two separate steps, and an item
 # moved in the gap between them is saved on one side but not the other, so it
 # exists twice on the next boot. No open window means no move to catch in that
@@ -272,7 +276,7 @@ prevent-shutdown-dupers: true
 
 
 # =============================================================================
-# [Detection] - How hard it looks
+# [Detection] - How hard it looks [restart needed]
 # =============================================================================
 # A "balance check" counts what a player is carrying and compares it to what
 # the plugin recorded them earning. Carrying more than they earned is the
@@ -302,7 +306,7 @@ detection:
 # discs only go back and forth between those two blocks and keep their mark.
 hopper_tracking: LOG
 
-# What happens when someone switches out of creative mode.
+# What happens when someone switches out of creative mode. [reloads live]
 # In creative, items can be made out of nothing, so the plugin cannot tell
 # which ones were earned. When the player switches back, whatever they carry
 # becomes their new record. The change shows up in /adp ledger history.
@@ -322,7 +326,7 @@ block_collect_to_cursor: false
 
 
 # =============================================================================
-# [Look] - Hiding the plugin from players
+# [Look] - Hiding the plugin from players [restart needed]
 # =============================================================================
 # The plugin marks watched items with the name of whoever owns them. That mark
 # lives on the server and never changes what a player can do with the item.
@@ -416,7 +420,7 @@ ownership:
 
 
 # =============================================================================
-# [Advanced] - Tuning, logging and statistics
+# [Advanced] - Tuning, logging and statistics [restart needed]
 # =============================================================================
 # Sensible defaults. Most servers never touch this part.
 
@@ -471,7 +475,7 @@ ledger:
     # players a second.
     stagger_ms: 250
 
-# The /adp setup tour of the main settings.
+# The /adp setup tour of the main settings. [reloads live]
 setup:
   reminder:
     # true: when an admin joins, remind them about /adp setup until they have
@@ -479,7 +483,7 @@ setup:
     # false: never remind.
     enabled: true
 
-# How much the plugin writes to your console. One of:
+# How much the plugin writes to your console. [reloads live] One of:
 # CRITICAL, ERROR, WARNING, INFO, DEBUG. CRITICAL and ERROR both map to the
 # same severe-only level. DEBUG shows extra [DEBUG] detail lines.
 console_log_level: INFO

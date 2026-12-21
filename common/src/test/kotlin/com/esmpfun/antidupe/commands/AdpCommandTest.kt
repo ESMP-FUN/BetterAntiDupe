@@ -24,10 +24,15 @@ import org.bukkit.command.CommandSender
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
+import org.bukkit.event.inventory.InventoryType
 import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.InventoryView
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.PlayerInventory
+import org.bukkit.inventory.meta.ItemMeta
+import org.bukkit.NamespacedKey
+import org.bukkit.persistence.PersistentDataContainer
+import org.bukkit.persistence.PersistentDataType
 import org.bukkit.plugin.Plugin
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
@@ -93,7 +98,10 @@ class AdpCommandTest {
         val tmarLimits: Map<Material, Int> = emptyMap(),
         val alertThresholds: Map<Material, Int> = mapOf(Material.DIAMOND_BLOCK to 5),
         val defaultThreshold: Int = 5,
-        val backend: ImmediateBackend = ImmediateBackend()
+        val backend: ImmediateBackend = ImmediateBackend(),
+        val commandCooldownMs: Long = 0L,
+        val clock: () -> Long = System::currentTimeMillis,
+        val dispatchedCommands: MutableList<String> = CopyOnWriteArrayList()
     ) {
         val dir: File = createTempDirectory("adp-cmd-test").toFile()
         val logger: Logger = Logger.getLogger("AdpCommandTest")
@@ -101,6 +109,13 @@ class AdpCommandTest {
         val storage: MemoryLedgerStorage = MemoryLedgerStorage(logger)
         val serverField = Bukkit::class.java.getDeclaredField("server").apply { isAccessible = true }
         val prevServer: Any? = serverField.get(null)
+        val consoleSender: org.bukkit.command.ConsoleCommandSender = proxy { m, _ ->
+            when (m) {
+                "getName" -> "CONSOLE"
+                "hasPermission" -> true
+                else -> null
+            }
+        }
         val server: Server = proxy { m, args ->
             when (m) {
                 "getOnlinePlayers" -> online
@@ -112,6 +127,11 @@ class AdpCommandTest {
                 "getPlayerExact" -> online.firstOrNull { it.name.equals(args[0] as String, ignoreCase = true) }
                 "getOfflinePlayer" -> offlineLookup(args[0])
                 "getOfflinePlayerIfCached" -> offlineLookup(args[0])
+                "getConsoleSender" -> consoleSender
+                "dispatchCommand" -> {
+                    (args.getOrNull(1) as? String)?.let(dispatchedCommands::add)
+                    true
+                }
                 "getWorld" -> worlds[args[0] as String]
                 "isPrimaryThread" -> true
                 "getLogger" -> logger
@@ -165,7 +185,7 @@ class AdpCommandTest {
             scope = scope,
             logger = logger
         ).also { it.setChainOfCustody(coc) }
-        val command = AdpCommand(plugin, scope, scheduler).also {
+        val command = AdpCommand(plugin, scope, scheduler, commandCooldownMs = commandCooldownMs, clock = clock).also {
             it.setChainOfCustody(coc)
             it.setEnforcement(enforcement)
         }
@@ -195,7 +215,14 @@ class AdpCommandTest {
 
     private fun fakeSender(
         name: String = "Console",
-        perms: Set<String> = setOf("antidupe.admin", "antidupe.ledger.view", "antidupe.ledger.manage", "antidupe.ledger.tp")
+        perms: Set<String> = setOf(
+            "antidupe.admin",
+            "antidupe.ledger.view",
+            "antidupe.ledger.manage",
+            "antidupe.ledger.remove",
+            "antidupe.ledger.verify",
+            "antidupe.ledger.tp"
+        )
     ): Pair<CommandSender, CopyOnWriteArrayList<String>> {
         val sent = CopyOnWriteArrayList<String>()
         val sender = proxy<CommandSender> { m, args ->
@@ -215,25 +242,71 @@ class AdpCommandTest {
         return sender to sent
     }
 
+    private class FakeStack(
+        private val mat: Material,
+        private var count: Int = 1,
+        val tags: MutableMap<NamespacedKey, String> = mutableMapOf()
+    ) : ItemStack() {
+        override fun getType(): Material = mat
+        override fun getAmount(): Int = count
+        override fun setAmount(amount: Int) { count = amount }
+        override fun hasItemMeta(): Boolean = tags.isNotEmpty()
+        override fun clone(): FakeStack = FakeStack(mat, count, tags.toMutableMap())
+        override fun getItemMeta(): ItemMeta {
+            val data = tags.toMutableMap()
+            val pdc = proxy<PersistentDataContainer> { m, a ->
+                when (m) {
+                    "get" -> data[a[0] as NamespacedKey]
+                    "set" -> { data[a[0] as NamespacedKey] = a[2] as String; null }
+                    "remove" -> { data.remove(a[0] as NamespacedKey); null }
+                    "getKeys" -> data.keys
+                    "has" -> data.containsKey(a[0] as NamespacedKey)
+                    else -> null
+                }
+            }
+            return proxy { m, _ ->
+                if (m == "getPersistentDataContainer") pdc else null
+            }
+        }
+        override fun setItemMeta(meta: ItemMeta?): Boolean {
+            tags.clear()
+            meta?.persistentDataContainer?.let { pdc ->
+                for (k in pdc.keys) pdc.get(k, PersistentDataType.STRING)?.let { tags[k] = it }
+            }
+            return true
+        }
+    }
+
     private fun fakePlayer(
         id: UUID,
         name: String,
-        perms: Set<String> = setOf("antidupe.admin", "antidupe.ledger.view", "antidupe.ledger.manage", "antidupe.ledger.tp"),
+        perms: Set<String> = setOf(
+            "antidupe.admin",
+            "antidupe.ledger.view",
+            "antidupe.ledger.manage",
+            "antidupe.ledger.remove",
+            "antidupe.ledger.verify",
+            "antidupe.ledger.tp"
+        ),
+        gameMode: GameMode = GameMode.SURVIVAL,
+        inventoryItems: Array<ItemStack?> = emptyArray(),
+        hiddenPlayers: Set<UUID> = emptySet(),
         onTeleportAsync: ((Location) -> CompletableFuture<Boolean>)? = null,
         onTeleportSync: ((Location) -> Boolean)? = null
     ): Pair<Player, CopyOnWriteArrayList<String>> {
         val sent = CopyOnWriteArrayList<String>()
-        val emptyInv = proxy<PlayerInventory> { m, _ ->
+        val emptyInv = proxy<PlayerInventory> { m, args ->
             when (m) {
-                "getContents" -> emptyArray<ItemStack?>()
-                "getSize" -> 36
-                "getItem" -> null
-                "iterator" -> emptyList<ItemStack?>().iterator()
+                "getContents" -> inventoryItems
+                "getSize" -> maxOf(36, inventoryItems.size)
+                "getItem" -> inventoryItems.getOrNull(args.firstOrNull() as? Int ?: -1)
+                "iterator" -> inventoryItems.iterator()
                 else -> null
             }
         }
         val emptyTop = proxy<Inventory> { m, _ ->
             when (m) {
+                "getType" -> InventoryType.CRAFTING
                 "getContents" -> emptyArray<ItemStack?>()
                 "getSize" -> 0
                 "getItem" -> null
@@ -254,6 +327,15 @@ class AdpCommandTest {
             override fun getAmount(): Int = 0
             override fun hasItemMeta(): Boolean = false
         }
+        @Suppress("DEPRECATION")
+        val spigot = object : Player.Spigot() {
+            override fun sendMessage(vararg components: net.md_5.bungee.api.chat.BaseComponent) {
+                sent.add(net.md_5.bungee.api.chat.TextComponent.toLegacyText(*components))
+            }
+            override fun sendMessage(component: net.md_5.bungee.api.chat.BaseComponent) {
+                sent.add(net.md_5.bungee.api.chat.TextComponent.toLegacyText(component))
+            }
+        }
         val loc = Location(null, 0.0, 64.0, 0.0, 0f, 0f)
         val player = proxy<Player> { m, args ->
             when (m) {
@@ -261,13 +343,15 @@ class AdpCommandTest {
                 "getName" -> name
                 "isOnline" -> true
                 "isValid" -> true
-                "getGameMode" -> GameMode.SURVIVAL
+                "getGameMode" -> gameMode
                 "getLocation" -> loc
                 "getLocale" -> "en_US"
                 "getInventory" -> emptyInv
                 "getOpenInventory" -> view
                 "getItemOnCursor" -> emptyCursor
+                "canSee" -> (args.firstOrNull() as? Player)?.uniqueId !in hiddenPlayers
                 "hasPermission" -> (args[0] as String) in perms
+                "spigot" -> spigot
                 "sendMessage" -> { (args.firstOrNull() as? String)?.let(sent::add); null }
                 "teleportAsync" -> onTeleportAsync?.invoke(args[0] as Location) ?: CompletableFuture.completedFuture(true)
                 "teleport" -> onTeleportSync?.invoke(args[0] as Location) ?: true
@@ -478,6 +562,178 @@ class AdpCommandTest {
             sent.clear()
             h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("test", "alert"))
             assertTrue(sent.any { it.contains("not initialized") })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `unauthorized players cannot fingerprint adp and granular ledger permissions gate commands, help, and tab complete`() {
+        val h = Harness()
+        try {
+            val (nobody, nobodySent) = fakePlayer(UUID.randomUUID(), "Guest", perms = emptySet())
+            assertEquals(emptyList(), h.command.onTabComplete(nobody, h.dummyCmd, "adp", arrayOf("")))
+            h.command.onCommand(nobody, h.dummyCmd, "adp", emptyArray())
+            assertTrue(nobodySent.any { it.contains("don't have permission") })
+            assertFalse(nobodySent.any { it.contains("Better Anti Dupe") })
+
+            nobodySent.clear()
+            h.command.onCommand(nobody, h.dummyCmd, "adp", arrayOf("help"))
+            assertFalse(nobodySent.any { it.contains("Better Anti Dupe") })
+
+            // View-only sees read commands only, not manage/remove/verify.
+            val (viewer, viewerSent) = fakeSender("Mod", perms = setOf("antidupe.ledger.view"))
+            val viewTabs = h.command.onTabComplete(viewer, h.dummyCmd, "adp", arrayOf("ledger", ""))
+            assertTrue("status" in viewTabs)
+            assertFalse("reconcile" in viewTabs)
+            assertFalse("remove" in viewTabs)
+            assertFalse("verify" in viewTabs)
+
+            h.command.onCommand(viewer, h.dummyCmd, "adp", arrayOf("ledger", "remove", "Alice"))
+            assertTrue(viewerSent.any { it.contains("don't have permission") })
+
+            viewerSent.clear()
+            h.command.onCommand(viewer, h.dummyCmd, "adp", arrayOf("ledger", "verify"))
+            assertTrue(viewerSent.any { it.contains("don't have permission") })
+
+            viewerSent.clear()
+            h.command.onCommand(viewer, h.dummyCmd, "adp", arrayOf("ledger", "help"))
+            val ledgerHelp = viewerSent.joinToString("\n")
+            assertTrue(ledgerHelp.contains("/adp ledger status"))
+            assertFalse(ledgerHelp.contains("/adp ledger remove"))
+            assertFalse(ledgerHelp.contains("/adp ledger verify"))
+
+            // Remove-only and verify-only expose only their own subcommand.
+            val (remover, _) = fakeSender("Remover", perms = setOf("antidupe.ledger.remove"))
+            assertEquals(setOf("remove", "help"), h.command.onTabComplete(remover, h.dummyCmd, "adp", arrayOf("ledger", "")).toSet())
+
+            val (verifier, _) = fakeSender("Verifier", perms = setOf("antidupe.ledger.verify"))
+            assertEquals(setOf("verify", "help"), h.command.onTabComplete(verifier, h.dummyCmd, "adp", arrayOf("ledger", "")).toSet())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `tab completion filters vanished players, sorts names, and completes accept items and amounts`() {
+        val visibleId = UUID.randomUUID()
+        val vanishedId = UUID.randomUUID()
+        val (zoe, _) = fakePlayer(visibleId, "Zoe")
+        val (vanished, _) = fakePlayer(vanishedId, "GhostMod")
+        val (staff, _) = fakePlayer(UUID.randomUUID(), "Admin", hiddenPlayers = setOf(vanishedId))
+        val h = Harness(online = mutableListOf(zoe, vanished, staff))
+        try {
+            val (console, _) = fakeSender()
+            // Player viewer does not see vanished player; names are sorted.
+            val staffTabs = h.command.onTabComplete(staff, h.dummyCmd, "adp", arrayOf("ledger", "balance", ""))
+            assertEquals(listOf("Admin", "Zoe"), staffTabs)
+
+            // Console sees all players sorted.
+            val consoleTabs = h.command.onTabComplete(console, h.dummyCmd, "adp", arrayOf("ledger", "balance", ""))
+            assertEquals(listOf("Admin", "GhostMod", "Zoe"), consoleTabs)
+
+            // accept <player> <item> completes tracked materials (prefix + substring) and [amount] presets.
+            val itemTabs = h.command.onTabComplete(console, h.dummyCmd, "adp", arrayOf("ledger", "accept", "Zoe", "block"))
+            assertEquals(listOf("diamond_block"), itemTabs)
+
+            val amountTabs = h.command.onTabComplete(console, h.dummyCmd, "adp", arrayOf("ledger", "accept", "Zoe", "elytra", "1"))
+            assertEquals(listOf("1", "16"), amountTabs)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `status shows plain-English summary and confirm runs legacy command with leading slash stripped`() = runBlocking {
+        val aliceId = UUID.randomUUID()
+        val (alice, _) = fakePlayer(aliceId, "Alice")
+        val h = Harness(online = mutableListOf(alice))
+        try {
+            val (console, sent) = fakeSender()
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "status"))
+            awaitMessage(sent) { it.contains("Watch-only") && it.contains("Memory") && it.contains("Tracked items:") && it.contains("2") }
+
+            h.plugin.config.set("on_confirm_command", "")
+            h.plugin.config.set("detection.on_confirm_command", "/tempban {player} 7d dupe")
+            sent.clear()
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "confirm", "Alice"))
+            awaitMessage(sent) { it.contains("Confirmed") && it.contains("Alice") }
+            assertEquals(listOf("tempban Alice 7d dupe"), h.dispatchedCommands)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `remove prints console confirm syntax, reports skipped creative targets, and cooldown plus negative cache work`() = runBlocking {
+        val creativeId = UUID.randomUUID()
+        val (creative, _) = fakePlayer(creativeId, "Builder", gameMode = GameMode.CREATIVE)
+
+        val bobId = UUID.randomUUID()
+        val ownedStack = FakeStack(Material.DIAMOND_BLOCK, 3)
+        val (bob, _) = fakePlayer(bobId, "Bob", inventoryItems = arrayOf(ownedStack))
+
+        val offlineLookups = AtomicInteger(0)
+        val ghostId = UUID.randomUUID()
+        val unknownOffline = proxy<OfflinePlayer> { m, _ ->
+            when (m) {
+                "getUniqueId" -> ghostId
+                "getName" -> "NoSuchGuy"
+                "isOnline" -> false
+                "hasPlayedBefore" -> {
+                    offlineLookups.incrementAndGet()
+                    false
+                }
+                else -> null
+            }
+        }
+        var now = 1_000L
+        val h = Harness(
+            online = mutableListOf(creative, bob),
+            offlineLookup = { unknownOffline },
+            commandCooldownMs = 3_000L,
+            clock = { now }
+        )
+        try {
+            val (console, sent) = fakeSender()
+            // Creative player -> remove reports skipped, not "nothing to remove".
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "remove", "Builder"))
+            awaitMessage(sent) { it.contains("skipped") && it.contains("creative mode") }
+
+            // Cooldown throttles rapid repeated test alert calls.
+            var testCalls = 0
+            h.command.onTestAlert = { testCalls++ }
+            sent.clear()
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("test", "alert"))
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("test", "alert"))
+            assertEquals(1, testCalls)
+            assertTrue(sent.any { it.contains("wait a few seconds") })
+
+            now += 4_000L
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("test", "alert"))
+            assertEquals(2, testCalls)
+
+            // Unknown offline lookup is negative-cached so repeated calls skip Mojang lookup.
+            sent.clear()
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "balance", "NoSuchGuy"))
+            awaitMessage(sent) { it.contains("Unknown player: NoSuchGuy") }
+            assertEquals(1, offlineLookups.get())
+
+            sent.clear()
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "balance", "nosuchguy"))
+            assertTrue(sent.any { it.contains("Unknown player: nosuchguy") })
+            assertEquals(1, offlineLookups.get())
+
+            // Console remove preview with surplus displays explicit confirm command text; player gets button.
+            h.coc.ownershipManager.setOwner(ownedStack, bobId)
+            h.storage.appendBuilt(bobId, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata())
+            sent.clear()
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "remove", "Bob"))
+            awaitMessage(sent) { it.contains("/adp ledger remove Bob confirm") }
+
+            val (admin, adminSent) = fakePlayer(UUID.randomUUID(), "AdminPlayer")
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("ledger", "remove", "Bob"))
+            awaitMessage(adminSent) { it.contains("[Remove]") }
         } finally {
             h.close()
         }

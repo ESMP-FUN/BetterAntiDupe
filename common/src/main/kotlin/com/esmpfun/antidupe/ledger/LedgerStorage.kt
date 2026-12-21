@@ -15,6 +15,8 @@ import java.util.logging.Logger
  */
 abstract class LedgerStorage protected constructor(protected val logger: Logger) {
 
+    open val backendName: String = "Unknown"
+
     private val playerLockStripes = Array(LOCK_STRIPES) { Mutex() }
 
     /**

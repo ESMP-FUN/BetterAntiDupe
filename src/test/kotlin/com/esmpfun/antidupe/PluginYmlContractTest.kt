@@ -71,8 +71,25 @@ class PluginYmlContractTest {
         assertFalse("antidupe.witness.exempt" in ledgerChildren)
         assertFalse("antidupe.tag.view" in ledgerChildren)
 
-        assertTrue(setOf("antidupe.ledger.view", "antidupe.ledger.manage", "antidupe.ledger.tp").all { it in ledgerChildren })
-        assertTrue(setOf("antidupe.ledger", "antidupe.alerts", "antidupe.admin.setup", "antidupe.admin.update").all { it in adminChildren })
+        assertTrue(
+            setOf(
+                "antidupe.ledger.view",
+                "antidupe.ledger.manage",
+                "antidupe.ledger.remove",
+                "antidupe.ledger.verify",
+                "antidupe.ledger.tp"
+            ).all { it in ledgerChildren }
+        )
+        assertTrue(
+            setOf(
+                "antidupe.ledger",
+                "antidupe.alerts",
+                "antidupe.admin.setup",
+                "antidupe.admin.update",
+                "antidupe.ledger.remove",
+                "antidupe.ledger.verify"
+            ).all { it in adminChildren }
+        )
     }
 
     @Test

@@ -32,6 +32,7 @@ class RedisLedgerStorage internal constructor(
     keyPrefix: String = ""
 ) : LedgerStorage(logger) {
 
+    override val backendName: String = "Redis"
     override val sharedBackend: Boolean = true
     private val instanceId: String = UUID.randomUUID().toString()
     private val pfx: String = normalizePrefix(keyPrefix)

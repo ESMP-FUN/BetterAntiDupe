@@ -24,6 +24,7 @@ class MemoryLedgerStorage(
         private const val PICKUP_EVICT_BATCH = 10_000
     }
 
+    override val backendName: String = "Memory"
     private val entryCap = maxEntriesPerPlayer.coerceAtLeast(2)
 
     override suspend fun sharedSecret(name: String, candidate: String): String =

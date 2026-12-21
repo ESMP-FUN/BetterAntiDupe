@@ -14,7 +14,7 @@ folia-supported: true
 commands:
   antidupe:
     description: Better Anti Dupe base command
-    usage: /<command> <ledger|setup|update|help>
+    usage: /<command> <ledger|setup|marks|fixstacks|reload|test|update|help>
     aliases: [adp, betterantidupe]
 
 permissions:
@@ -38,12 +38,20 @@ permissions:
     children:
       antidupe.ledger.view: true
       antidupe.ledger.manage: true
+      antidupe.ledger.remove: true
+      antidupe.ledger.verify: true
       antidupe.ledger.tp: true
   antidupe.ledger.view:
-    description: View ledger status, balances, history, witnesses, suspects, stashes, trust scores, and integrity checks
+    description: View ledger status, balances, history, witnesses, suspects, stashes, and trust scores
     default: op
   antidupe.ledger.manage:
-    description: Run reconcile, remove, confirm, clear, and accept ledger commands
+    description: Run reconcile, confirm, clear, and accept ledger commands
+    default: op
+  antidupe.ledger.remove:
+    description: Preview and remove surplus items from online players (/adp ledger remove)
+    default: op
+  antidupe.ledger.verify:
+    description: Verify ledger hash-chain integrity (/adp ledger verify)
     default: op
   antidupe.ledger.tp:
     description: Use clickable stash coordinate teleports (/adp ledger tp)

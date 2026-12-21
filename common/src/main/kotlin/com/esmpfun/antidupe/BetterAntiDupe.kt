@@ -105,6 +105,8 @@ class BetterAntiDupe : JavaPlugin() {
     private var shutdownInventories: ShutdownInventories? = null
     private var pluginPulseStarted = false
     private lateinit var adpCommand: AdpCommand
+    private var setupState: com.esmpfun.antidupe.setup.SetupState? = null
+    private var setupController: com.esmpfun.antidupe.setup.SetupController? = null
     @Volatile private var notifier: AlertNotifier? = null
     @Volatile private var enforcement: com.esmpfun.antidupe.enforce.EnforcementService? = null
 
@@ -190,12 +192,17 @@ class BetterAntiDupe : JavaPlugin() {
             adpCommand = AdpCommand(this, pluginScope, scheduler)
             adpCommand.onReload = ::reloadSettings
             adpCommand.onTestAlert = ::sendTestAlert
-            val setupController = com.esmpfun.antidupe.setup.SetupController(
-                this, scheduler, com.esmpfun.antidupe.setup.SetupState(dataFolder)
+            val state = com.esmpfun.antidupe.setup.SetupState(dataFolder, logger, asyncWrites = true)
+            setupState = state
+            val controller = com.esmpfun.antidupe.setup.SetupController(
+                this, scheduler, state
             ) { reloadSettings() }
-            adpCommand.setup = com.esmpfun.antidupe.commands.SetupCommand(scheduler, setupController)
+            setupController = controller
+            val setupCmd = com.esmpfun.antidupe.commands.SetupCommand(scheduler, controller, logger)
+            adpCommand.setup = setupCmd
             server.pluginManager.registerEvents(
-                com.esmpfun.antidupe.setup.SetupReminderService(this, scheduler, setupController.state), this
+                com.esmpfun.antidupe.setup.SetupReminderService(scheduler, controller) { setupCmd.onPlayerQuit(it) },
+                this
             )
             getCommand("antidupe")?.let { cmd ->
                 cmd.setExecutor(adpCommand)
@@ -316,6 +323,10 @@ class BetterAntiDupe : JavaPlugin() {
         runDisableStep("notifier close") {
             notifier?.close()
             notifier = null
+        }
+        runDisableStep("setup state flush") {
+            setupState?.close()
+            setupState = null
         }
         runDisableStep("remove running marker") { shutdownTracker?.cleanupOnShutdown() }
         logger.filter = null
@@ -645,6 +656,7 @@ class BetterAntiDupe : JavaPlugin() {
         validateYamlFile(File(dataFolder, "config.yml"))
         reloadConfig()
         refreshLiveSettings()
+        setupController?.refreshConfigSnapshot()
         shutdownTracker?.crashNoteMinutes = config.getLong("enforcement.after_crash_pause_minutes", CRASH_NOTE_MINUTES).coerceIn(0L, 1440L)
         Messages.init(this, liveLanguage)
         applyLogLevel()

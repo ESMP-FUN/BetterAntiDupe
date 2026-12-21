@@ -13,50 +13,68 @@ import net.kyori.adventure.text.event.ClickCallback
 import net.kyori.adventure.text.format.NamedTextColor
 import net.kyori.adventure.text.format.TextDecoration
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
-import org.bukkit.Bukkit
 import org.bukkit.entity.Player
+import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * The tour as Paper Dialog screens, one per step. Only created once `SetupCommand` has found
- * the Dialog API, so Spigot and older servers never load it.
+ * The tour as Paper Dialog screens, one per step. Only created reflectively once `SetupCommand`
+ * has found all required Dialog API classes, so Spigot and older servers never load it.
  */
 class SetupTourDialog(
     private val scheduler: PlatformScheduler,
     private val controller: SetupController,
-) : SetupTour {
+) : FallbackCapableSetupTour {
 
+    private val presenter = SetupPresenter(controller)
     private val legacy = LegacyComponentSerializer.legacySection()
+
+    override var onDialogFailure: ((Player, Int?, Boolean, Throwable) -> Unit)? = null
 
     private class Action(val label: Component, val handler: () -> Unit)
 
-    override fun render(player: Player, index: Int) {
-        val step = controller.stepAt(index) ?: run { complete(player); return }
+    override fun render(player: Player, index: Int, intro: Boolean) {
+        val view = presenter.present(player, index, intro) ?: run { complete(player); return }
         controller.jumpTo(player.uniqueId, index)
 
         val body = mutableListOf<Component>()
-        body += text(player, step.titleKey).color(NamedTextColor.YELLOW).decorate(TextDecoration.BOLD)
-        body += lines(player, step.descKey)
-        step.cpuImpact?.let {
-            body += legacy.deserialize(Messages.msgFor(player, "setup.ui.cpu-use").trimEnd() + " ")
-                .colorIfAbsent(NamedTextColor.GRAY)
-                .append(legacy.deserialize(Messages.colorize(it.color) + Messages.msgFor(player, it.labelKey)))
+        if (view.introLines.isNotEmpty()) {
+            body += view.introLines.map { legacy.deserialize(it) }
         }
-        body += currentLine(player, step)
+        body += legacy.deserialize(view.title).colorIfAbsent(NamedTextColor.YELLOW).decorate(TextDecoration.BOLD)
+        body += view.descLines.map { legacy.deserialize("§7$it") }
+        val valueColor = when (view.currentValueColor) {
+            ValueColor.GREEN -> NamedTextColor.GREEN
+            ValueColor.RED -> NamedTextColor.RED
+            ValueColor.WHITE -> NamedTextColor.WHITE
+        }
+        body += legacy.deserialize(view.currentlyPrefix)
+            .colorIfAbsent(NamedTextColor.GRAY)
+            .append(legacy.deserialize(view.currentValueText).colorIfAbsent(valueColor))
 
-        show(
-            player,
-            legacy.deserialize(Messages.msgFor(player, "setup.ui.dialog-title", "step" to "${index + 1}", "total" to "${controller.stepCount}"))
-                .colorIfAbsent(NamedTextColor.AQUA),
-            body,
-            actions(player, step, index),
-        )
+        try {
+            show(
+                player,
+                legacy.deserialize(Messages.msgFor(player, "setup.ui.dialog-title", "step" to "${view.index + 1}", "total" to "${view.total}"))
+                    .colorIfAbsent(NamedTextColor.AQUA),
+                body,
+                actions(player, view),
+            )
+        } catch (t: Throwable) {
+            onDialogFailure?.invoke(player, index, intro, t) ?: throw t
+        }
     }
 
     override fun complete(player: Player) {
-        controller.markComplete()
-        val base = base(text(player, "setup.ui.complete-title").colorIfAbsent(NamedTextColor.GREEN), lines(player, "setup.complete"))
-        val done = button(player, text(player, "setup.ui.done").colorIfAbsent(NamedTextColor.GREEN)) {}
-        player.showDialog(Dialog.create { it.empty().base(base).type(DialogType.notice(done)) })
+        controller.complete(player.uniqueId)
+        try {
+            val consumed = AtomicBoolean(false)
+            val base = base(text(player, "setup.ui.complete-title").colorIfAbsent(NamedTextColor.GREEN), lines(player, "setup.complete"))
+            val done = button(player, consumed, text(player, "setup.ui.done").colorIfAbsent(NamedTextColor.GREEN)) {}
+            player.showDialog(Dialog.create { it.empty().base(base).type(DialogType.notice(done)) })
+        } catch (t: Throwable) {
+            onDialogFailure?.invoke(player, null, false, t) ?: throw t
+        }
     }
 
     private fun text(player: Player, key: String): Component = legacy.deserialize(Messages.msgFor(player, key))
@@ -64,60 +82,45 @@ class SetupTourDialog(
     private fun lines(player: Player, key: String): List<Component> =
         Messages.listFor(player, key).filter { it.isNotBlank() }.map { legacy.deserialize("§7$it") }
 
-    private fun currentLine(player: Player, step: SetupStep): Component = when (step) {
-        is SetupStep.Toggle -> {
-            val on = controller.isEnabled(step.configPath, step.default)
-            val state = if (on) text(player, "setup.ui.on").colorIfAbsent(NamedTextColor.GREEN)
-            else text(player, "setup.ui.off").colorIfAbsent(NamedTextColor.RED)
-            legacy.deserialize(Messages.msgFor(player, "setup.ui.currently").trimEnd() + " ")
-                .colorIfAbsent(NamedTextColor.GRAY).append(state)
-        }
-        is SetupStep.Choice -> {
-            val value = controller.currentValue(step.configPath)
-            val label = step.formatCurrent?.invoke(player, value) ?: value?.toString() ?: Messages.msgFor(player, "setup.ui.not-set")
-            legacy.deserialize(Messages.msgFor(player, "setup.ui.currently").trimEnd() + " ")
-                .colorIfAbsent(NamedTextColor.GRAY)
-                .append(legacy.deserialize(label).colorIfAbsent(NamedTextColor.WHITE))
-        }
-    }
-
-    private fun actions(player: Player, step: SetupStep, index: Int): List<Action> {
+    private fun actions(player: Player, view: SetupStepView): List<Action> {
+        val index = view.index
         val list = mutableListOf<Action>()
-        when (step) {
+        val onError: () -> Unit = {
+            controller.runForPlayer(player) {
+                player.sendMessage(Messages.msgFor(player, "setup.save-failed"))
+            }
+        }
+        when (val step = view.step) {
             is SetupStep.Toggle -> {
-                val missingPlugin = step.requiresPlugin?.let { !Bukkit.getPluginManager().isPluginEnabled(it) } ?: false
-                if (missingPlugin) {
-                    val missingLabel = legacy.deserialize(
-                        Messages.msgFor(player, "setup.ui.requires-plugin-button", "plugin" to step.requiresPlugin)
-                    ).colorIfAbsent(NamedTextColor.DARK_GRAY)
-                    list += Action(missingLabel) {
-                        player.sendMessage(Messages.msgFor(player, "setup.requires-plugin", "plugin" to step.requiresPlugin))
-                        render(player, index)
-                    }
-                } else {
-                    list += Action(text(player, "setup.ui.turn-on").colorIfAbsent(NamedTextColor.GREEN)) {
-                        controller.applyToggle(step.configPath, true) {
-                            runForPlayer(player) { next(player) }
-                        }
+                list += Action(text(player, "setup.ui.turn-on").colorIfAbsent(NamedTextColor.GREEN)) {
+                    controller.applyToggle(step.configPath, true, onError = onError) {
+                        controller.runForPlayer(player) { goToStep(player, index + 1) }
                     }
                 }
                 list += Action(text(player, "setup.ui.turn-off").colorIfAbsent(NamedTextColor.RED)) {
-                    controller.applyToggle(step.configPath, false) {
-                        runForPlayer(player) { next(player) }
+                    controller.applyToggle(step.configPath, false, onError = onError) {
+                        controller.runForPlayer(player) { goToStep(player, index + 1) }
                     }
                 }
             }
             is SetupStep.Choice -> step.options.forEach { opt ->
                 list += Action(text(player, opt.labelKey).colorIfAbsent(NamedTextColor.AQUA)) {
-                    controller.applyChoice(step.configPath, opt.value) {
-                        runForPlayer(player) { next(player) }
+                    controller.applyChoice(step.configPath, opt.value, onError = onError) {
+                        controller.runForPlayer(player) { goToStep(player, index + 1) }
                     }
                 }
             }
         }
-        if (index > 0) list += Action(text(player, "setup.ui.back").colorIfAbsent(NamedTextColor.GRAY)) { render(player, controller.back(player.uniqueId)) }
-        list += Action(text(player, "setup.ui.skip").colorIfAbsent(NamedTextColor.GRAY)) { next(player) }
+        if (view.hasBack) {
+            list += Action(text(player, "setup.ui.back").colorIfAbsent(NamedTextColor.GRAY)) {
+                goToStep(player, (index - 1).coerceAtLeast(0))
+            }
+        }
+        list += Action(text(player, "setup.ui.skip").colorIfAbsent(NamedTextColor.GRAY)) {
+            goToStep(player, index + 1)
+        }
         list += Action(text(player, "setup.ui.pause").colorIfAbsent(NamedTextColor.YELLOW)) {
+            controller.jumpTo(player.uniqueId, index)
             controller.pause(player.uniqueId)
             player.sendMessage(Messages.msgFor(player, "setup.paused"))
         }
@@ -128,21 +131,14 @@ class SetupTourDialog(
         return list
     }
 
-    private fun runForPlayer(player: Player, action: () -> Unit) {
-        if (scheduler.isFolia) {
-            scheduler.runForEntity(player, Runnable { if (player.isOnline) action() })
-        } else {
-            action()
-        }
-    }
-
-    private fun next(player: Player) {
-        val next = controller.advance(player.uniqueId)
-        if (next == null) complete(player) else render(player, next)
+    private fun goToStep(player: Player, targetIndex: Int) {
+        if (targetIndex >= controller.stepCount) complete(player) else render(player, targetIndex, intro = false)
     }
 
     private fun show(player: Player, title: Component, body: List<Component>, actions: List<Action>) {
-        val buttons = actions.map { a -> button(player, a.label, a.handler) }
+        // One shared single-use token across the whole screen stops two buttons from both firing.
+        val consumed = AtomicBoolean(false)
+        val buttons = actions.map { a -> button(player, consumed, a.label, a.handler) }
         val base = base(title, body)
         player.showDialog(Dialog.create { it.empty().base(base).type(DialogType.multiAction(buttons).build()) })
     }
@@ -154,8 +150,30 @@ class SetupTourDialog(
             .build()
 
     // A click can arrive on another thread (Folia), so the answer runs on the player's own.
-    private fun button(player: Player, label: Component, handler: () -> Unit): ActionButton =
+    private fun button(player: Player, consumed: AtomicBoolean, label: Component, handler: () -> Unit): ActionButton =
         ActionButton.builder(label)
-            .action(DialogAction.customClick({ _, _ -> scheduler.runForEntity(player, Runnable(handler)) }, ClickCallback.Options.builder().uses(1).build()))
+            .action(
+                DialogAction.customClick(
+                    { _, _ ->
+                        scheduler.runForEntity(player, Runnable {
+                            if (!player.isOnline) return@Runnable
+                            if (!player.hasPermission(SetupReminderService.PERMISSION)) {
+                                player.sendMessage(Messages.msgFor(player, "commands.no-permission-admin"))
+                                return@Runnable
+                            }
+                            if (!consumed.compareAndSet(false, true)) return@Runnable
+                            handler()
+                        })
+                    },
+                    ClickCallback.Options.builder()
+                        .uses(1)
+                        .lifetime(CALLBACK_LIFETIME)
+                        .build()
+                )
+            )
             .build()
+
+    companion object {
+        private val CALLBACK_LIFETIME: Duration = Duration.ofMinutes(15)
+    }
 }

@@ -426,6 +426,7 @@ class ChainOfCustody private constructor(
     }
 
     val trackedMaterials: Set<Material> get() = trackedMaterialsView
+    val storageBackendName: String get() = ledgerStorage.backendName
 
     /** Without this, a long-running server keeps every player's balances it ever read. */
     suspend fun forgetCachedBalances(player: UUID) = ledgerStorage.forgetCachedBalances(player)

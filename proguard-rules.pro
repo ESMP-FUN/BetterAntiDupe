@@ -21,6 +21,9 @@
 # Adapters are created by name only (ServerAdapters), so nothing else would keep them.
 -keep class * implements com.esmpfun.antidupe.adapter.ServerAdapter { public <init>(); }
 
+# SetupTourDialog is created by name only on Paper 1.21.7+ servers with the Dialog API.
+-keep class com.esmpfun.antidupe.setup.SetupTourDialog { public <init>(com.esmpfun.antidupe.platform.PlatformScheduler, com.esmpfun.antidupe.setup.SetupController); }
+
 # Bukkit finds event handlers by reflection.
 -keepclassmembers class * implements org.bukkit.event.Listener {
     @org.bukkit.event.EventHandler <methods>;

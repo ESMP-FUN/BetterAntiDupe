@@ -7,8 +7,10 @@ import org.bukkit.configuration.file.YamlConfiguration
 import java.io.File
 
 internal val DEFAULT_TRACKED_MATERIALS = listOf(
-    "DIAMOND_BLOCK", "NETHERITE_INGOT", "NETHERITE_BLOCK", "BEACON",
-    "ENCHANTED_GOLDEN_APPLE", "SHULKER_BOX", "ELYTRA", "NETHER_STAR"
+    "DIAMOND_BLOCK", "NETHERITE_SCRAP", "NETHERITE_INGOT", "NETHERITE_BLOCK",
+    "NETHERITE_UPGRADE_SMITHING_TEMPLATE", "BEACON", "NETHER_STAR",
+    "ENCHANTED_GOLDEN_APPLE", "SHULKER_BOX", "SHULKER_SHELL", "ELYTRA",
+    "DRAGON_EGG", "HEAVY_CORE", "MACE", "TOTEM_OF_UNDYING", "TRIDENT"
 )
 
 /** Settings `/adp reload` applies on the spot; any other changed key needs a restart. */

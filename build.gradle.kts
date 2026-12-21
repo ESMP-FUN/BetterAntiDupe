@@ -400,6 +400,7 @@ val verifyShippedJar = tasks.register("verifyShippedJar") {
 
         val requiredClasses = setOf(
             "com/esmpfun/antidupe/BetterAntiDupe.class",
+            "com/esmpfun/antidupe/setup/SetupTourDialog.class",
             "com/esmpfun/antidupe/adapter/v1_21/Adapter1_21.class",
             "com/esmpfun/antidupe/adapter/v26_2/Adapter26_2.class",
             "com/esmpfun/antidupe/adapter/v26_4/Adapter26_4.class"

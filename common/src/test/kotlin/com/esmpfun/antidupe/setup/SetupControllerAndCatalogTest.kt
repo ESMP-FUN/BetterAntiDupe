@@ -1,0 +1,163 @@
+package com.esmpfun.antidupe.setup
+
+import com.esmpfun.antidupe.platform.PlatformScheduler
+import com.esmpfun.antidupe.util.Messages
+import org.bukkit.Location
+import org.bukkit.configuration.file.YamlConfiguration
+import org.bukkit.entity.Entity
+import org.bukkit.plugin.Plugin
+import org.bukkit.plugin.java.JavaPlugin
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.nio.file.Path
+import java.util.UUID
+import java.util.logging.Logger
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class SetupControllerAndCatalogTest {
+
+    private class InlineBackend : PlatformScheduler.Backend {
+        override val isFolia: Boolean = false
+        override val platformName: String = "Paper"
+        override fun ownsMainThread(): Boolean = true
+        override fun ownsEntity(entity: Entity): Boolean = true
+        override fun ownsLocation(location: Location): Boolean = true
+        override fun scheduleMain(plugin: Plugin, task: Runnable) = task.run()
+        override fun scheduleEntity(plugin: Plugin, entity: Entity, task: Runnable, onRetired: Runnable?): Boolean {
+            task.run(); return true
+        }
+        override fun scheduleEntityLater(plugin: Plugin, entity: Entity, delayTicks: Long, task: Runnable, onRetired: Runnable?): Boolean {
+            task.run(); return true
+        }
+        override fun scheduleLocation(plugin: Plugin, location: Location, task: Runnable) = task.run()
+        override fun scheduleLocationLater(plugin: Plugin, location: Location, delayTicks: Long, task: Runnable) = task.run()
+        override fun scheduleAsync(plugin: Plugin, task: Runnable) = task.run()
+    }
+
+    private class StubPlugin : JavaPlugin() {
+        lateinit var testConfig: YamlConfiguration
+        override fun getConfig(): org.bukkit.configuration.file.FileConfiguration = testConfig
+    }
+
+    private fun stubPlugin(dir: File, logger: Logger): StubPlugin {
+        val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as sun.misc.Unsafe
+        return (unsafe.allocateInstance(StubPlugin::class.java) as StubPlugin).also { p ->
+            p.testConfig = YamlConfiguration()
+            JavaPlugin::class.java.getDeclaredField("dataFolder").apply { isAccessible = true }.set(p, dir)
+            JavaPlugin::class.java.getDeclaredField("logger").apply { isAccessible = true }.set(p, logger)
+            JavaPlugin::class.java.getDeclaredField("isEnabled").apply { isAccessible = true }.set(p, true)
+        }
+    }
+
+    private fun loadEnglishMessages() {
+        val defaults = YamlConfiguration.loadConfiguration(File("../src/main/resources/messages.yml"))
+        Messages.loadForTest(YamlConfiguration(), defaults, emptyMap(), language = "en")
+    }
+
+    @Test
+    fun `SetupCatalog formats creative unknown values, pluralization, and 4 stacks`() {
+        loadEnglishMessages()
+        val creative = SetupCatalog.steps.first { it.id == "creative" } as SetupStep.Choice
+        assertEquals("Only note it down (default)", creative.formatCurrent!!.invoke(null, "RECORD"))
+        assertEquals("Also alert staff", creative.formatCurrent!!.invoke(null, " alert "))
+        assertEquals("IGNORE", creative.formatCurrent!!.invoke(null, " IGNORE "))
+        assertEquals("not set", creative.formatCurrent!!.invoke(null, "   "))
+
+        val limit = SetupCatalog.steps.first { it.id == "take-back-limit" } as SetupStep.Choice
+        assertEquals("No limit (default)", limit.formatCurrent!!.invoke(null, 0))
+        assertEquals("1 item", limit.formatCurrent!!.invoke(null, 1))
+        assertEquals("One stack (64 items)", limit.formatCurrent!!.invoke(null, 64))
+        assertEquals("4 stacks (256 items)", limit.formatCurrent!!.invoke(null, 256))
+        assertEquals("100 items", limit.formatCurrent!!.invoke(null, 100))
+
+        val gap = SetupCatalog.steps.first { it.id == "alert-gap" } as SetupStep.Choice
+        assertEquals("1 second", gap.formatCurrent!!.invoke(null, 1))
+        assertEquals("30 seconds (default)", gap.formatCurrent!!.invoke(null, 30))
+        assertEquals("1 minute", gap.formatCurrent!!.invoke(null, 60))
+        assertEquals("2 minutes", gap.formatCurrent!!.invoke(null, 120))
+        assertEquals("45 seconds", gap.formatCurrent!!.invoke(null, 45))
+    }
+
+    @Test
+    fun `apply preserves manual disk edits and comments, creates backup, and refuses malformed config`(@TempDir tempDir: Path) {
+        val dir = tempDir.toFile()
+        val logger = Logger.getAnonymousLogger().apply { useParentHandlers = false }
+        val plugin = stubPlugin(dir, logger)
+        val configFile = File(dir, "config.yml")
+        configFile.writeText(
+            """
+            # Keep this comment
+            shadow_mode: true
+            custom_manual_key: "keep-me"
+            setup:
+              reminder:
+                enabled: false
+            """.trimIndent() + "\n",
+            Charsets.UTF_8
+        )
+        plugin.testConfig.loadFromString("shadow_mode: true\n")
+
+        var reloads = 0
+        val state = SetupState(dir, logger)
+        val scheduler = PlatformScheduler(plugin, InlineBackend(), logger)
+        val controller = SetupController(plugin, scheduler, state) {
+            reloads++
+            plugin.testConfig = YamlConfiguration.loadConfiguration(configFile)
+        }
+
+        var doneCalled = false
+        controller.applyToggle("shadow_mode", false) { doneCalled = true }
+        assertTrue(doneCalled)
+        assertEquals(1, reloads)
+
+        val savedText = configFile.readText(Charsets.UTF_8)
+        assertTrue(savedText.contains("# Keep this comment"))
+        assertTrue(savedText.contains("custom_manual_key: keep-me"))
+        assertTrue(savedText.contains("shadow_mode: false"))
+        assertTrue(File(dir, "config.yml.bak").exists())
+        assertFalse(controller.isEnabled("shadow_mode", true))
+        assertFalse(controller.remindersEnabled)
+
+        // Malformed file on disk must not be overwritten.
+        configFile.writeText("shadow_mode: [broken\n", Charsets.UTF_8)
+        var errored = false
+        controller.applyToggle("shadow_mode", true, onError = { errored = true })
+        assertTrue(errored)
+        assertEquals("shadow_mode: [broken\n", configFile.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun `start and complete clear stale paused state and quit auto-pauses active session`(@TempDir tempDir: Path) {
+        val dir = tempDir.toFile()
+        val logger = Logger.getAnonymousLogger().apply { useParentHandlers = false }
+        val plugin = stubPlugin(dir, logger)
+        val state = SetupState(dir, logger)
+        val scheduler = PlatformScheduler(plugin, InlineBackend(), logger)
+        val controller = SetupController(plugin, scheduler, state) {}
+        val admin = UUID.randomUUID()
+
+        controller.jumpTo(admin, 4)
+        controller.pause(admin)
+        assertEquals(4, state.pausedIndex(admin))
+
+        controller.start(admin)
+        assertNull(state.pausedIndex(admin))
+        assertEquals(0, controller.activeIndex(admin))
+
+        controller.jumpTo(admin, 6)
+        controller.onPlayerQuit(admin)
+        assertNull(controller.activeIndex(admin))
+        assertEquals(6, state.pausedIndex(admin))
+
+        controller.resume(admin)
+        assertEquals(6, controller.activeIndex(admin))
+        controller.complete(admin)
+        assertNull(controller.activeIndex(admin))
+        assertNull(state.pausedIndex(admin))
+        assertTrue(state.completed)
+    }
+}
