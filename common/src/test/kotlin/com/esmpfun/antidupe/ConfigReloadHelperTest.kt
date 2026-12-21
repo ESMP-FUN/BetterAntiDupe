@@ -145,4 +145,17 @@ class ConfigReloadHelperTest {
         assertTrue(report.warnings.any { it.contains("after_crash_pause_minutes") })
         assertTrue(report.warnings.any { it.contains("not-a-signal") })
     }
+
+    @Test
+    fun `validateStartupConfig warns on whitespace or control chars in redis key prefix`() {
+        val cfg = YamlConfiguration().apply {
+            set("storage.backend", "REDIS")
+            set("redis.key_prefix", "bad prefix\n")
+        }
+        val mats = YamlConfiguration().apply {
+            set("tracked_materials", listOf("BEACON"))
+        }
+        val report = validateStartupConfig(cfg, mats)
+        assertTrue(report.warnings.any { it.contains("redis.key_prefix") })
+    }
 }

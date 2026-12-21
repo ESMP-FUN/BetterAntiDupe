@@ -3,11 +3,14 @@ package com.esmpfun.antidupe.ledger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.bukkit.Material
 import org.bukkit.plugin.java.JavaPlugin
 import java.sql.Connection
 import java.sql.DriverManager
+import java.util.Properties
 import java.util.UUID
 import java.util.logging.Logger
 
@@ -25,6 +28,9 @@ class SqliteLedgerStorage private constructor(
     private val db: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     companion object {
+        private const val VERIFY_BATCH_SIZE = 1000
+        private const val CLOSE_TIMEOUT_MS = 2_000L
+
         suspend fun create(plugin: JavaPlugin, logger: Logger): SqliteLedgerStorage {
             val name = plugin.config.getString("storage.sqlite_ledger_file", "ledger.db") ?: "ledger.db"
             return open(java.io.File(plugin.dataFolder, name), logger)
@@ -39,105 +45,193 @@ class SqliteLedgerStorage private constructor(
             // set the property themselves.
             if (System.getProperty("org.sqlite.tmpdir") == null) {
                 val nativeDir = java.io.File(dir, "native").also { it.mkdirs() }
-                System.setProperty("org.sqlite.tmpdir", nativeDir.absolutePath)
+                if (nativeDir.isDirectory && nativeDir.canWrite()) {
+                    System.setProperty("org.sqlite.tmpdir", nativeDir.absolutePath)
+                } else {
+                    logger.warning("[Ledger] Could not use ${nativeDir.absolutePath} for SQLite temporary files; leaving default temp folder.")
+                }
             }
             Class.forName("org.sqlite.JDBC")
-            val c = DriverManager.getConnection("jdbc:sqlite:${path.absolutePath}")
-            c.autoCommit = true
-            c.createStatement().use { st ->
-                // A backup tool or a DB browser reading the file must not make a write fail at once.
-                st.execute("PRAGMA busy_timeout=5000")
-                enableWriteAheadLog(st, logger)
-                st.execute("PRAGMA synchronous=NORMAL")
-                st.execute("""
-                    CREATE TABLE IF NOT EXISTS ledger_entries (
-                        id TEXT PRIMARY KEY,
-                        player TEXT NOT NULL,
-                        ts INTEGER NOT NULL,
-                        action TEXT NOT NULL,
-                        material TEXT NOT NULL,
-                        quantity INTEGER NOT NULL,
-                        prev_hash TEXT,
-                        hash TEXT NOT NULL,
-                        metadata TEXT NOT NULL
-                    )
-                """.trimIndent())
-                st.execute("CREATE INDEX IF NOT EXISTS idx_entries_player_ts ON ledger_entries(player, ts)")
-                st.execute("CREATE INDEX IF NOT EXISTS idx_entries_ts ON ledger_entries(ts)")
-                // A new table name, so older databases keep their incompatible global-tip table
-                // instead of colliding with this one.
-                st.execute("""
-                    CREATE TABLE IF NOT EXISTS ledger_player_tip (
-                        player TEXT PRIMARY KEY,
-                        last_entry_id TEXT NOT NULL,
-                        last_hash TEXT NOT NULL,
-                        ts INTEGER NOT NULL
-                    )
-                """.trimIndent())
-                st.execute("""
-                    CREATE TABLE IF NOT EXISTS ledger_global_tip (
-                        k INTEGER PRIMARY KEY CHECK (k=0),
-                        last_entry_id TEXT NOT NULL,
-                        last_hash TEXT NOT NULL,
-                        ts INTEGER NOT NULL
-                    )
-                """.trimIndent())
-                st.execute("""
-                    CREATE TABLE IF NOT EXISTS ledger_balance (
-                        player TEXT NOT NULL,
-                        material TEXT NOT NULL,
-                        balance INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY (player, material)
-                    )
-                """.trimIndent())
-                st.execute("""
-                    CREATE TABLE IF NOT EXISTS ledger_recent (
-                        player TEXT NOT NULL,
-                        material TEXT NOT NULL,
-                        entry_id TEXT NOT NULL,
-                        ts INTEGER NOT NULL,
-                        qty INTEGER NOT NULL,
-                        PRIMARY KEY (player, material, entry_id)
-                    )
-                """.trimIndent())
-                st.execute("CREATE INDEX IF NOT EXISTS idx_recent_ts ON ledger_recent(player, material, ts)")
-                st.execute("""
-                    CREATE TABLE IF NOT EXISTS pickup_history (
-                        entity_uuid TEXT PRIMARY KEY,
-                        player_uuid TEXT NOT NULL,
-                        material TEXT NOT NULL,
-                        amount INTEGER NOT NULL,
-                        picked_up_at INTEGER NOT NULL
-                    )
-                """.trimIndent())
-                st.execute("CREATE INDEX IF NOT EXISTS idx_pickup_ts ON pickup_history(picked_up_at)")
-                st.execute("""
-                    CREATE TABLE IF NOT EXISTS world_stock (
-                        owner TEXT NOT NULL,
-                        material TEXT NOT NULL,
-                        amount INTEGER NOT NULL DEFAULT 0,
-                        PRIMARY KEY (owner, material)
-                    )
-                """.trimIndent())
-                st.execute("""
-                    CREATE TABLE IF NOT EXISTS ledger_meta (
-                        k TEXT PRIMARY KEY,
-                        v TEXT NOT NULL
-                    )
-                """.trimIndent())
+            val props = Properties().apply {
+                setProperty("transaction_mode", "IMMEDIATE")
+            }
+            val c = DriverManager.getConnection("jdbc:sqlite:${path.absolutePath}", props)
+            try {
+                c.autoCommit = true
+                c.createStatement().use { st ->
+                    // A backup tool or a DB browser reading the file must not make a write fail at once.
+                    st.execute("PRAGMA busy_timeout=5000")
+                    // Only takes effect when creating a new database; lets later prunes reclaim disk pages.
+                    runCatching { st.execute("PRAGMA auto_vacuum = INCREMENTAL") }
+                    enableWriteAheadLog(st, logger)
+                    runCatching { st.execute("PRAGMA journal_size_limit=67108864") }
+                    st.execute("PRAGMA synchronous=NORMAL")
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS ledger_entries (
+                            id TEXT PRIMARY KEY,
+                            player TEXT NOT NULL,
+                            ts INTEGER NOT NULL,
+                            action TEXT NOT NULL,
+                            material TEXT NOT NULL,
+                            quantity INTEGER NOT NULL,
+                            prev_hash TEXT,
+                            hash TEXT NOT NULL,
+                            metadata TEXT NOT NULL
+                        )
+                    """.trimIndent())
+                    st.execute("CREATE INDEX IF NOT EXISTS idx_entries_player_ts ON ledger_entries(player, ts)")
+                    st.execute("CREATE INDEX IF NOT EXISTS idx_entries_player_rowid ON ledger_entries(player)")
+                    st.execute("CREATE INDEX IF NOT EXISTS idx_entries_ts ON ledger_entries(ts)")
+                    // A new table name, so older databases keep their incompatible global-tip table
+                    // instead of colliding with this one.
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS ledger_player_tip (
+                            player TEXT PRIMARY KEY,
+                            last_entry_id TEXT NOT NULL,
+                            last_hash TEXT NOT NULL,
+                            ts INTEGER NOT NULL
+                        )
+                    """.trimIndent())
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS ledger_global_tip (
+                            k INTEGER PRIMARY KEY CHECK (k=0),
+                            last_entry_id TEXT NOT NULL,
+                            last_hash TEXT NOT NULL,
+                            ts INTEGER NOT NULL
+                        )
+                    """.trimIndent())
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS ledger_balance (
+                            player TEXT NOT NULL,
+                            material TEXT NOT NULL,
+                            balance INTEGER NOT NULL DEFAULT 0,
+                            PRIMARY KEY (player, material)
+                        )
+                    """.trimIndent())
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS ledger_recent (
+                            player TEXT NOT NULL,
+                            material TEXT NOT NULL,
+                            entry_id TEXT NOT NULL,
+                            ts INTEGER NOT NULL,
+                            qty INTEGER NOT NULL,
+                            PRIMARY KEY (player, material, entry_id)
+                        )
+                    """.trimIndent())
+                    st.execute("CREATE INDEX IF NOT EXISTS idx_recent_ts ON ledger_recent(player, material, ts)")
+                    st.execute("CREATE INDEX IF NOT EXISTS idx_recent_ts_only ON ledger_recent(ts)")
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS pickup_history (
+                            entity_uuid TEXT PRIMARY KEY,
+                            player_uuid TEXT NOT NULL,
+                            material TEXT NOT NULL,
+                            amount INTEGER NOT NULL,
+                            picked_up_at INTEGER NOT NULL
+                        )
+                    """.trimIndent())
+                    st.execute("CREATE INDEX IF NOT EXISTS idx_pickup_ts ON pickup_history(picked_up_at)")
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS world_stock (
+                            owner TEXT NOT NULL,
+                            material TEXT NOT NULL,
+                            amount INTEGER NOT NULL DEFAULT 0,
+                            PRIMARY KEY (owner, material)
+                        )
+                    """.trimIndent())
+                    st.execute("""
+                        CREATE TABLE IF NOT EXISTS ledger_meta (
+                            k TEXT PRIMARY KEY,
+                            v TEXT NOT NULL
+                        )
+                    """.trimIndent())
 
-                // SQLite has no ADD COLUMN IF NOT EXISTS, so look first. Rows written before
-                // hash version 2 default to 1: hashes that did not cover the metadata.
-                val hasHashVersion = st.executeQuery("PRAGMA table_info(ledger_entries)").use { rs ->
-                    generateSequence { if (rs.next()) rs.getString("name") else null }.any { it == "hash_version" }
+                    // SQLite has no ADD COLUMN IF NOT EXISTS, so look first. Rows written before
+                    // hash version 2 default to 1: hashes that did not cover the metadata.
+                    val hasHashVersion = st.executeQuery("PRAGMA table_info(ledger_entries)").use { rs ->
+                        generateSequence { if (rs.next()) rs.getString("name") else null }.any { it == "hash_version" }
+                    }
+                    if (!hasHashVersion) {
+                        st.execute("ALTER TABLE ledger_entries ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1")
+                        logger.info("[Ledger] Added hash_version to ledger_entries (existing rows keep version 1)")
+                    }
                 }
-                if (!hasHashVersion) {
-                    st.execute("ALTER TABLE ledger_entries ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1")
-                    logger.info("[Ledger] Added hash_version to ledger_entries (existing rows keep version 1)")
+                migrateRenamedMaterials(c, logger)
+                logger.info("[Ledger] Connected to SQLite at ${path.name}")
+                SqliteLedgerStorage(c, logger)
+            } catch (t: Throwable) {
+                runCatching { c.close() }
+                throw t
+            }
+        }
+
+        /**
+         * Merges pre-rename keys (for example GRASS into SHORT_GRASS) in balance and world_stock
+         * tables so lookups under the current Material name keep finding them. ledger_entries is
+         * never rewritten so historical hashes stay verifiable via materialRaw.
+         */
+        private fun migrateRenamedMaterials(conn: Connection, logger: Logger) {
+            val renames = LedgerEntry.renamedMaterialMap()
+            if (renames.isEmpty()) return
+            val signature = renames.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }
+            val current = conn.prepareStatement("SELECT v FROM ledger_meta WHERE k='renamed_materials_migrated'").use { st ->
+                st.executeQuery().use { rs -> if (rs.next()) rs.getString(1) else null }
+            }
+            if (current == signature) return
+
+            var primary: Throwable? = null
+            var movedRows = 0
+            conn.autoCommit = false
+            try {
+                for ((oldName, newName) in renames) {
+                    if (runCatching { Material.valueOf(newName) }.getOrNull() == null) continue
+                    conn.prepareStatement(
+                        "INSERT INTO ledger_balance(player, material, balance) " +
+                            "SELECT player, ?, balance FROM ledger_balance WHERE material=? " +
+                            "ON CONFLICT(player, material) DO UPDATE SET balance = balance + excluded.balance"
+                    ).use { st ->
+                        st.setString(1, newName)
+                        st.setString(2, oldName)
+                        movedRows += st.executeUpdate()
+                    }
+                    conn.prepareStatement("DELETE FROM ledger_balance WHERE material=?").use { st ->
+                        st.setString(1, oldName)
+                        st.executeUpdate()
+                    }
+                    conn.prepareStatement(
+                        "INSERT INTO world_stock(owner, material, amount) " +
+                            "SELECT owner, ?, amount FROM world_stock WHERE material=? " +
+                            "ON CONFLICT(owner, material) DO UPDATE SET amount = amount + excluded.amount"
+                    ).use { st ->
+                        st.setString(1, newName)
+                        st.setString(2, oldName)
+                        movedRows += st.executeUpdate()
+                    }
+                    conn.prepareStatement("DELETE FROM world_stock WHERE material=?").use { st ->
+                        st.setString(1, oldName)
+                        st.executeUpdate()
+                    }
+                }
+                conn.prepareStatement(
+                    "INSERT INTO ledger_meta(k, v) VALUES('renamed_materials_migrated', ?) " +
+                        "ON CONFLICT(k) DO UPDATE SET v = excluded.v"
+                ).use { st ->
+                    st.setString(1, signature)
+                    st.executeUpdate()
+                }
+                conn.commit()
+            } catch (t: Throwable) {
+                primary = t
+                runCatching { conn.rollback() }.onFailure { t.addSuppressed(it) }
+                throw t
+            } finally {
+                val reset = runCatching { conn.autoCommit = true }
+                reset.onFailure { err ->
+                    if (primary != null) primary.addSuppressed(err) else throw err
                 }
             }
-            logger.info("[Ledger] Connected to SQLite at ${path.name}")
-            SqliteLedgerStorage(c, logger)
+            if (movedRows > 0) {
+                logger.info("[Ledger] Migrated $movedRows renamed-material row(s) in SQLite balances and world stock.")
+            }
         }
 
         /**
@@ -167,16 +261,32 @@ class SqliteLedgerStorage private constructor(
         }
     }
 
+    private inline fun <T> inTransaction(block: () -> T): T {
+        var primary: Throwable? = null
+        conn.autoCommit = false
+        return try {
+            val result = block()
+            conn.commit()
+            result
+        } catch (t: Throwable) {
+            primary = t
+            runCatching { conn.rollback() }.onFailure { t.addSuppressed(it) }
+            throw t
+        } finally {
+            val reset = runCatching { conn.autoCommit = true }
+            reset.onFailure { err ->
+                if (primary != null) primary.addSuppressed(err) else throw err
+            }
+        }
+    }
+
     override suspend fun adjustWorldStock(owner: UUID, material: Material, delta: Int): Int = withContext(db) {
         conn.prepareStatement(
             "INSERT INTO world_stock(owner, material, amount) VALUES(?, ?, ?) " +
-                "ON CONFLICT(owner, material) DO UPDATE SET amount = amount + excluded.amount"
+                "ON CONFLICT(owner, material) DO UPDATE SET amount = amount + excluded.amount " +
+                "RETURNING amount"
         ).use { st ->
             st.setString(1, owner.toString()); st.setString(2, material.name); st.setInt(3, delta)
-            st.executeUpdate()
-        }
-        conn.prepareStatement("SELECT amount FROM world_stock WHERE owner=? AND material=?").use { st ->
-            st.setString(1, owner.toString()); st.setString(2, material.name)
             st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
         }
     }
@@ -193,18 +303,13 @@ class SqliteLedgerStorage private constructor(
 
     override suspend fun drawDownWorldStock(owner: UUID, material: Material, amount: Int): Int = withContext(db) {
         if (amount <= 0) return@withContext 0
-        var primary: Exception? = null
-        conn.autoCommit = false
-        try {
+        inTransaction {
             val current = conn.prepareStatement("SELECT amount FROM world_stock WHERE owner=? AND material=?").use { st ->
                 st.setString(1, owner.toString())
                 st.setString(2, material.name)
                 st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
             }
-            if (current <= 0) {
-                conn.commit()
-                return@withContext 0
-            }
+            if (current <= 0) return@inTransaction 0
             val drawn = minOf(current, amount)
             conn.prepareStatement("UPDATE world_stock SET amount=? WHERE owner=? AND material=?").use { st ->
                 st.setInt(1, current - drawn)
@@ -212,14 +317,7 @@ class SqliteLedgerStorage private constructor(
                 st.setString(3, material.name)
                 st.executeUpdate()
             }
-            conn.commit()
             drawn
-        } catch (e: Exception) {
-            primary = e
-            runCatching { conn.rollback() }
-            throw e
-        } finally {
-            runCatching { conn.autoCommit = true }.onFailure { primary?.addSuppressed(it) }
         }
     }
 
@@ -232,21 +330,15 @@ class SqliteLedgerStorage private constructor(
     ): Int = withContext(db) {
         if (amount <= 0) return@withContext 0
         val safeThreshold = threshold.coerceAtLeast(1)
-        var primary: Exception? = null
-        conn.autoCommit = false
-        try {
-            conn.prepareStatement(
+        inTransaction {
+            val left = conn.prepareStatement(
                 "INSERT INTO world_stock(owner, material, amount) VALUES(?, ?, ?) " +
-                    "ON CONFLICT(owner, material) DO UPDATE SET amount = amount + excluded.amount"
+                    "ON CONFLICT(owner, material) DO UPDATE SET amount = amount + excluded.amount " +
+                    "RETURNING amount"
             ).use { st ->
                 st.setString(1, owner.toString())
                 st.setString(2, material.name)
                 st.setInt(3, -amount)
-                st.executeUpdate()
-            }
-            val left = conn.prepareStatement("SELECT amount FROM world_stock WHERE owner=? AND material=?").use { st ->
-                st.setString(1, owner.toString())
-                st.setString(2, material.name)
                 st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
             }
             var reported = 0
@@ -261,14 +353,7 @@ class SqliteLedgerStorage private constructor(
                     }
                 }
             }
-            conn.commit()
             reported
-        } catch (e: Exception) {
-            primary = e
-            runCatching { conn.rollback() }
-            throw e
-        } finally {
-            runCatching { conn.autoCommit = true }.onFailure { primary?.addSuppressed(it) }
         }
     }
 
@@ -284,46 +369,24 @@ class SqliteLedgerStorage private constructor(
     }
 
     override suspend fun tryClaimWorldStockSeed(leaseSeconds: Long): SeedClaim = withContext(db) {
-        var primary: Exception? = null
-        conn.autoCommit = false
-        try {
+        inTransaction {
             val progress = readWorldStockLocked(WorldStock.SEED_MARKER, Material.STONE)
-            if (progress == 2) {
-                conn.commit()
-                return@withContext SeedClaim.ALREADY_DONE
-            }
+            if (progress == 2) return@inTransaction SeedClaim.ALREADY_DONE
             val legacyClaim = readWorldStockLocked(WorldStock.SEED_MARKER, Material.AIR)
             if (legacyClaim >= 1 && progress == 0) {
                 upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.STONE, 2)
-                conn.commit()
-                return@withContext SeedClaim.ALREADY_DONE
+                return@inTransaction SeedClaim.ALREADY_DONE
             }
             upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.AIR, 1)
             upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.STONE, 1)
-            conn.commit()
             SeedClaim.CLAIMED
-        } catch (e: Exception) {
-            primary = e
-            runCatching { conn.rollback() }
-            throw e
-        } finally {
-            runCatching { conn.autoCommit = true }.onFailure { primary?.addSuppressed(it) }
         }
     }
 
     override suspend fun completeWorldStockSeed(): Unit = withContext(db) {
-        var primary: Exception? = null
-        conn.autoCommit = false
-        try {
+        inTransaction {
             upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.AIR, 1)
             upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.STONE, 2)
-            conn.commit()
-        } catch (e: Exception) {
-            primary = e
-            runCatching { conn.rollback() }
-            throw e
-        } finally {
-            runCatching { conn.autoCommit = true }.onFailure { primary?.addSuppressed(it) }
         }
     }
 
@@ -359,13 +422,38 @@ class SqliteLedgerStorage private constructor(
         ).use { st -> st.executeUpdate() }
     }
 
+    private fun closeLocked() {
+        if (conn.isClosed) return
+        runCatching {
+            conn.createStatement().use { st ->
+                runCatching { st.execute("PRAGMA optimize") }
+                runCatching { st.execute("PRAGMA wal_checkpoint(TRUNCATE)") }
+            }
+        }
+        conn.close()
+    }
+
     override fun close() {
-        try { conn.close() } catch (e: Exception) { logger.warning("[Ledger] SQLite close: ${e.message}") }
+        try {
+            val closedOnDb = runBlocking {
+                withTimeoutOrNull(CLOSE_TIMEOUT_MS) {
+                    withContext(db) {
+                        closeLocked()
+                        true
+                    }
+                }
+            } == true
+            if (!closedOnDb && !conn.isClosed) {
+                logger.warning("[Ledger] SQLite shutdown wait timed out; closing connection directly.")
+                conn.close()
+            }
+        } catch (e: Exception) {
+            logger.warning("[Ledger] SQLite close: ${e.message}")
+        }
     }
 
     override suspend fun writeEntry(entry: LedgerEntry) = withContext(db) {
-        conn.autoCommit = false
-        try {
+        inTransaction {
             conn.prepareStatement("""
                 INSERT INTO ledger_entries(id, player, ts, action, material, quantity, prev_hash, hash, metadata, hash_version)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -424,12 +512,6 @@ class SqliteLedgerStorage private constructor(
                     st.executeUpdate()
                 }
             }
-            conn.commit()
-        } catch (e: Exception) {
-            try { conn.rollback() } catch (_: Exception) {}
-            throw e
-        } finally {
-            conn.autoCommit = true
         }
     }
 
@@ -487,10 +569,12 @@ class SqliteLedgerStorage private constructor(
             st.setString(1, player.toString())
             st.executeQuery().use { rs ->
                 while (rs.next()) {
-                    try { out[Material.valueOf(rs.getString(1))] = rs.getInt(2) } catch (_: IllegalArgumentException) {}
+                    val mat = LedgerEntry.materialOrNull(rs.getString(1)) ?: continue
+                    out.merge(mat, rs.getInt(2), Int::plus)
                 }
             }
         }
+        out.values.removeIf { it == 0 }
         out
     }
 
@@ -511,7 +595,7 @@ class SqliteLedgerStorage private constructor(
         val out = mutableListOf<LedgerEntry>()
         conn.prepareStatement(
             "SELECT id, player, ts, action, material, quantity, prev_hash, hash, metadata, hash_version FROM ledger_entries " +
-            "WHERE player=? ORDER BY ts DESC LIMIT ? OFFSET ?"
+            "WHERE player=? ORDER BY ts DESC, rowid DESC LIMIT ? OFFSET ?"
         ).use { st ->
             st.setString(1, player.toString())
             st.setLong(2, limit)
@@ -537,11 +621,61 @@ class SqliteLedgerStorage private constructor(
     }
 
     override suspend fun pruneRecentWindows() = withContext(db) {
-        val cutoff = System.currentTimeMillis() - 5 * 60 * 1000L
+        val cutoff = System.currentTimeMillis() - RECENT_RETENTION_MS
         conn.prepareStatement("DELETE FROM ledger_recent WHERE ts < ?").use { st ->
             st.setLong(1, cutoff); st.executeUpdate()
         }
         Unit
+    }
+
+    override suspend fun verifyChainIntegrity(player: UUID): IntegrityResult {
+        val (tip, maxRowId) = withContext(db) {
+            val t = conn.prepareStatement("SELECT last_entry_id, last_hash, ts FROM ledger_player_tip WHERE player=?").use { st ->
+                st.setString(1, player.toString())
+                st.executeQuery().use { rs ->
+                    if (!rs.next()) null
+                    else ChainTip(UUID.fromString(rs.getString(1)), rs.getString(2), rs.getLong(3))
+                }
+            }
+            val max = conn.prepareStatement("SELECT MAX(rowid) FROM ledger_entries WHERE player=?").use { st ->
+                st.setString(1, player.toString())
+                st.executeQuery().use { rs ->
+                    if (!rs.next()) 0L else rs.getLong(1).let { if (rs.wasNull()) 0L else it }
+                }
+            }
+            t to max
+        }
+        val verifier = StreamingChainVerifier()
+        if (maxRowId > 0L) {
+            var lastRowId = 0L
+            while (lastRowId < maxRowId) {
+                val batch = withContext(db) {
+                    val out = ArrayList<Pair<Long, LedgerEntry>>()
+                    conn.prepareStatement(
+                        "SELECT rowid, id, player, ts, action, material, quantity, prev_hash, hash, metadata, hash_version " +
+                            "FROM ledger_entries WHERE player=? AND rowid > ? AND rowid <= ? ORDER BY rowid ASC LIMIT ?"
+                    ).use { st ->
+                        st.setString(1, player.toString())
+                        st.setLong(2, lastRowId)
+                        st.setLong(3, maxRowId)
+                        st.setInt(4, VERIFY_BATCH_SIZE)
+                        st.executeQuery().use { rs ->
+                            while (rs.next()) {
+                                out.add(rs.getLong(1) to rowToEntry(rs, offset = 1))
+                            }
+                        }
+                    }
+                    out
+                }
+                if (batch.isEmpty()) break
+                for ((rowId, entry) in batch) {
+                    verifier.accept(entry)
+                    lastRowId = rowId
+                }
+                if (batch.size < VERIFY_BATCH_SIZE) break
+            }
+        }
+        return verifier.finish(tip)
     }
 
     override suspend fun getPlayerChainOrdered(player: UUID): List<LedgerEntry> = withContext(db) {
@@ -587,7 +721,7 @@ class SqliteLedgerStorage private constructor(
             st.executeQuery().use { rs ->
                 if (rs.next()) PreviousPickup(
                     playerUuid = UUID.fromString(rs.getString(1)),
-                    material = try { Material.valueOf(rs.getString(2)) } catch (e: Exception) { Material.AIR },
+                    material = LedgerEntry.materialOrNull(rs.getString(2)) ?: Material.AIR,
                     amount = rs.getInt(3),
                     pickedUpAt = rs.getLong(4)
                 ) else null
@@ -600,6 +734,9 @@ class SqliteLedgerStorage private constructor(
             st.setLong(1, cutoff)
             st.executeUpdate()
         }
+        runCatching {
+            conn.createStatement().use { it.execute("PRAGMA incremental_vacuum(200)") }
+        }
         Unit
     }
 
@@ -610,28 +747,28 @@ class SqliteLedgerStorage private constructor(
      * upgrade takes that player's whole history with it. Unresolved names become AIR for balance
      * purposes while materialRaw keeps the original, leaving the row hash-verifiable.
      */
-    private fun rowToEntry(rs: java.sql.ResultSet): LedgerEntry {
-        val matStr = rs.getString(5)
+    private fun rowToEntry(rs: java.sql.ResultSet, offset: Int = 0): LedgerEntry {
+        val matStr = rs.getString(5 + offset)
         val material = LedgerEntry.materialOrNull(matStr) ?: Material.AIR
         if (material == Material.AIR && matStr != "AIR" && warnedUnknownMaterials.add(matStr)) {
             logger.warning("[Ledger] The history mentions an item called '$matStr' that this server does not" +
                 " have, so it was probably renamed or removed by a Minecraft update. The history still reads" +
                 " fine, and that item counts as none held.")
         }
-        val (action, actionRaw) = LedgerEntry.actionOrUnknown(rs.getString(4))
+        val (action, actionRaw) = LedgerEntry.actionOrUnknown(rs.getString(4 + offset))
         return LedgerEntry(
-            id = UUID.fromString(rs.getString(1)),
-            player = UUID.fromString(rs.getString(2)),
-            timestamp = rs.getLong(3),
+            id = UUID.fromString(rs.getString(1 + offset)),
+            player = UUID.fromString(rs.getString(2 + offset)),
+            timestamp = rs.getLong(3 + offset),
             action = action,
             material = material,
             materialRaw = matStr.takeIf { it != material.name },
             actionRaw = actionRaw,
-            quantity = rs.getInt(6),
-            prevHash = rs.getString(7),
-            hash = rs.getString(8),
-            metadata = LedgerMetadata.fromJson(org.json.JSONObject(rs.getString(9))),
-            hashVersion = rs.getInt(10)
+            quantity = rs.getInt(6 + offset),
+            prevHash = rs.getString(7 + offset),
+            hash = rs.getString(8 + offset),
+            metadata = LedgerMetadata.fromJson(org.json.JSONObject(rs.getString(9 + offset))),
+            hashVersion = rs.getInt(10 + offset)
         )
     }
 }

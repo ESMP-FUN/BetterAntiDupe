@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -259,6 +260,7 @@ class BetterAntiDupe : JavaPlugin() {
             }
         }
         runDisableStep("unregister API") {
+            api?.close()
             server.servicesManager.unregisterAll(this)
             api = null
         }
@@ -417,7 +419,12 @@ class BetterAntiDupe : JavaPlugin() {
             val allShulkerBoxes = Material.values().filter {
                 it.name.endsWith("SHULKER_BOX") && !it.name.startsWith("LEGACY_")
             }
-            val trackedMaterials = (configuredMaterials + allShulkerBoxes).toSet()
+            val trackedMaterials = java.util.Collections.unmodifiableSet(
+                LinkedHashSet<Material>().apply {
+                    addAll(configuredMaterials)
+                    addAll(allShulkerBoxes)
+                }
+            )
             trackedMaterialCount = trackedMaterials.size
 
             val tmarLimits = mutableMapOf<Material, Int>()
@@ -546,7 +553,8 @@ class BetterAntiDupe : JavaPlugin() {
     /** Every alert, from the ledger or a blocking guard, goes to staff, webhooks and enforcement here. */
     private fun dispatchAlert(raw: com.esmpfun.antidupe.ledger.DupeAlert) {
         // The public alert event is asynchronous, and Bukkit refuses those on the main thread.
-        if (Bukkit.isPrimaryThread()) {
+        // During shutdown, deliver directly so alerts are not dropped when pluginScope closes.
+        if (Bukkit.isPrimaryThread() && isEnabled && ::pluginScope.isInitialized && pluginScope.isActive) {
             pluginScope.launch { deliverAlert(raw) }
         } else {
             deliverAlert(raw)

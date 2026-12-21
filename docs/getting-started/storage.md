@@ -51,6 +51,15 @@ The console says it connected. If it could not reach Redis, the plugin does not 
 **Switching does not bring your old records along.** Records already in `ledger.db` stay there. Players simply start fresh in Redis, which is harmless: anything they already own is counted the first time they are checked.
 {% endhint %}
 
+## Size and Redis requirements
+
+* **SQLite (`ledger.db`)** uses roughly 0.5 to 1 KB of disk per recorded item movement. Local disk gives the best speed; on network mounts where the fast mode is unavailable, the plugin switches to a slower safe mode on its own.
+* **Redis** uses roughly 1 to 2 KB of memory per recorded item movement. Every Redis server used for BetterAntiDupe should have:
+  1. **Persistence turned on** (AOF or RDB) so records survive a Redis restart.
+  2. **`maxmemory-policy noeviction`** so Redis never deletes item records or the shared signing key when memory fills up.
+  3. **Synced clocks (NTP)** on every Minecraft server pointing at Redis, so recent-acquisition rate checks match across servers.
+* **Sharing one Redis database with another app?** Set `redis.key_prefix` (for example `"adp"`) on every server so keys cannot collide. Leave it empty to keep the default key names.
+
 <details>
 
 <summary>What about MEMORY?</summary>

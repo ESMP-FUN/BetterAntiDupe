@@ -1,9 +1,12 @@
 package com.esmpfun.antidupe.ledger
 
+import kotlinx.coroutines.sync.withLock
 import org.bukkit.Material
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Logger
 
@@ -11,24 +14,38 @@ import java.util.logging.Logger
 /** With [sharedSecrets], behaves like a backend several servers share. */
 class MemoryLedgerStorage(
     logger: Logger,
-    private val sharedSecrets: java.util.concurrent.ConcurrentHashMap<String, String>? = null
+    private val sharedSecrets: ConcurrentHashMap<String, String>? = null,
+    maxEntriesPerPlayer: Int = DEFAULT_MAX_ENTRIES_PER_PLAYER
 ) : LedgerStorage(logger) {
+
+    companion object {
+        const val DEFAULT_MAX_ENTRIES_PER_PLAYER = 50_000
+        private const val MAX_PICKUP_HISTORY = 100_000
+        private const val PICKUP_EVICT_BATCH = 10_000
+    }
+
+    private val entryCap = maxEntriesPerPlayer.coerceAtLeast(2)
 
     override suspend fun sharedSecret(name: String, candidate: String): String =
         sharedSecrets?.putIfAbsent(name, candidate) ?: candidate
 
-
     private val entries = ConcurrentHashMap<UUID, LedgerEntry>()
     private val byPlayer = ConcurrentHashMap<UUID, MutableList<LedgerEntry>>()
-    private val balances = ConcurrentHashMap<Pair<UUID, Material>, Int>()
+    private val balances = ConcurrentHashMap<UUID, ConcurrentHashMap<Material, AtomicInteger>>()
     private val recent = ConcurrentHashMap<Pair<UUID, Material>, MutableList<LedgerEntry>>()
     private val pickupHistory = ConcurrentHashMap<UUID, PreviousPickup>()
     private val playerTips = ConcurrentHashMap<UUID, ChainTip>()
     private val globalTip = AtomicReference<ChainTip?>(null)
     private val worldStockMap = ConcurrentHashMap<Pair<UUID, Material>, Int>()
+    private val warnedCapEviction = AtomicBoolean(false)
     @Volatile private var legacyMigrationDone = false
 
-    init { logger.info("[Ledger] Using MEMORY backend (non-persistent)") }
+    init {
+        logger.warning(
+            "[Ledger] Using MEMORY storage backend. All item records are kept in RAM only and lost on restart;" +
+                " use SQLITE or REDIS for any live server."
+        )
+    }
 
     override fun close() { /* nothing to release */ }
 
@@ -98,15 +115,61 @@ class MemoryLedgerStorage(
 
     override suspend fun getTrackedPlayers(): Set<UUID> = byPlayer.keys.toSet()
 
+    override suspend fun appendLocked(
+        player: UUID,
+        build: (prevHash: String?) -> LedgerEntry
+    ): LedgerEntry = lockFor(player).withLock {
+        val list = byPlayer.computeIfAbsent(player) { Collections.synchronizedList(mutableListOf()) }
+        var prevHash = playerTips[player]?.lastHash
+        val needsRotation = synchronized(list) { list.size >= entryCap }
+        if (needsRotation) {
+            val dropped = synchronized(list) {
+                val count = list.size
+                for (old in list) entries.remove(old.id)
+                list.clear()
+                count
+            }
+            val reset = LedgerEntry.create(
+                player = player,
+                action = LedgerAction.CHAIN_RESET,
+                material = Material.AIR,
+                quantity = 0,
+                metadata = LedgerMetadata(notes = "MEMORY_CAP_EVICTED:$dropped"),
+                prevHash = null
+            )
+            entries[reset.id] = reset
+            list.add(reset)
+            val resetTip = ChainTip(reset.id, reset.hash, reset.timestamp)
+            playerTips[player] = resetTip
+            globalTip.set(resetTip)
+            prevHash = reset.hash
+            if (warnedCapEviction.compareAndSet(false, true)) {
+                logger.warning(
+                    "[Ledger] MEMORY backend reached its per-player cap ($entryCap entries); older history was rotated" +
+                        " behind a CHAIN_RESET marker while balances were kept."
+                )
+            }
+        }
+        val entry = build(prevHash)
+        writeEntry(entry)
+        updateBalanceCache(player, entry)
+        entry
+    }
+
     override suspend fun writeEntry(entry: LedgerEntry) {
         entries[entry.id] = entry
         // computeIfAbsent, not getOrPut: that extension is get-then-put, so two concurrent
         // writes for one player each create a list and one entry is lost.
         byPlayer.computeIfAbsent(entry.player) { Collections.synchronizedList(mutableListOf()) }.add(entry)
-        balances.merge(entry.player to entry.material, entry.quantity) { a, b -> a + b }
+        balances.computeIfAbsent(entry.player) { ConcurrentHashMap() }
+            .computeIfAbsent(entry.material) { AtomicInteger(0) }
+            .addAndGet(entry.quantity)
         if (countsTowardRate(entry)) {
-            val list = recent.computeIfAbsent(entry.player to entry.material) { Collections.synchronizedList(mutableListOf()) }
-            list.add(entry)
+            recent.compute(entry.player to entry.material) { _, existing ->
+                val list = existing ?: Collections.synchronizedList(mutableListOf())
+                list.add(entry)
+                list
+            }
         }
         playerTips[entry.player] = ChainTip(entry.id, entry.hash, entry.timestamp)
         globalTip.set(ChainTip(entry.id, entry.hash, entry.timestamp))
@@ -114,11 +177,18 @@ class MemoryLedgerStorage(
 
     override suspend fun getEntry(id: UUID): LedgerEntry? = entries[id]
 
-    override suspend fun readBalanceFromStorage(player: UUID, material: Material): Int = balances[player to material] ?: 0
+    override suspend fun readBalanceFromStorage(player: UUID, material: Material): Int =
+        balances[player]?.get(material)?.get() ?: 0
 
-    override suspend fun getAllBalances(player: UUID): Map<Material, Int> =
-        balances.entries.filter { it.key.first == player && it.value != 0 }
-            .associate { it.key.second to it.value }
+    override suspend fun getAllBalances(player: UUID): Map<Material, Int> {
+        val playerBalances = balances[player] ?: return emptyMap()
+        val out = mutableMapOf<Material, Int>()
+        for ((mat, counter) in playerBalances) {
+            val value = counter.get()
+            if (value != 0) out[mat] = value
+        }
+        return out
+    }
 
     override suspend fun getRecentAcquisitions(player: UUID, material: Material, windowMs: Long): Int {
         val list = recent[player to material] ?: return 0
@@ -130,7 +200,8 @@ class MemoryLedgerStorage(
         if (limit <= 0 || offset < 0) return emptyList()
         val list = byPlayer[player] ?: return emptyList()
         return synchronized(list) {
-            list.sortedByDescending { it.timestamp }
+            list.asReversed()
+                .sortedByDescending { it.timestamp }
                 .drop(offset.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                 .take(limit.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         }
@@ -146,13 +217,28 @@ class MemoryLedgerStorage(
     }
 
     override suspend fun pruneRecentWindows() {
-        val cutoff = System.currentTimeMillis() - 5 * 60 * 1000L
-        recent.values.forEach { list -> synchronized(list) { list.removeIf { it.timestamp < cutoff } } }
+        val cutoff = System.currentTimeMillis() - RECENT_RETENTION_MS
+        for (key in recent.keys.toList()) {
+            recent.computeIfPresent(key) { _, list ->
+                synchronized(list) {
+                    list.removeIf { it.timestamp < cutoff }
+                    if (list.isEmpty()) null else list
+                }
+            }
+        }
     }
 
     override suspend fun markEntityPickup(
         entityUuid: UUID, playerUuid: UUID, material: Material, amount: Int
     ): PreviousPickup? {
+        if (pickupHistory.size >= MAX_PICKUP_HISTORY) {
+            val oldest = pickupHistory.entries
+                .sortedBy { it.value.pickedUpAt }
+                .take(PICKUP_EVICT_BATCH)
+            for (entry in oldest) {
+                pickupHistory.remove(entry.key, entry.value)
+            }
+        }
         val newEntry = PreviousPickup(playerUuid, material, amount, System.currentTimeMillis())
         return pickupHistory.putIfAbsent(entityUuid, newEntry)
     }
@@ -162,6 +248,11 @@ class MemoryLedgerStorage(
     override suspend fun prunePickupHistory(olderThanMs: Long) {
         val cutoff = System.currentTimeMillis() - olderThanMs
         pickupHistory.entries.removeIf { it.value.pickedUpAt < cutoff }
+    }
+
+    override suspend fun readChainForVerification(player: UUID): ChainReadResult = lockFor(player).withLock {
+        val list = byPlayer[player] ?: return@withLock ChainReadResult(emptyList())
+        ChainReadResult(synchronized(list) { list.toList() })
     }
 
     override suspend fun getPlayerChainOrdered(player: UUID): List<LedgerEntry> {

@@ -49,6 +49,14 @@ data class LedgerEntry(
             "SCUTE" to "TURTLE_SCUTE",
         )
 
+        private val LEGACY_NAMES_BY_MATERIAL: Map<String, List<String>> =
+            RENAMED_MATERIALS.entries.groupBy({ it.value }, { it.key })
+
+        internal fun renamedMaterialMap(): Map<String, String> = RENAMED_MATERIALS
+
+        internal fun legacyNamesFor(material: Material): List<String> =
+            LEGACY_NAMES_BY_MATERIAL[material.name].orEmpty()
+
         fun materialOrNull(name: String): Material? =
             runCatching { Material.valueOf(name) }.getOrNull()
                 ?: RENAMED_MATERIALS[name]?.let { runCatching { Material.valueOf(it) }.getOrNull() }
@@ -100,7 +108,7 @@ data class LedgerEntry(
             // Version 1 hashed the transaction only, leaving the whole audit payload editable.
             val payload = if (version >= HASH_VERSION_CURRENT) "$base|${metadata.canonical()}" else base
             val digest = MessageDigest.getInstance("SHA-256")
-            return digest.digest(payload.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+            return java.util.HexFormat.of().formatHex(digest.digest(payload.toByteArray(Charsets.UTF_8)))
         }
 
         fun fromJson(json: String): LedgerEntry {

@@ -123,11 +123,69 @@ abstract class LedgerStorageContract {
         assertEquals(mapOf(Material.DIAMOND_BLOCK to 2, Material.BEACON to 3, Material.ELYTRA to 0), batch)
         assertEquals(listOf(e1.id, e2.id), s.getPlayerEntriesAscending(alice, limit = 10, offset = 0).map { it.id })
         assertTrue(s.getPlayerEntries(alice, limit = 0, offset = 0).isEmpty())
+        assertTrue(s.getPlayerEntries(alice, limit = -5, offset = 0).isEmpty())
+        assertTrue(s.getPlayerEntries(alice, limit = 5, offset = -1).isEmpty())
+        assertEquals(2, s.getPlayerEntries(alice, limit = Long.MAX_VALUE, offset = 0).size)
+    }
+
+    @Test
+    fun `same-millisecond entries paginate newest first`() = runBlocking {
+        val s = store()
+        val ids = mutableListOf<UUID>()
+        repeat(5) { idx ->
+            val written = s.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata(notes = "burst-$idx"))
+            ids.add(written.id)
+        }
+        val page = s.getPlayerEntries(alice, limit = 5, offset = 0)
+        assertEquals(ids.asReversed(), page.map { it.id })
     }
 }
 
 class MemoryLedgerStorageContractTest : LedgerStorageContract() {
     override fun create(): LedgerStorage = MemoryLedgerStorage(logger)
+
+    @Test
+    fun `pruneRecentWindows removes empty bucket keys and memory cap rotates behind reset`() = runBlocking {
+        val cap = 5
+        val s = MemoryLedgerStorage(logger, maxEntriesPerPlayer = cap)
+        val p = UUID.fromString("00000000-0000-0000-0000-0000000000f1")
+        repeat(8) { i ->
+            s.appendBuilt(p, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata(notes = "m$i"))
+        }
+        assertEquals(8, s.getBalance(p, Material.DIAMOND_BLOCK))
+        val verify = s.verifyChainIntegrity(p)
+        assertTrue(verify.valid, verify.error)
+        assertTrue(verify.resetCount >= 1)
+
+        // Write an old entry directly into recent window, prune it, and confirm the key is removed.
+        val old = LedgerEntry.create(p, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata(), null)
+            .copy(timestamp = System.currentTimeMillis() - LedgerStorage.RECENT_RETENTION_MS - 10_000L)
+        val recentField = MemoryLedgerStorage::class.java.getDeclaredField("recent").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val recentMap = recentField.get(s) as java.util.concurrent.ConcurrentHashMap<Pair<UUID, Material>, MutableList<LedgerEntry>>
+        recentMap[p to Material.BEACON] = java.util.Collections.synchronizedList(mutableListOf(old))
+        assertTrue(recentMap.containsKey(p to Material.BEACON))
+        s.pruneRecentWindows()
+        assertFalse(recentMap.containsKey(p to Material.BEACON))
+    }
+
+    @Test
+    fun `error classifiers give specific recovery hints`() {
+        val auth = LedgerStorage.classifyRedisError(RuntimeException("WRONGPASS invalid username-password pair"), "redis.local", 6379, 1, false)
+        assertTrue(auth.any { it.contains("login", ignoreCase = true) })
+
+        val tls = LedgerStorage.classifyRedisError(RuntimeException("SSLHandshakeException: PKIX path building failed"), "redis.local", 6380, 1, true)
+        assertTrue(tls.any { it.contains("TLS", ignoreCase = true) })
+
+        val dns = LedgerStorage.classifyRedisError(java.net.UnknownHostException("no-such-host"), "no-such-host", 6379, 1, false)
+        assertTrue(dns.any { it.contains("DNS", ignoreCase = true) || it.contains("look up", ignoreCase = true) })
+
+        val corrupt = LedgerStorage.classifySqliteError(RuntimeException("[SQLITE_CORRUPT] database disk image is malformed"), "/tmp/bad")
+        assertTrue(corrupt.any { it.contains("damaged", ignoreCase = true) })
+
+        val full = LedgerStorage.classifySqliteError(RuntimeException("[SQLITE_FULL] no space left on device"), "/tmp/full")
+        assertTrue(full.any { it.contains("disk is full", ignoreCase = true) })
+    }
 }
 
 class SqliteLedgerStorageContractTest : LedgerStorageContract() {
@@ -191,5 +249,73 @@ class SqliteLedgerStorageContractTest : LedgerStorageContract() {
         val resetRes = s.verifyChainIntegrity(pReset)
         assertTrue(resetRes.valid, resetRes.error)
         assertEquals(1, resetRes.resetCount)
+    }
+
+    @Test
+    fun `renamed materials migrate into balances and resolve in pickups`() = runBlocking {
+        val player = UUID.fromString("00000000-0000-0000-0000-0000000000e1")
+        val entity = UUID.fromString("00000000-0000-0000-0000-0000000000e2")
+        val first = store()
+        first.close()
+
+        DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("DELETE FROM ledger_meta WHERE k = 'renamed_materials_migrated'")
+                st.execute("INSERT INTO ledger_balance(player, material, balance) VALUES ('$player', 'GRASS', 4)")
+                st.execute("INSERT INTO ledger_balance(player, material, balance) VALUES ('$player', 'SHORT_GRASS', 3)")
+                st.execute("INSERT INTO world_stock(owner, material, amount) VALUES ('$player', 'SCUTE', 5)")
+                st.execute("INSERT INTO pickup_history(entity_uuid, player_uuid, material, amount, picked_up_at) VALUES ('$entity', '$player', 'SCUTE', 2, ${System.currentTimeMillis()})")
+            }
+        }
+
+        val reopened = store()
+        assertEquals(7, reopened.getBalance(player, Material.SHORT_GRASS))
+        assertEquals(mapOf(Material.SHORT_GRASS to 7), reopened.getAllBalances(player))
+        assertEquals(5, reopened.adjustWorldStock(player, Material.TURTLE_SCUTE, 0))
+        val pickup = assertNotNull(reopened.getEntityPickup(entity))
+        assertEquals(Material.TURTLE_SCUTE, pickup.material)
+        assertEquals(2, pickup.amount)
+    }
+
+    @Test
+    fun `indexes exist and streaming verification handles over 1100 entries with reset`() = runBlocking {
+        val s = store()
+        val p = UUID.fromString("00000000-0000-0000-0000-0000000000e9")
+        val first = s.appendBuilt(p, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata(notes = "pre-reset"))
+        s.appendBuilt(p, LedgerAction.CHAIN_RESET, Material.AIR, 0, LedgerMetadata(notes = "mid"))
+        repeat(1105) { i ->
+            s.appendBuilt(p, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata(notes = "i$i"))
+        }
+
+        DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("UPDATE ledger_entries SET hash = 'corrupted-before-reset' WHERE id = '${first.id}'")
+                val recentPlan = st.executeQuery("EXPLAIN QUERY PLAN DELETE FROM ledger_recent WHERE ts < 100").use { rs ->
+                    buildString { while (rs.next()) append(rs.getString(4)).append('\n') }
+                }
+                assertTrue(recentPlan.contains("idx_recent_ts_only"), "Expected idx_recent_ts_only in plan: $recentPlan")
+                val chainPlan = st.executeQuery("EXPLAIN QUERY PLAN SELECT id FROM ledger_entries WHERE player='$p' ORDER BY rowid ASC").use { rs ->
+                    buildString { while (rs.next()) append(rs.getString(4)).append('\n') }
+                }
+                assertTrue(chainPlan.contains("idx_entries_player_rowid") || chainPlan.contains("idx_entries_player_ts"), "Expected player index in plan: $chainPlan")
+            }
+        }
+
+        val res = s.verifyChainIntegrity(p)
+        assertTrue(res.valid, res.error)
+        assertEquals(1106, res.entriesVerified)
+        assertEquals(1, res.resetCount)
+    }
+
+    @Test
+    fun `close is idempotent and unreachable redis create cleans up without hanging`() = runBlocking {
+        val s = store()
+        s.close()
+        s.close()
+
+        val err = kotlin.runCatching {
+            RedisLedgerStorage.create("127.0.0.1", 1, "bad@pass/word", 0, 1L, logger)
+        }.exceptionOrNull()
+        assertNotNull(err)
     }
 }

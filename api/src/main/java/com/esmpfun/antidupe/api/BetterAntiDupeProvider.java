@@ -6,6 +6,10 @@ import org.bukkit.Bukkit;
 /**
  * Finds the running API. BetterAntiDupe registers it with Bukkit's services manager while it
  * enables and removes it when it disables.
+ *
+ * <p>Do not keep a cached {@link BetterAntiDupeApi} reference across plugin reloads. Call
+ * {@link #find()} when needed, or refresh your reference using Bukkit's
+ * {@code ServiceRegisterEvent} and {@code ServiceUnregisterEvent}.
  */
 public final class BetterAntiDupeProvider {
 

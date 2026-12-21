@@ -143,7 +143,11 @@ on_confirm_command: ""
 storage:
   # Where the plugin keeps its records.
   #   SQLITE - a file next to this one. Nothing to install. Right for one server.
+  #            Keep it on local disk if you can (on network storage, it falls back
+  #            to a slower safe mode on its own).
+  #            Rough size: about 0.5 to 1 KB per recorded item movement.
   #   REDIS  - shared by every server pointing at the same Redis. Needs Redis running.
+  #            Rough size: about 1 to 2 KB of Redis memory per recorded movement.
   #   MEMORY - kept in memory and thrown away on restart. For testing only.
   backend: SQLITE
 
@@ -151,6 +155,10 @@ storage:
   sqlite_ledger_file: "ledger.db"
 
 # Only read when backend is REDIS above.
+# Make sure your Redis server has:
+#   1. Persistence turned on (AOF or RDB), so records survive a Redis restart.
+#   2. maxmemory-policy set to noeviction, so records and the signing key are never dropped.
+#   3. Server clocks kept in sync (NTP) across every Minecraft server sharing Redis.
 redis:
   # Where Redis is running. For example "10.0.0.5" or "redis.example.com".
   host: "localhost"
@@ -159,6 +167,12 @@ redis:
   # Which numbered Redis database to use. Give this plugin one of its own so
   # it cannot collide with anything else you run on the same Redis.
   database: 1
+
+  # Optional prefix added in front of every Redis key. Leave empty to keep the
+  # default key names (needed when sharing data with older versions). Set this
+  # (for example "adp") only if this plugin must share a single Redis database
+  # with another app.
+  key_prefix: ""
 
   # Leave empty if your Redis has no password.
   password: ""

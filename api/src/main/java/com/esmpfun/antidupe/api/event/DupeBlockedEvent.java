@@ -1,6 +1,7 @@
 package com.esmpfun.antidupe.api.event;
 
 import com.esmpfun.antidupe.api.model.Protection;
+import java.util.Objects;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
@@ -12,7 +13,11 @@ import org.jspecify.annotations.Nullable;
  * Fired when a protection is about to stop something. Cancel it to let that one action through,
  * for example an action your own menu plugin performs on purpose.
  *
- * <p>Fired on the thread that owns the location (the main thread outside Folia).
+ * <p>Outside Folia, this always fires on the main thread. On Folia, machine guards fire on the
+ * thread that owns {@link #getLocation()}, while {@code HIDDEN_MENU}, {@code DISCONNECT}, and
+ * teleport/world-change {@code CONTAINER_DESYNC} fire on the thread that owns {@link #getPlayer()}.
+ * For {@code CONTAINER_DESYNC}, {@link #getLocation()} may belong to a different region or world,
+ * so check {@code Bukkit.isOwnedByCurrentRegion(Location)} before reading blocks there.
  */
 public final class DupeBlockedEvent extends Event implements Cancellable {
 
@@ -24,9 +29,9 @@ public final class DupeBlockedEvent extends Event implements Cancellable {
     private boolean cancelled;
 
     public DupeBlockedEvent(Protection protection, @Nullable Player player, Location location) {
-        this.protection = protection;
+        this.protection = Objects.requireNonNull(protection, "protection");
         this.player = player;
-        this.location = location;
+        this.location = Objects.requireNonNull(location, "location").clone();
     }
 
     public Protection getProtection() {

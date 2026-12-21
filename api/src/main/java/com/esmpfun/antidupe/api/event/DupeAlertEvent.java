@@ -2,6 +2,7 @@ package com.esmpfun.antidupe.api.event;
 
 import com.esmpfun.antidupe.api.model.AlertKind;
 import com.esmpfun.antidupe.api.model.Severity;
+import java.util.Objects;
 import java.util.UUID;
 import org.bukkit.Material;
 import org.bukkit.event.Cancellable;
@@ -31,13 +32,13 @@ public final class DupeAlertEvent extends Event implements Cancellable {
     public DupeAlertEvent(UUID playerId, String playerName, Material material, AlertKind kind,
                           Severity severity, int excess, String details, boolean afterUncleanShutdown) {
         super(true);
-        this.playerId = playerId;
-        this.playerName = playerName;
-        this.material = material;
-        this.kind = kind;
-        this.severity = severity;
+        this.playerId = Objects.requireNonNull(playerId, "playerId");
+        this.playerName = Objects.requireNonNull(playerName, "playerName");
+        this.material = Objects.requireNonNull(material, "material");
+        this.kind = Objects.requireNonNull(kind, "kind");
+        this.severity = Objects.requireNonNull(severity, "severity");
         this.excess = excess;
-        this.details = details;
+        this.details = Objects.requireNonNull(details, "details");
         this.afterUncleanShutdown = afterUncleanShutdown;
     }
 

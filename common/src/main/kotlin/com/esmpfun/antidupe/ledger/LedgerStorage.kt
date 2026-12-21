@@ -15,14 +15,14 @@ import java.util.logging.Logger
  */
 abstract class LedgerStorage protected constructor(protected val logger: Logger) {
 
-    private val playerLocks = ConcurrentHashMap<UUID, Mutex>()
+    private val playerLockStripes = Array(LOCK_STRIPES) { Mutex() }
 
     /**
-     * Must stay [ConcurrentHashMap.computeIfAbsent], not Kotlin's `getOrPut`: the stdlib
-     * extension is a plain get-then-put, so simultaneous appends for one player can take
-     * different locks and fork that player's chain, which verification reports as tampering.
+     * Fixed-size striped lock table so per-player serialization never retains a Mutex for every
+     * UUID ever seen on a long-running server.
      */
-    private fun lockFor(player: UUID): Mutex = playerLocks.computeIfAbsent(player) { Mutex() }
+    protected fun lockFor(player: UUID): Mutex =
+        playerLockStripes[(player.hashCode() and 0x7FFFFFFF) % LOCK_STRIPES]
 
     private val balanceCache = ConcurrentHashMap<UUID, ConcurrentHashMap<Material, AtomicInteger>>()
 
@@ -53,6 +53,10 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         }
     }
 
+    protected fun updateBalanceCache(player: UUID, entry: LedgerEntry) {
+        if (!sharedBackend) balanceCache[player]?.get(entry.material)?.addAndGet(entry.quantity)
+    }
+
     /**
      * Serializes tip reading, entry building, and writing for one player. Shared backends override
      * this with a cross-process compare-and-swap so concurrent servers cannot fork a chain.
@@ -64,7 +68,7 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         val tip = readPlayerTip(player)
         val entry = build(tip?.lastHash)
         writeEntry(entry)
-        if (!sharedBackend) balanceCache[player]?.get(entry.material)?.addAndGet(entry.quantity)
+        updateBalanceCache(player, entry)
         entry
     }
 
@@ -104,6 +108,13 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     open suspend fun getBalances(player: UUID, materials: Collection<Material>): Map<Material, Int> =
         materials.associateWith { getBalance(player, it) }
 
+    /**
+     * Sums acquisitions recorded within the last [windowMs] milliseconds.
+     *
+     * Recent windows are pruned after [RECENT_RETENTION_MS], so passing a larger [windowMs] will
+     * be truncated by retention. On multi-server Redis deployments, keep every server's system
+     * clock synced with NTP so acquisition timestamps compare accurately across nodes.
+     */
     abstract suspend fun getRecentAcquisitions(player: UUID, material: Material, windowMs: Long = TMAR_WINDOW_MINUTES * 60_000L): Int
     abstract suspend fun getPlayerEntries(player: UUID, limit: Long = 100, offset: Long = 0): List<LedgerEntry>
 
@@ -147,8 +158,11 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     open suspend fun sharedSecret(name: String, candidate: String): String = candidate
 
     private val worldStockFallback = ConcurrentHashMap<Pair<UUID, Material>, AtomicInteger>()
-    private val worldStockLocks = ConcurrentHashMap<Pair<UUID, Material>, Mutex>()
+    private val worldStockLockStripes = Array(WORLD_STOCK_LOCK_STRIPES) { Mutex() }
     private val seedLock = Mutex()
+
+    private fun worldStockLockFor(owner: UUID, material: Material): Mutex =
+        worldStockLockStripes[((owner.hashCode() * 31 + material.ordinal) and 0x7FFFFFFF) % WORLD_STOCK_LOCK_STRIPES]
 
     /**
      * Adds [delta] to how many of [owner]'s tagged [material] are outside every player inventory,
@@ -167,7 +181,7 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
      */
     open suspend fun drawDownWorldStock(owner: UUID, material: Material, amount: Int): Int {
         if (amount <= 0) return 0
-        return worldStockLocks.computeIfAbsent(owner to material) { Mutex() }.withLock {
+        return worldStockLockFor(owner, material).withLock {
             val left = adjustWorldStock(owner, material, -amount)
             if (left >= 0) return@withLock amount
             val had = left + amount
@@ -195,7 +209,7 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     ): Int {
         if (amount <= 0) return 0
         val safeThreshold = threshold.coerceAtLeast(1)
-        return worldStockLocks.computeIfAbsent(owner to material) { Mutex() }.withLock {
+        return worldStockLockFor(owner, material).withLock {
             val left = adjustWorldStock(owner, material, -amount)
             if (left >= 0) return@withLock 0
             if (!ready) {
@@ -241,80 +255,93 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     abstract fun close()
 
     /**
-     * Verify one player's hash chain from its most recent reset point forward. Entries before
-     * that reset are kept for history and balance but never re-verified, which is how the
-     * legacy global-chain prevHashes are skipped.
+     * Single-pass chain verifier so large histories can be checked batch by batch without
+     * holding a player's entire ledger in memory at once.
      */
-    open suspend fun verifyChainIntegrity(player: UUID): IntegrityResult {
-        val read = readChainForVerification(player)
-        if (read.missingEntryIdAfterReset != null) {
-            return IntegrityResult(
-                valid = false,
-                error = "Missing entry ${read.missingEntryIdAfterReset} in chain",
-                brokenAt = read.missingEntryIdAfterReset,
-                errorKey = "commands.verify.error-chain-break",
-                errorArgs = mapOf(
-                    "entry" to read.missingEntryIdAfterReset.toString(),
-                    "expected" to "PRESENT",
-                    "actual" to "MISSING"
-                )
-            )
-        }
-        val full = read.entries
-        val tip = readPlayerTip(player)
-        if (tip != null && full.isEmpty()) {
-            return IntegrityResult(
-                valid = false,
-                error = "Chain tip expects ${tip.lastHash}, but chain is empty",
-                brokenAt = tip.lastEntryId,
-                errorKey = "commands.verify.error-chain-break",
-                errorArgs = mapOf(
-                    "entry" to tip.lastEntryId.toString(),
-                    "expected" to tip.lastHash,
-                    "actual" to "EMPTY"
-                )
-            )
-        }
-        val resets = full.filter { it.isChainReset() }
-        val resetCount = resets.size
-        val lastResetTimestamp = resets.lastOrNull()?.timestamp
-        val resetIdx = full.indexOfLast { it.isChainReset() }
-        val entries = if (resetIdx >= 0) full.subList(resetIdx, full.size) else full
+    protected class StreamingChainVerifier {
+        private var totalSeen = 0
+        private var entriesSinceReset = 0
+        private var resetCount = 0
+        private var lastResetTimestamp: Long? = null
+        private var seenReset = false
+        private var prevHash: String? = null
+        private var lastValid: UUID? = null
+        private var lastEntry: LedgerEntry? = null
+        private var firstFailure: IntegrityResult? = null
 
-        if (resetIdx < 0 && entries.isNotEmpty() && entries.first().prevHash != null) {
-            val first = entries.first()
-            return IntegrityResult(
-                valid = false,
-                error = "Chain head truncated at ${first.id}: expected GENESIS, got ${first.prevHash}",
-                brokenAt = first.id,
-                errorKey = "commands.verify.error-chain-break",
-                errorArgs = mapOf(
-                    "entry" to first.id.toString(),
-                    "expected" to "GENESIS",
-                    "actual" to (first.prevHash ?: "")
-                ),
-                resetCount = resetCount,
-                lastResetTimestamp = lastResetTimestamp
-            )
+        fun acceptMissing(missingId: UUID) {
+            if (firstFailure == null) {
+                firstFailure = IntegrityResult(
+                    valid = false,
+                    error = "Missing entry $missingId in chain",
+                    brokenAt = missingId,
+                    errorKey = "commands.verify.error-chain-break",
+                    errorArgs = mapOf(
+                        "entry" to missingId.toString(),
+                        "expected" to "PRESENT",
+                        "actual" to "MISSING"
+                    )
+                )
+            }
         }
 
-        var prevHash: String? = null
-        var lastValid: UUID? = null
-        for (entry in entries) {
+        fun accept(entry: LedgerEntry) {
+            totalSeen++
+            lastEntry = entry
+            if (entry.isChainReset()) {
+                resetCount++
+                lastResetTimestamp = entry.timestamp
+                seenReset = true
+                firstFailure = null
+                entriesSinceReset = 1
+                prevHash = null
+                lastValid = null
+                if (!entry.verifyIntegrity()) {
+                    firstFailure = IntegrityResult(
+                        valid = false,
+                        error = "Entry ${entry.id} hash mismatch",
+                        brokenAt = entry.id,
+                        lastValidEntry = null,
+                        errorKey = "commands.verify.error-hash-mismatch",
+                        errorArgs = mapOf("entry" to entry.id.toString())
+                    )
+                } else {
+                    prevHash = entry.hash
+                    lastValid = entry.id
+                }
+                return
+            }
+
+            entriesSinceReset++
+            if (firstFailure != null) return
+
+            if (!seenReset && totalSeen == 1 && entry.prevHash != null) {
+                firstFailure = IntegrityResult(
+                    valid = false,
+                    error = "Chain head truncated at ${entry.id}: expected GENESIS, got ${entry.prevHash}",
+                    brokenAt = entry.id,
+                    errorKey = "commands.verify.error-chain-break",
+                    errorArgs = mapOf(
+                        "entry" to entry.id.toString(),
+                        "expected" to "GENESIS",
+                        "actual" to entry.prevHash
+                    )
+                )
+                return
+            }
             if (!entry.verifyIntegrity()) {
-                return IntegrityResult(
+                firstFailure = IntegrityResult(
                     valid = false,
                     error = "Entry ${entry.id} hash mismatch",
                     brokenAt = entry.id,
                     lastValidEntry = lastValid,
                     errorKey = "commands.verify.error-hash-mismatch",
-                    errorArgs = mapOf("entry" to entry.id.toString()),
-                    resetCount = resetCount,
-                    lastResetTimestamp = lastResetTimestamp
+                    errorArgs = mapOf("entry" to entry.id.toString())
                 )
+                return
             }
             if (prevHash != null && entry.prevHash != prevHash) {
-                return IntegrityResult(
+                firstFailure = IntegrityResult(
                     valid = false,
                     error = "Chain break at ${entry.id}: expected $prevHash, got ${entry.prevHash}",
                     brokenAt = entry.id,
@@ -322,39 +349,78 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                     errorKey = "commands.verify.error-chain-break",
                     errorArgs = mapOf(
                         "entry" to entry.id.toString(),
-                        "expected" to prevHash,
+                        "expected" to (prevHash ?: ""),
                         "actual" to (entry.prevHash ?: "")
+                    )
+                )
+                return
+            }
+            prevHash = entry.hash
+            lastValid = entry.id
+        }
+
+        fun finish(tip: ChainTip?): IntegrityResult {
+            firstFailure?.let {
+                return it.copy(resetCount = resetCount, lastResetTimestamp = lastResetTimestamp)
+            }
+            if (tip != null && totalSeen == 0) {
+                return IntegrityResult(
+                    valid = false,
+                    error = "Chain tip expects ${tip.lastHash}, but chain is empty",
+                    brokenAt = tip.lastEntryId,
+                    errorKey = "commands.verify.error-chain-break",
+                    errorArgs = mapOf(
+                        "entry" to tip.lastEntryId.toString(),
+                        "expected" to tip.lastHash,
+                        "actual" to "EMPTY"
                     ),
                     resetCount = resetCount,
                     lastResetTimestamp = lastResetTimestamp
                 )
             }
-            prevHash = entry.hash
-            lastValid = entry.id
-        }
-        if (tip != null && entries.isNotEmpty() && entries.last().hash != tip.lastHash) {
-            val last = entries.last()
+            val last = lastEntry
+            if (tip != null && last != null && last.hash != tip.lastHash) {
+                return IntegrityResult(
+                    valid = false,
+                    error = "Chain tail mismatch at ${last.id}: expected tip ${tip.lastHash}, got ${last.hash}",
+                    brokenAt = last.id,
+                    lastValidEntry = last.id,
+                    errorKey = "commands.verify.error-chain-break",
+                    errorArgs = mapOf(
+                        "entry" to last.id.toString(),
+                        "expected" to tip.lastHash,
+                        "actual" to last.hash
+                    ),
+                    resetCount = resetCount,
+                    lastResetTimestamp = lastResetTimestamp
+                )
+            }
             return IntegrityResult(
-                valid = false,
-                error = "Chain tail mismatch at ${last.id}: expected tip ${tip.lastHash}, got ${last.hash}",
-                brokenAt = last.id,
-                lastValidEntry = last.id,
-                errorKey = "commands.verify.error-chain-break",
-                errorArgs = mapOf(
-                    "entry" to last.id.toString(),
-                    "expected" to tip.lastHash,
-                    "actual" to last.hash
-                ),
+                valid = true,
+                entriesVerified = entriesSinceReset,
                 resetCount = resetCount,
                 lastResetTimestamp = lastResetTimestamp
             )
         }
-        return IntegrityResult(
-            valid = true,
-            entriesVerified = entries.size,
-            resetCount = resetCount,
-            lastResetTimestamp = lastResetTimestamp
-        )
+    }
+
+    /**
+     * Verify one player's hash chain from its most recent reset point forward. Entries before
+     * that reset are kept for history and balance but never re-verified, which is how the
+     * legacy global-chain prevHashes are skipped.
+     */
+    open suspend fun verifyChainIntegrity(player: UUID): IntegrityResult {
+        val read = readChainForVerification(player)
+        val verifier = StreamingChainVerifier()
+        if (read.missingEntryIdAfterReset != null) {
+            verifier.acceptMissing(read.missingEntryIdAfterReset)
+            return verifier.finish(null)
+        }
+        val tip = readPlayerTip(player)
+        for (entry in read.entries) {
+            verifier.accept(entry)
+        }
+        return verifier.finish(tip)
     }
 
     /** Stops at the first failing chain. */
@@ -388,9 +454,17 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     companion object {
         private const val SEED_RUNNING = 1
         private const val SEED_DONE = 2
+        private const val LOCK_STRIPES = 1024
+        private const val WORLD_STOCK_LOCK_STRIPES = 256
 
         /** materials.yml calls tmar_limits a one-minute allowance. */
         const val TMAR_WINDOW_MINUTES = 1
+
+        /** How long recent-acquisition rows are kept for rate checks across every backend. */
+        const val RECENT_RETENTION_MS = 5 * 60 * 1000L
+
+        /** Redis key TTL for recent-acquisition sorted sets (retention plus one minute slack). */
+        const val RECENT_TTL_SECONDS = (RECENT_RETENTION_MS / 1000L) + 60L
 
         /**
          * Only items that came into being count toward the rate. Taking your own items back out of
@@ -420,19 +494,25 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                     val pw = plugin.config.getString("redis.password", "")
                     // Older configs carry both keys, but only ledger.redis_database was ever
                     // read, so it must keep winning or those servers silently change database.
-                    val db = (if (plugin.config.contains("ledger.redis_database"))
+                    val hasLegacyDb = plugin.config.contains("ledger.redis_database")
+                    if (hasLegacyDb) {
+                        logger.warning("[Ledger] Using legacy setting ledger.redis_database instead of redis.database. Move the number to redis.database and remove ledger.redis_database from config.yml.")
+                    }
+                    val db = (if (hasLegacyDb)
                         plugin.config.getInt("ledger.redis_database", 1)
                     else plugin.config.getInt("redis.database", 1)).coerceAtLeast(0)
                     val timeout = plugin.config.getLong("redis.timeout", 10L).coerceAtLeast(1L)
+                    val tls = plugin.config.getBoolean("redis.tls", false)
+                    val keyPrefix = plugin.config.getString("redis.key_prefix", "") ?: ""
                     try {
                         RedisLedgerStorage.create(
                             host, port, pw, db, timeout, logger,
                             username = plugin.config.getString("redis.username", ""),
-                            tls = plugin.config.getBoolean("redis.tls", false)
+                            tls = tls,
+                            keyPrefix = keyPrefix
                         )
                     } catch (e: Exception) {
-                        logger.severe("[Ledger] Could not reach the Redis database at $host:$port.")
-                        logger.severe("[Ledger] Check that Redis is running, and that redis.host, redis.port and redis.password in config.yml are right.")
+                        classifyRedisError(e, host, port, db, tls).forEach { logger.severe(it) }
                         logger.severe("[Ledger] The plugin will not fall back to its own file, because that would quietly split your records across servers.")
                         throw e
                     }
@@ -450,9 +530,64 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         private suspend fun createSqlite(plugin: JavaPlugin, logger: Logger): LedgerStorage = try {
             SqliteLedgerStorage.create(plugin, logger)
         } catch (e: Exception) {
-            logger.severe("[Ledger] Could not open the ledger database in ${plugin.dataFolder.absolutePath}.")
-            logger.severe("[Ledger] The usual causes are a full disk, a read-only plugin folder, or a second server using the same folder.")
+            classifySqliteError(e, plugin.dataFolder.absolutePath).forEach { logger.severe(it) }
             throw e
+        }
+
+        internal fun classifyRedisError(
+            e: Throwable,
+            host: String,
+            port: Int,
+            database: Int,
+            tls: Boolean
+        ): List<String> {
+            val causes = generateSequence(e) { it.cause }.take(6).toList()
+            val text = causes.joinToString(" | ") { "${it.javaClass.simpleName}: ${it.message.orEmpty()}" }.lowercase()
+            val lines = mutableListOf("[Ledger] Could not reach the Redis database at $host:$port (database $database).")
+            when {
+                "wrongpass" in text || "noauth" in text || "invalid username-password" in text || "authentication required" in text ->
+                    lines += "[Ledger] Redis rejected the login. Check redis.username and redis.password in config.yml."
+                "ssl" in text || "tls" in text || "handshake" in text || "pkix" in text || "not an ssl" in text ->
+                    lines += if (tls) {
+                        "[Ledger] The encrypted connection (TLS) failed. Check whether this Redis port expects redis.tls: false, or verify the server certificate."
+                    } else {
+                        "[Ledger] The TLS handshake failed. If this Redis server requires encryption, set redis.tls: true in config.yml."
+                    }
+                "db index is out of range" in text || "invalid db index" in text ->
+                    lines += "[Ledger] Redis does not have database $database. Pick a lower redis.database number (usually 0 to 15)."
+                "readonly" in text ->
+                    lines += "[Ledger] Redis is in read-only mode (often a replica instead of the primary server). Point redis.host at the writable primary."
+                causes.any { it is java.net.UnknownHostException } || "unknownhost" in text || "name or service not known" in text ->
+                    lines += "[Ledger] Could not look up the host name '$host'. Check redis.host and your server's DNS."
+                "connection refused" in text ->
+                    lines += "[Ledger] Nothing answered at $host:$port. Check that Redis is running and the port is open."
+                "timed out" in text || "timeout" in text ->
+                    lines += "[Ledger] Connecting to Redis timed out. Check firewall rules and redis.timeout in config.yml."
+                else ->
+                    lines += "[Ledger] Check that Redis is running, and that redis.host, redis.port and redis.password in config.yml are right."
+            }
+            return lines
+        }
+
+        internal fun classifySqliteError(e: Throwable, folderPath: String): List<String> {
+            val causes = generateSequence(e) { it.cause }.take(6).toList()
+            val text = causes.joinToString(" | ") { "${it.javaClass.simpleName}: ${it.message.orEmpty()}" }.lowercase()
+            val lines = mutableListOf("[Ledger] Could not open the ledger database in $folderPath.")
+            when {
+                causes.any { it is UnsatisfiedLinkError } || "no native library" in text || "sqlitejdbc" in text && "native" in text ->
+                    lines += "[Ledger] The SQLite native driver could not load. Your host may block executing files in /tmp or the plugin folder."
+                "sqlite_corrupt" in text || "sqlite_notadb" in text || "malformed" in text || "not a database" in text ->
+                    lines += "[Ledger] The ledger database file appears damaged. Stop the server, restore it from backup (or move it aside to start fresh), and restart."
+                "sqlite_full" in text || "no space left" in text || "disk is full" in text ->
+                    lines += "[Ledger] The disk is full. Free up storage space and restart the server."
+                "sqlite_readonly" in text || "read-only" in text || "permission denied" in text || "access is denied" in text ->
+                    lines += "[Ledger] The plugin folder or database file is read-only. Fix file permissions and restart."
+                "sqlite_busy" in text || "sqlite_locked" in text || "database is locked" in text ->
+                    lines += "[Ledger] Another process or server is holding the database open. Make sure only one server uses this folder."
+                else ->
+                    lines += "[Ledger] The usual causes are a full disk, a read-only plugin folder, or a second server using the same folder."
+            }
+            return lines
         }
     }
 }

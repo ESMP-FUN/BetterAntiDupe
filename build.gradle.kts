@@ -139,8 +139,12 @@ project(":redis-libs") {
         relocate("io.netty", "com.esmpfun.antidupe.libs.netty")
         relocate("io.lettuce", "com.esmpfun.antidupe.libs.lettuce")
         relocate("reactor", "com.esmpfun.antidupe.libs.reactor")
-        // Shared with kotlinx-coroutines-reactive in the main jar, so it keeps its name.
+        relocate("redis.clients", "com.esmpfun.antidupe.libs.redis.clients")
+        // Shared with kotlinx-coroutines-reactive in the main jar, so it keeps its name here.
         exclude("org/reactivestreams/**")
+        // Provided by the server / compile-time annotations.
+        exclude("org/slf4j/**")
+        exclude("org/jspecify/**")
         exclude("io/netty/channel/epoll/**", "io/netty/channel/kqueue/**", "io/netty/channel/uring/**")
         exclude("io/netty/incubator/**", "META-INF/native/**")
         exclude("META-INF/io.netty.versions.properties")
@@ -205,10 +209,18 @@ tasks.shadowJar {
     // Our Redis code names Lettuce by its own name; :redis-libs ships it already moved.
     relocate("io.lettuce", "com.esmpfun.antidupe.libs.lettuce")
     relocate("reactor", "com.esmpfun.antidupe.libs.reactor")
+    relocate("redis.clients", "com.esmpfun.antidupe.libs.redis.clients")
+    relocate("org.reactivestreams", "com.esmpfun.antidupe.libs.reactivestreams")
+    relocate("kotlinx", "com.esmpfun.antidupe.libs.kotlinx")
+    relocate("kotlin", "com.esmpfun.antidupe.libs.kotlin")
+    relocate("_COROUTINE", "com.esmpfun.antidupe.libs._COROUTINE")
 
     // io.netty itself stays the server's: the packet tag stripper works on the server's own
     // pipeline. Redis brings its own Netty from :redis-libs under a different name.
     exclude("io/netty/**")
+    // Server ships SLF4J 2.0 and JSpecify annotations stay unrelocated for the public API.
+    exclude("org/slf4j/**")
+    exclude("org/jspecify/**")
 
     exclude("META-INF/com.android.tools/**")
     exclude("META-INF/proguard/**")

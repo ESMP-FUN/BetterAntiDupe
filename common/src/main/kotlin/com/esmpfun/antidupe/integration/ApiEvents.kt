@@ -28,12 +28,18 @@ object ApiEvents {
     /** Must run off the main thread. Returns false when another plugin cancelled the alert. */
     fun alertAllowed(alert: DupeAlert): Boolean {
         if (DupeAlertEvent.getHandlerList().registeredListeners.isEmpty()) return true
+        // During shutdown, Bukkit/Spigot may report every thread as primary and reject async events.
+        if (Bukkit.isPrimaryThread()) return true
         val event = DupeAlertEvent(
             alert.player, alert.playerName, alert.material, kindOf(alert), alert.severity.toApi(),
             alert.excess, alert.details, alert.afterUncleanShutdown
         )
-        Bukkit.getPluginManager().callEvent(event)
-        return !event.isCancelled
+        return try {
+            Bukkit.getPluginManager().callEvent(event)
+            !event.isCancelled
+        } catch (_: IllegalStateException) {
+            true
+        }
     }
 
     /** Runs on the player's thread. Returns false when another plugin cancelled the removal. */

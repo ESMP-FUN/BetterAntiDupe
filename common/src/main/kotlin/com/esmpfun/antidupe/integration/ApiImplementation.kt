@@ -21,17 +21,32 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 
 /** The plugin's side of the public API. Reads Chain of Custody fresh on every call, since it can be missing. */
-class ApiImplementation(
-    private val plugin: BetterAntiDupe,
+class ApiImplementation internal constructor(
+    private val cocProvider: () -> com.esmpfun.antidupe.ledger.ChainOfCustody?,
+    private val versionProvider: () -> String,
     private val scope: CoroutineScope
 ) : BetterAntiDupeApi, ItemLedger, OwnershipMarks, Suspects {
 
-    private val coc get() = plugin.getChainOfCustody()
+    constructor(plugin: BetterAntiDupe, scope: CoroutineScope) : this(
+        cocProvider = { plugin.getChainOfCustody() },
+        versionProvider = {
+            @Suppress("DEPRECATION")
+            plugin.description.version
+        },
+        scope = scope
+    )
+
+    @Volatile private var closed = false
+
+    private val coc get() = if (closed) null else cocProvider()
+
+    internal fun close() {
+        closed = true
+    }
 
     override fun apiLevel(): Int = BetterAntiDupeApi.API_LEVEL
 
-    @Suppress("DEPRECATION")
-    override fun pluginVersion(): String = plugin.description.version
+    override fun pluginVersion(): String = versionProvider()
 
     override fun isTracking(): Boolean = coc != null
 
@@ -43,7 +58,8 @@ class ApiImplementation(
 
     override fun isTracked(material: Material): Boolean = coc?.trackedMaterials?.contains(material) == true
 
-    override fun trackedMaterials(): Set<Material> = coc?.trackedMaterials.orEmpty()
+    override fun trackedMaterials(): Set<Material> =
+        coc?.trackedMaterials ?: java.util.Collections.emptySet()
 
     override fun recordGrant(player: UUID, material: Material, amount: Int, source: String): CompletableFuture<Void?> {
         val c = coc ?: return done()
@@ -70,15 +86,24 @@ class ApiImplementation(
     }
 
     override fun balances(player: UUID): CompletableFuture<Map<Material, Int>> {
-        val c = coc ?: return CompletableFuture.completedFuture(emptyMap())
-        return scope.future { c.getAllBalances(player).filterKeys { it in c.trackedMaterials } }
+        val c = coc ?: return CompletableFuture.completedFuture(java.util.Collections.emptyMap())
+        return scope.future {
+            java.util.Map.copyOf(c.getAllBalances(player).filterKeys { it in c.trackedMaterials })
+        }
     }
 
     override fun check(player: Player): CompletableFuture<CheckResult> {
         val c = coc ?: return CompletableFuture.completedFuture(
             CheckResult(player.uniqueId, System.currentTimeMillis(), true, "Item tracking is not running", emptyList())
         )
-        return scope.future { c.reconciliationEngine.reconcile(player, ignoreCooldown = true).toApi() }
+        return scope.future { c.reconciliationEngine.reconcile(player, ignoreCooldown = false).toApi() }
+    }
+
+    override fun inspect(player: Player): CompletableFuture<CheckResult> {
+        val c = coc ?: return CompletableFuture.completedFuture(
+            CheckResult(player.uniqueId, System.currentTimeMillis(), true, "Item tracking is not running", emptyList())
+        )
+        return scope.future { c.reconciliationEngine.reconcile(player, ignoreCooldown = true, quiet = true).toApi() }
     }
 
     override fun owner(stack: ItemStack): Optional<UUID> = Optional.ofNullable(coc?.ownershipManager?.getOwner(stack))

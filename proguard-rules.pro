@@ -33,15 +33,17 @@
 
 # Libraries that find their own parts by reflection, ServiceLoader or field
 # updaters. Kept whole so the Redis backend, update checks and metrics behave
-# exactly as they were written; only our own code and Kotlin's are trimmed.
--keep class com.esmpfun.antidupe.libs.** { *; }
--keep class io.netty.** { *; }
+# exactly as they were written; only our own code and Kotlin's stdlib are trimmed.
+-keep class com.esmpfun.antidupe.libs.faststats.** { *; }
+-keep class com.esmpfun.antidupe.libs.json.** { *; }
+-keep class com.esmpfun.antidupe.libs.lettuce.** { *; }
+-keep class com.esmpfun.antidupe.libs.reactor.** { *; }
+-keep class com.esmpfun.antidupe.libs.netty.** { *; }
+-keep class com.esmpfun.antidupe.libs.redis.clients.** { *; }
+-keep class com.esmpfun.antidupe.libs.reactivestreams.** { *; }
+-keep class com.esmpfun.antidupe.libs.kotlinx.** { *; }
+-keep class com.esmpfun.antidupe.libs._COROUTINE.** { *; }
 -keep class io.github.darkstarworks.adp.pluginpulse.** { *; }
--keep class kotlinx.coroutines.** { *; }
--keep class org.reactivestreams.** { *; }
--keep class org.jspecify.** { *; }
--keep class org.slf4j.** { *; }
--keep class redis.clients.** { *; }
 
 -keepattributes Exceptions, InnerClasses, Signature, EnclosingMethod, *Annotation*, SourceFile, LineNumberTable, RuntimeVisible*Annotations
 
@@ -54,10 +56,7 @@
 -dontwarn io.netty.**
 -dontwarn com.esmpfun.antidupe.libs.**
 -dontwarn io.github.darkstarworks.adp.pluginpulse.**
--dontwarn kotlinx.coroutines.**
 -dontwarn org.jetbrains.annotations.**
 -dontwarn org.jspecify.**
 -dontwarn org.slf4j.**
--dontwarn redis.clients.**
--dontwarn kotlin.**
 -dontnote

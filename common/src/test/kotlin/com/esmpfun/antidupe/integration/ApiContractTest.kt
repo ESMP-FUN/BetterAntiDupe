@@ -1,0 +1,304 @@
+package com.esmpfun.antidupe.integration
+
+import com.esmpfun.antidupe.api.BetterAntiDupeApi
+import com.esmpfun.antidupe.api.event.DupeAlertEvent
+import com.esmpfun.antidupe.api.event.DupeBlockedEvent
+import com.esmpfun.antidupe.api.event.DupeRemovalEvent
+import com.esmpfun.antidupe.api.model.AlertKind
+import com.esmpfun.antidupe.api.model.Protection
+import com.esmpfun.antidupe.api.model.Severity as ApiSeverity
+import com.esmpfun.antidupe.ledger.AlertType
+import com.esmpfun.antidupe.ledger.ChainOfCustody
+import com.esmpfun.antidupe.ledger.DupeAlert
+import com.esmpfun.antidupe.ledger.LedgerAction
+import com.esmpfun.antidupe.ledger.LedgerMetadata
+import com.esmpfun.antidupe.ledger.MemoryLedgerStorage
+import com.esmpfun.antidupe.ledger.Severity
+import com.esmpfun.antidupe.platform.PlatformScheduler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import org.bukkit.Bukkit
+import org.bukkit.GameMode
+import org.bukkit.Location
+import org.bukkit.Material
+import org.bukkit.Server
+import org.bukkit.entity.Entity
+import org.bukkit.entity.Player
+import org.bukkit.event.Event
+import org.bukkit.event.EventPriority
+import org.bukkit.event.HandlerList
+import org.bukkit.event.Listener
+import org.bukkit.inventory.Inventory
+import org.bukkit.inventory.InventoryView
+import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.PlayerInventory
+import org.bukkit.plugin.EventExecutor
+import org.bukkit.plugin.Plugin
+import org.bukkit.plugin.PluginManager
+import java.io.File
+import java.lang.reflect.Proxy
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.logging.Logger
+import kotlin.io.path.createTempDirectory
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class ApiContractTest {
+
+    private companion object {
+        inline fun <reified T> proxy(crossinline call: (String, Array<out Any?>) -> Any?): T =
+            Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { self, m, args ->
+                when (m.name) {
+                    "equals" -> self === args?.firstOrNull()
+                    "hashCode" -> System.identityHashCode(self)
+                    "toString" -> "${T::class.java.simpleName}Proxy"
+                    else -> call(m.name, args ?: emptyArray())
+                }
+            } as T
+    }
+
+    private class ImmediateBackend : PlatformScheduler.Backend {
+        override val isFolia: Boolean = false
+        override val platformName: String = "Paper"
+        override fun ownsMainThread(): Boolean = true
+        override fun ownsEntity(entity: Entity): Boolean = true
+        override fun ownsLocation(location: Location): Boolean = true
+        override fun scheduleMain(plugin: Plugin, task: Runnable) = task.run()
+        override fun scheduleEntity(plugin: Plugin, entity: Entity, task: Runnable, onRetired: Runnable?): Boolean {
+            task.run(); return true
+        }
+        override fun scheduleEntityLater(plugin: Plugin, entity: Entity, delayTicks: Long, task: Runnable, onRetired: Runnable?): Boolean {
+            task.run(); return true
+        }
+        override fun scheduleLocation(plugin: Plugin, location: Location, task: Runnable) = task.run()
+        override fun scheduleLocationLater(plugin: Plugin, location: Location, delayTicks: Long, task: Runnable) = task.run()
+        override fun scheduleAsync(plugin: Plugin, task: Runnable) = task.run()
+    }
+
+    private fun fakePlayer(id: UUID, name: String): Player {
+        val emptyInv = proxy<PlayerInventory> { m, _ ->
+            when (m) {
+                "getContents" -> emptyArray<ItemStack?>()
+                "getStorageContents" -> emptyArray<ItemStack?>()
+                "getArmorContents" -> emptyArray<ItemStack?>()
+                "getExtraContents" -> emptyArray<ItemStack?>()
+                "getSize" -> 0
+                "iterator" -> emptyList<ItemStack?>().iterator()
+                else -> null
+            }
+        }
+        val emptyTop = proxy<Inventory> { m, _ ->
+            when (m) {
+                "getContents" -> emptyArray<ItemStack?>()
+                "getSize" -> 0
+                "iterator" -> emptyList<ItemStack?>().iterator()
+                else -> null
+            }
+        }
+        val view = proxy<InventoryView> { m, _ ->
+            when (m) {
+                "getTopInventory" -> emptyTop
+                "getBottomInventory" -> emptyInv
+                "getCursor" -> null
+                else -> null
+            }
+        }
+        val emptyCursor = object : ItemStack() {
+            override fun getType(): Material = Material.AIR
+            override fun getAmount(): Int = 0
+            override fun hasItemMeta(): Boolean = false
+        }
+        return proxy { m, _ ->
+            when (m) {
+                "getUniqueId" -> id
+                "getName" -> name
+                "isOnline" -> true
+                "isValid" -> true
+                "getGameMode" -> GameMode.SURVIVAL
+                "getInventory" -> emptyInv
+                "getOpenInventory" -> view
+                "getItemOnCursor" -> emptyCursor
+                else -> null
+            }
+        }
+    }
+
+    private fun withCoc(cooldownMs: Long = 60_000L, block: suspend (ApiImplementation, ChainOfCustody, Player, CopyOnWriteArrayList<DupeAlert>) -> Unit) = runBlocking {
+        val dir: File = createTempDirectory("adp-api-test").toFile()
+        val logger = Logger.getLogger("ApiContractTest")
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val server = proxy<Server> { m, _ ->
+            when (m) {
+                "getOnlinePlayers" -> emptyList<Player>()
+                "getLogger" -> logger
+                else -> null
+            }
+        }
+        val plugin = proxy<Plugin> { m, _ ->
+            when (m) {
+                "getDataFolder" -> dir
+                "getLogger" -> logger
+                "getName" -> "BetterAntiDupe"
+                "isEnabled" -> true
+                "getServer" -> server
+                else -> null
+            }
+        }
+        val scheduler = PlatformScheduler(plugin, ImmediateBackend(), logger)
+        val storage = MemoryLedgerStorage(logger)
+        val tracked = mutableSetOf(Material.DIAMOND_BLOCK, Material.BEACON)
+        val coc = ChainOfCustody.initialize(
+            plugin = plugin,
+            scope = scope,
+            scheduler = scheduler,
+            ledgerStorage = storage,
+            trackedMaterials = tracked,
+            tmarLimits = emptyMap(),
+            witnessRadius = 48.0,
+            verifiedThreshold = 3,
+            suspiciousSoloRatio = 0.8,
+            reconciliationCooldownMs = cooldownMs,
+            alertThresholds = mapOf(Material.DIAMOND_BLOCK to 1),
+            defaultAlertThreshold = 1,
+            sensitivity = 50,
+            logger = logger,
+            startImmediately = false
+        )
+        // Mutating caller's set after initialize must not affect ChainOfCustody.
+        tracked.clear()
+        val alerts = CopyOnWriteArrayList<DupeAlert>()
+        coc.onDupeAlert { alerts.add(it) }
+        val api = ApiImplementation({ coc }, { "5.0.0" }, scope)
+        val player = fakePlayer(UUID.fromString("00000000-0000-0000-0000-000000000abc"), "Alice")
+        storage.appendBuilt(player.uniqueId, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 5, LedgerMetadata())
+        try {
+            block(api, coc, player, alerts)
+        } finally {
+            scope.cancel()
+            coc.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `trackedMaterials and balances return unmodifiable snapshots`() = withCoc { api, _, player, _ ->
+        assertEquals(BetterAntiDupeApi.API_LEVEL, api.apiLevel())
+        assertTrue(api.apiLevel() >= 3)
+
+        val materials = api.trackedMaterials()
+        assertTrue(Material.DIAMOND_BLOCK in materials)
+        assertFailsWith<UnsupportedOperationException> {
+            (materials as MutableSet<Material>).clear()
+        }
+
+        val balances = api.balances(player.uniqueId).get()
+        assertEquals(5, balances[Material.DIAMOND_BLOCK])
+        assertFailsWith<UnsupportedOperationException> {
+            (balances as MutableMap<Material, Int>).clear()
+        }
+    }
+
+    @Test
+    fun `check respects cooldown while inspect is read-only and ignores cooldown`() = withCoc(cooldownMs = 60_000L) { api, _, player, alerts ->
+        val firstCheck = api.check(player).get()
+        assertFalse(firstCheck.skipped())
+
+        val secondCheck = api.check(player).get()
+        assertTrue(secondCheck.skipped())
+
+        val inspect = api.inspect(player).get()
+        assertFalse(inspect.skipped())
+        assertTrue(alerts.isEmpty())
+    }
+
+    @Test
+    fun `close prevents further API work and returns offline defaults`() = withCoc { api, _, player, _ ->
+        assertTrue(api.isTracking())
+        api.close()
+        assertFalse(api.isTracking())
+        assertTrue(api.trackedMaterials().isEmpty())
+        assertEquals(0, api.balance(player.uniqueId, Material.DIAMOND_BLOCK).get())
+        assertTrue(api.balances(player.uniqueId).get().isEmpty())
+        assertTrue(api.check(player).get().skipped())
+        assertTrue(api.inspect(player).get().skipped())
+    }
+
+    @Test
+    fun `events clone location and reject null required parameters`() {
+        val loc = Location(null, 1.0, 64.0, 2.0)
+        val blocked = DupeBlockedEvent(Protection.TNT_DUPER, null, loc)
+        loc.x = 999.0
+        assertEquals(1.0, blocked.location.x)
+
+        assertFailsWith<NullPointerException> {
+            DupeBlockedEvent(null!!, null, loc)
+        }
+        assertFailsWith<NullPointerException> {
+            DupeAlertEvent(null!!, "Alice", Material.DIAMOND_BLOCK, AlertKind.CARRYING_EXTRA, ApiSeverity.HIGH, 1, "d", false)
+        }
+        val player = fakePlayer(UUID.randomUUID(), "Bob")
+        assertFailsWith<NullPointerException> {
+            DupeRemovalEvent(player, null!!, 1, ApiSeverity.HIGH)
+        }
+    }
+
+    @Test
+    fun `alertAllowed allows alerts when listener dispatch throws IllegalStateException or runs on primary thread`() {
+        val alert = DupeAlert(
+            type = AlertType.BALANCE_DISCREPANCY,
+            player = UUID.randomUUID(),
+            playerName = "Carol",
+            material = Material.DIAMOND_BLOCK,
+            details = "test",
+            severity = Severity.HIGH,
+            timestamp = System.currentTimeMillis()
+        )
+        // With no listeners registered, always returns true.
+        assertTrue(ApiEvents.alertAllowed(alert))
+
+        // Install a temporary Bukkit.server if none is set yet so we can register a dummy listener.
+        val serverField = Bukkit::class.java.getDeclaredField("server").apply { isAccessible = true }
+        val prevServer = serverField.get(null)
+        val dummyListener = object : Listener {}
+        val dummyPlugin = proxy<Plugin> { m, _ -> if (m == "getName") "Dummy" else null }
+        val pm = proxy<PluginManager> { m, _ ->
+            when (m) {
+                "callEvent" -> throw IllegalStateException("may only be triggered asynchronously")
+                else -> null
+            }
+        }
+        val server = proxy<Server> { m, _ ->
+            when (m) {
+                "getPluginManager" -> pm
+                "isPrimaryThread" -> false
+                "getLogger" -> Logger.getLogger("ApiContractTest")
+                "getVersion" -> "test"
+                "getName" -> "test"
+                "getBukkitVersion" -> "test"
+                else -> null
+            }
+        }
+        val registered = org.bukkit.plugin.RegisteredListener(
+            dummyListener,
+            EventExecutor { _, _: Event -> },
+            EventPriority.NORMAL,
+            dummyPlugin,
+            false
+        )
+        try {
+            serverField.set(null, server)
+            DupeAlertEvent.getHandlerList().register(registered)
+            assertTrue(ApiEvents.alertAllowed(alert))
+        } finally {
+            DupeAlertEvent.getHandlerList().unregister(dummyListener)
+            serverField.set(null, prevServer)
+        }
+    }
+}

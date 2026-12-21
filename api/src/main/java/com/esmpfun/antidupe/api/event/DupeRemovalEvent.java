@@ -1,6 +1,7 @@
 package com.esmpfun.antidupe.api.event;
 
 import com.esmpfun.antidupe.api.model.Severity;
+import java.util.Objects;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Cancellable;
@@ -24,10 +25,10 @@ public final class DupeRemovalEvent extends Event implements Cancellable {
     private boolean cancelled;
 
     public DupeRemovalEvent(Player player, Material material, int amount, Severity severity) {
-        this.player = player;
-        this.material = material;
+        this.player = Objects.requireNonNull(player, "player");
+        this.material = Objects.requireNonNull(material, "material");
         this.amount = amount;
-        this.severity = severity;
+        this.severity = Objects.requireNonNull(severity, "severity");
     }
 
     public Player getPlayer() {

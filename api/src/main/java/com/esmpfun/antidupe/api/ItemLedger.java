@@ -23,7 +23,7 @@ public interface ItemLedger {
     /** True when this kind of item is watched. Untracked items need no recording at all. */
     boolean isTracked(Material material);
 
-    /** Every kind of item currently watched. */
+    /** Every kind of item currently watched. Returns an unmodifiable snapshot. */
     Set<Material> trackedMaterials();
 
     /**
@@ -37,8 +37,10 @@ public interface ItemLedger {
     /**
      * Declares items your plugin took out of a player's inventory (a sell shop, a custom recipe,
      * a tax). Pass the stacks exactly as they were removed: only items marked as this player's
-     * are counted, including ones inside shulker boxes and bundles. Reads the stacks right away,
-     * so they can be changed once this returns.
+     * are counted, including ones inside shulker boxes and bundles. Reads the stacks synchronously
+     * on the calling thread, so live inventory stacks must be passed from their owning thread (the
+     * main thread on Paper/Spigot, or the owning entity/region thread on Folia) or cloned there
+     * first. Once this returns, the passed stacks may be changed.
      *
      * @param source short label that shows in the player's history
      */
@@ -47,9 +49,25 @@ public interface ItemLedger {
     /** What the record says the player should hold of one item. */
     CompletableFuture<Integer> balance(UUID player, Material material);
 
-    /** What the record says the player should hold, per tracked item. */
+    /** What the record says the player should hold, per tracked item. Returns an unmodifiable snapshot. */
     CompletableFuture<Map<Material, Integer>> balances(UUID player);
 
-    /** Runs a balance check on an online player now and reports what it found. */
+    /**
+     * Runs a full balance check on an online player and reports what it found.
+     *
+     * <p>Unlike {@link #inspect(Player)}, this may heal negative records, sign older marks, raise
+     * alerts, update suspicion, and trigger automatic removal when configured. It respects the
+     * configured per-player cooldown. Safe to call from any thread.
+     */
     CompletableFuture<CheckResult> check(Player player);
+
+    /**
+     * Runs a read-only balance check on an online player and reports what it found.
+     *
+     * <p>Ignores the per-player cooldown and writes nothing, signs nothing, alerts nobody, removes
+     * nothing, and leaves suspicion unchanged. Safe to call from any thread.
+     *
+     * @since API level 3
+     */
+    CompletableFuture<CheckResult> inspect(Player player);
 }

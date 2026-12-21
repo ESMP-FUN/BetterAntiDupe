@@ -198,8 +198,9 @@ class ChainOfCustody private constructor(
                     settleTracker, scope, scheduler, logger, worldStock)
             } else null
 
+            val immutableTrackedMaterials = java.util.Collections.unmodifiableSet(LinkedHashSet(trackedMaterials))
             val coc = ChainOfCustody(plugin, ledgerStorage, ownershipManager, witnessManager,
-                reconciliationEngine, eventHandler, scope, trackedMaterials, logger,
+                reconciliationEngine, eventHandler, scope, immutableTrackedMaterials, logger,
                 scheduler, sweepIntervalMinutes, sweepStaggerMs,
                 worldStock, deliveries, settleTracker)
             cocRef = coc

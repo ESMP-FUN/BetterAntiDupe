@@ -3,12 +3,14 @@ package com.esmpfun.antidupe.api;
 /**
  * Entry point of the BetterAntiDupe API.
  *
- * <p>Every method is safe to call from any thread unless its own documentation says otherwise.
+ * <p>Methods that work only with IDs, counts or primitives are safe to call from any thread.
+ * Methods that take a live Bukkit {@code ItemStack} or {@code Player} state their own thread
+ * requirements.
  */
 public interface BetterAntiDupeApi {
 
     /** Raised whenever the API gains methods or events, so callers can check before using them. */
-    int API_LEVEL = 2;
+    int API_LEVEL = 3;
 
     /** The {@link #API_LEVEL} of the BetterAntiDupe that is actually installed. */
     int apiLevel();

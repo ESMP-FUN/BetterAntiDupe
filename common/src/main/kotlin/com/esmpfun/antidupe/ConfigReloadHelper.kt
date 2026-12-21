@@ -124,6 +124,10 @@ internal fun validateStartupConfig(
         if (timeout <= 0L) {
             warnings += "redis.timeout ($timeout) must be positive; using 1 second."
         }
+        val keyPrefix = config.getString("redis.key_prefix", "") ?: ""
+        if (keyPrefix.any { it.isWhitespace() || it.isISOControl() }) {
+            warnings += "redis.key_prefix ('$keyPrefix') should not contain spaces or control characters."
+        }
     }
 
     val sensitivity = config.getInt("detection.sensitivity", 50)
