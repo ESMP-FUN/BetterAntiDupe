@@ -19,6 +19,8 @@ After editing, run `/adp reload`. Messages, language, alerts and removal setting
 | `language` | [Language and messages](../using-it/language-and-messages.md) |
 | `materials.yml` | [Choosing what gets tracked](../using-it/what-gets-tracked.md) |
 
+Commonly asked storage settings (`storage.sqlite_ledger_file`, default `"ledger.db"`, and `redis.timeout`, default `10` seconds) are explained on [More than one server: share records](../getting-started/storage.md).
+
 ## Detection
 
 <details>
@@ -173,13 +175,13 @@ strip_whitelist: ["itemsadder", "mmoitems"]
 
 <details>
 
-<summary><code>ownership.namespace</code> and <code>ownership.key</code></summary>
+<summary><code>ownership.namespace</code>, <code>ownership.key</code> and <code>ownership.legacy_keys</code></summary>
 
-**Defaults:** `antidupepro` and `adp_owner`
+**Defaults:** `antidupepro`, `adp_owner` and `[]`
 
 The name of the hidden mark. Rename it so a leaked screenshot shows something meaningless instead of a name that points at this plugin.
 
-Renaming is safe. Every old name is remembered automatically (in the `ownership-key` file next to `config.yml`), items already marked stay tracked, and they pick up the new name as they change hands.
+Renaming is safe. Every old name is remembered automatically (in the `ownership-key` file next to `config.yml`), items already marked stay tracked, and they pick up the new name as they change hands. Leave `ownership.legacy_keys` empty unless you deleted the `ownership-key` file and need to list an older name by hand (for example `["antidupepro:adp_owner"]`).
 
 </details>
 
@@ -194,7 +196,7 @@ Every mark is signed with a secret only your server knows. A mark made anywhere 
 The secret is made on the first start, in `plugins/BetterAntiDupe/mark-signing.key`.
 
 * Keep that file private, and never delete it. Marks signed with a lost secret stop counting.
-* If this server shares items with others, for example through an inventory sync plugin, copy the file to each of them and restart.
+* If this server shares items with others, for example through an inventory sync plugin, copy the file over SFTP or SCP with owner-only permissions (`chmod 600`) to each of them and restart.
 * Servers that share a Redis database share the secret by themselves.
 
 </details>
@@ -217,16 +219,52 @@ After upgrading, check `/adp marks` now and then. Once hardly any old marks are 
 
 <details>
 
+<summary><code>ownership.accept_v1_marks</code></summary>
+
+**Default:** `AUTO`
+
+Older marks created before material binding used a shorter signature format.
+
+* `AUTO`: follows `mark-signing.key` (off on brand-new servers, on for servers upgrading from an older version).
+* `ACCEPT`: always accept the older format and upgrade it as players carry those items.
+* `IGNORE`: reject the older format outright.
+
+</details>
+
+<details>
+
+<summary><code>ownership.flag_unknown_keys_as_forged</code></summary>
+
+**Default:** `false`
+
+Marks with a valid shape but an unknown key ID normally count as coming from another server (for example through an inventory sync plugin). Turn this on for standalone single-server setups to flag them as fake instead.
+
+</details>
+
+<details>
+
 <summary><code>ownership.mark_plugin_deliveries</code></summary>
 
 **Default:** `true`
 
 Items players get from other plugins (an auction house, a shop, an orders board, a crate, a grave or a kit) get the new holder's mark as they arrive, and are added to that player's record. This works with menu- and command-based shops, auction houses, orders boards, crates and graves, and records the plugin or command in `/adp ledger history`. They then stack with the player's own items, and come off the record of whoever had them before. Faked marks are left alone so staff still get an alert.
 
-* On: a diamond bought from the auction house stacks with diamonds the player mined.
+* On: a diamond block bought from the auction house stacks with diamond blocks the player mined.
 * Off: items from other plugins keep the mark they arrived with, and will not stack with the player's own.
 
 Restart the server after changing it. Two plugins need a setting of their own changed as well, see [Auction houses, shops and other plugins](../using-it/other-plugins.md).
+
+</details>
+
+## Setup tour
+
+<details>
+
+<summary><code>setup.reminder.enabled</code></summary>
+
+**Default:** `true`
+
+When an admin joins, remind them about `/adp setup` until they have tried it (at most once a week, and three times in all). Set to `false` to never remind. Applies straight away on `/adp reload`.
 
 </details>
 

@@ -25,7 +25,7 @@ Alerts arrive as coloured boxes, red for the most serious.
 
 1. In Telegram, message **@BotFather**, send `/newbot`, and follow its steps. At the end it gives you a **bot token**, which looks like `123456:ABC-DEF...`.
 2. Add your new bot to the group or channel where alerts should appear.
-3. Add **@getidsbot** to that same group. It replies with the chat id. Group ids usually start with `-100`.
+3. Add **@getidsbot** to that same group. It replies with the chat id (group ids usually start with `-100`). Remove **@getidsbot** from the group right after copying the id.
 4. In `config.yml`:
 
    ```yaml
@@ -52,14 +52,14 @@ Alerts arrive as coloured boxes, red for the most serious.
 4. Run `/adp reload`, then `/adp test alert`.
 
 {% hint style="warning" %}
-**Keep these URLs and tokens private.** Anyone who has one can post in your channel. Do not share your `config.yml` publicly.
+**Keep these URLs, tokens and alert channels private.** Restrict your Discord, Telegram or Slack alert channel to trusted staff only, and never share `config.yml` publicly. Anyone who has a webhook URL or bot token can post in your channel; if one leaks, delete and regenerate it straight away.
 {% endhint %}
 
 `/adp test alert` tells you, for each app, whether the alert was delivered or why it failed. More on [Testing in-game](../help/testing-in-game.md#are-discord-telegram-or-slack-alerts-arriving).
 
 ## How many alerts you get
 
-By default you only hear about `HIGH` and `CRITICAL` alerts, and never the same player and item twice within 30 seconds. So one incident is one message, not fifty.
+By default you only hear about `HIGH` and `CRITICAL` alerts, and never the same kind of alert about the same player and item twice within 30 seconds. So one incident is one message, not fifty.
 
 <details>
 
@@ -77,7 +77,7 @@ Use `CRITICAL` for only the most certain ones, or `LOW` to see everything, small
 
 **Default:** `30`
 
-How many seconds to wait before sending another alert about the same player and item.
+How many seconds to wait before sending the same kind of alert about the same player and item again.
 
 </details>
 
@@ -85,13 +85,13 @@ How many seconds to wait before sending another alert about the same player and 
 
 <summary>Anything else: n8n, Zapier, your own bot</summary>
 
-Turn on `generic` and set `url`:
+Turn on `generic` and set `url`. Always use `https://` and include an unguessable secret path or token in the URL, because no separate authentication header is sent:
 
 ```yaml
 notifications:
   generic:
     enabled: true
-    url: "https://your-service.example/hook"
+    url: "https://your-service.example/hook/replace-with-random-secret"
 ```
 
 Every alert is sent there as a POST with this body:
@@ -103,9 +103,11 @@ Every alert is sent there as a POST with this body:
   "severity": "CRITICAL",
   "player": "Steve",
   "playerUuid": "069a79f4-44e9-4726-a5be-fca90e38aaf5",
-  "material": "ENCHANTED_BOOK",
-  "details": "Has 12 but ledger shows 4 (excess: 8)",
-  "timestamp": 1781234567890
+  "material": "DIAMOND_BLOCK",
+  "details": "Carrying 20, but only 12 are accounted for (8 extra)",
+  "timestamp": 1781234567890,
+  "afterUncleanShutdown": false,
+  "suppressedRepeats": 0
 }
 ```
 

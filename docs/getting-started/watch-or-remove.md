@@ -17,7 +17,7 @@ auto_delete_dupes: true
 
 Run `/adp reload`, or restart the server.
 
-Or run `/adp setup` and answer the first two questions: **Off**, then **On**.
+Or run `/adp setup`, skip Language (question 1), and answer questions 2 and 3: **Turn off** ("Only watch, never take items back?"), then **Turn on** ("Take duped items back automatically?").
 
 {% hint style="warning" %}
 **Both switches have to agree.** While `shadow_mode` is `true`, nothing is ever removed, whatever `auto_delete_dupes` says. If the two disagree, the console warns you at startup.
@@ -47,6 +47,31 @@ Every alert has a level. Removal only happens at this level or above.
 | `HIGH`     | Strong evidence. Recommended.                           |
 | `MEDIUM`   | A clear extra amount                                    |
 | `LOW`      | Anything at all over the expected amount. Not advised.  |
+
+</details>
+
+<details>
+
+<summary>Limit which alert types can remove items (<code>enforcement.signals</code>)</summary>
+
+**Default:** `[]` (every countable surplus signal)
+
+Leave empty to let any countable surplus signal trigger automatic removal when `min_severity` is met. Valid entries are `entity-dupe`, `balance-discrepancy` and `drop-excess`. For example:
+
+```yaml
+enforcement:
+  signals: ["entity-dupe"]
+```
+
+</details>
+
+<details>
+
+<summary>Pause automatic removal after a crash (<code>enforcement.after_crash_pause_minutes</code>)</summary>
+
+**Default:** `30`
+
+How many minutes after an unclean shutdown to pause automatic removal for alerts that a crash rollback can cause on its own. Set to `0` to turn that pause off.
 
 </details>
 

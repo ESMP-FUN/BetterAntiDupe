@@ -575,11 +575,11 @@ class AdpCommandTest {
             assertEquals(emptyList(), h.command.onTabComplete(nobody, h.dummyCmd, "adp", arrayOf("")))
             h.command.onCommand(nobody, h.dummyCmd, "adp", emptyArray())
             assertTrue(nobodySent.any { it.contains("don't have permission") })
-            assertFalse(nobodySent.any { it.contains("Better Anti Dupe") })
+            assertFalse(nobodySent.any { it.contains("BetterAntiDupe") })
 
             nobodySent.clear()
             h.command.onCommand(nobody, h.dummyCmd, "adp", arrayOf("help"))
-            assertFalse(nobodySent.any { it.contains("Better Anti Dupe") })
+            assertFalse(nobodySent.any { it.contains("BetterAntiDupe") })
 
             // View-only sees read commands only, not manage/remove/verify.
             val (viewer, viewerSent) = fakeSender("Mod", perms = setOf("antidupe.ledger.view"))

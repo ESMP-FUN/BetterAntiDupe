@@ -8,8 +8,9 @@ You do not need to set any of this up. It is all on by default. Open a section t
 
 These machines copy blocks in the world before any item exists, so there is nothing to count. Instead, the trick each one relies on is simply not allowed. Each has its own switch under `[Blocking]` in `config.yml`.
 
-IMPORTANT: if you have `allow-piston-duplication: false` in `paper-global.yml`, enabling any of the dupe machines that use a piston will not work.<br>
-set `allow-piston-duplication: true` in `paper-global.yml` to use any of the piston-powered machines below:
+{% hint style="info" %}
+**Paper and Paper forks only (`config/paper-global.yml`):** if `unsupported-settings.allow-piston-duplication` is `false`, piston-based dupe machines are already stopped by the server itself, so changing the piston toggles below will not re-enable them. Set it to `true` only if you intentionally want piston-powered machines such as TNT dupers allowed. This file does not apply to Spigot.
+{% endhint %}
 
 When the server starts, the console lists every duping setting you have switched on in `paper-global.yml` and says which of those machines the plugin still blocks.
 
@@ -22,6 +23,14 @@ A piston that knocks a rail or carpet loose keeps working, but the extra copy it
 On Paper with `allow-piston-duplication` off, these machines cannot copy anything, so every rail or carpet a piston knocks loose drops as normal.
 
 **You might notice:** nothing. Piston machines around rails and carpets keep working, they just never hand out a spare.
+
+</details>
+
+<details>
+
+<summary><strong>String dupers</strong> (<code>prevent-string-dupers</code>)</summary>
+
+Stops water or lava from breaking disarmed tripwire in the Minecraft 1.21 and 1.21.1 string duper. Harmless on 1.21.2 and newer, where the game already fixed it.
 
 </details>
 
@@ -186,7 +195,7 @@ Dupers sometimes drop duped goods into a chest and let hoppers carry them away, 
 | Setting | What happens |
 | ------- | ------------ |
 | `LOG` (default) | The route is recorded. Nothing changes for players. |
-| `BLOCK` | Hoppers, droppers and crafters cannot move tracked items at all. This changes how the game plays. |
+| `BLOCK` | Hoppers, droppers and hopper minecarts cannot move tracked items between containers or pick them up from the ground. Dispensers ejecting into the world and crafters are not blocked. This changes how the game plays. |
 | `OFF` | Machine-moved items are ignored. For very redstone-heavy servers. |
 
 On Minecraft 26.4 a jukebox with a chest on top plays the music discs in that chest by itself. That is allowed with every setting, because the discs only swap between those two blocks and keep their mark.
@@ -205,6 +214,6 @@ Every record is sealed to the one before it. If anyone edits the database by han
 
 * **Spectator mode.** Nothing a spectator does is recorded.
 * **Creative mode** is recorded, but balance checks wait until the player leaves it, because items can be made out of nothing there. When they switch back, what they carry becomes their new record. See `leaving_creative_mode` in [Settings](../reference/settings.md).
-* **Items other plugins hand out** (shops, kits, crates) are not seen being given. The plugin notices the gap the next time it checks and quietly accepts what the player really has, so this does not cause alerts.
+* **Items other plugins hand out** via direct plugin API calls outside menu, command, or supported plugin hooks are not seen as they arrive. Items from menus, commands and the directly supported shop, auction, crate and grave plugins **are** marked and recorded as they arrive; see [Auction houses, shops and other plugins](other-plugins.md). For anything unrecognized and unmarked, the next check quietly accepts what the player really has so it does not cause alerts.
 
 Next: [Choosing what gets tracked](what-gets-tracked.md).

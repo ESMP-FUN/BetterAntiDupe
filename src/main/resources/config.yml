@@ -55,7 +55,7 @@ notifications:
 
   # Telegram: create a bot with @BotFather to get the bot token. The chat id
   # is the group or channel the bot should post in (add the bot there first;
-  # @userinfobot or @getidsbot can tell you the id).
+  # @userinfobot or @getidsbot can tell you the id; remove it afterwards).
   telegram:
     enabled: false
     bot_token: ""
@@ -414,8 +414,8 @@ ownership:
   # When this is on, the plugin watches menu- and command-based shops, auction
   # houses, orders boards, crates and graves, gives those items the new holder's
   # mark as they arrive, and records the plugin or command in /adp ledger
-  # history so a diamond bought from the auction house stacks with diamonds the
-  # player mined. Items with a faked mark are left alone for staff alerts.
+  # history so a diamond block bought from the auction house stacks with diamond
+  # blocks the player mined. Items with a faked mark are left alone for staff alerts.
   mark_plugin_deliveries: true
 
 

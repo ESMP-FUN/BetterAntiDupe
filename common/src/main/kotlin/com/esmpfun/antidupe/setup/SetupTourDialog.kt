@@ -31,7 +31,7 @@ class SetupTourDialog(
 
     override var onDialogFailure: ((Player, Int?, Boolean, Throwable) -> Unit)? = null
 
-    private class Action(val label: Component, val handler: () -> Unit)
+    private class Action(val label: Component, val tooltip: Component? = null, val handler: () -> Unit)
 
     override fun render(player: Player, index: Int, intro: Boolean) {
         val view = presenter.present(player, index, intro) ?: run { complete(player); return }
@@ -59,6 +59,7 @@ class SetupTourDialog(
                     .colorIfAbsent(NamedTextColor.AQUA),
                 body,
                 actions(player, view),
+                stopAction(player),
             )
         } catch (t: Throwable) {
             onDialogFailure?.invoke(player, index, intro, t) ?: throw t
@@ -92,19 +93,28 @@ class SetupTourDialog(
         }
         when (val step = view.step) {
             is SetupStep.Toggle -> {
-                list += Action(text(player, "setup.ui.turn-on").colorIfAbsent(NamedTextColor.GREEN)) {
+                list += Action(
+                    text(player, "setup.ui.turn-on").colorIfAbsent(NamedTextColor.GREEN),
+                    text(player, "setup.ui.turn-on-hover").colorIfAbsent(NamedTextColor.GRAY)
+                ) {
                     controller.applyToggle(step.configPath, true, onError = onError) {
                         controller.runForPlayer(player) { goToStep(player, index + 1) }
                     }
                 }
-                list += Action(text(player, "setup.ui.turn-off").colorIfAbsent(NamedTextColor.RED)) {
+                list += Action(
+                    text(player, "setup.ui.turn-off").colorIfAbsent(NamedTextColor.RED),
+                    text(player, "setup.ui.turn-off-hover").colorIfAbsent(NamedTextColor.GRAY)
+                ) {
                     controller.applyToggle(step.configPath, false, onError = onError) {
                         controller.runForPlayer(player) { goToStep(player, index + 1) }
                     }
                 }
             }
             is SetupStep.Choice -> step.options.forEach { opt ->
-                list += Action(text(player, opt.labelKey).colorIfAbsent(NamedTextColor.AQUA)) {
+                list += Action(
+                    text(player, opt.labelKey).colorIfAbsent(NamedTextColor.AQUA),
+                    text(player, "setup.ui.use-hover").colorIfAbsent(NamedTextColor.GRAY)
+                ) {
                     controller.applyChoice(step.configPath, opt.value, onError = onError) {
                         controller.runForPlayer(player) { goToStep(player, index + 1) }
                     }
@@ -112,35 +122,58 @@ class SetupTourDialog(
             }
         }
         if (view.hasBack) {
-            list += Action(text(player, "setup.ui.back").colorIfAbsent(NamedTextColor.GRAY)) {
+            list += Action(
+                text(player, "setup.ui.back").colorIfAbsent(NamedTextColor.GRAY),
+                text(player, "setup.ui.back-hover").colorIfAbsent(NamedTextColor.GRAY)
+            ) {
                 goToStep(player, (index - 1).coerceAtLeast(0))
             }
         }
-        list += Action(text(player, "setup.ui.skip").colorIfAbsent(NamedTextColor.GRAY)) {
+        list += Action(
+            text(player, "setup.ui.skip").colorIfAbsent(NamedTextColor.GRAY),
+            text(player, "setup.ui.skip-hover").colorIfAbsent(NamedTextColor.GRAY)
+        ) {
             goToStep(player, index + 1)
         }
-        list += Action(text(player, "setup.ui.pause").colorIfAbsent(NamedTextColor.YELLOW)) {
+        list += Action(
+            text(player, "setup.ui.pause").colorIfAbsent(NamedTextColor.YELLOW),
+            text(player, "setup.ui.pause-hover").colorIfAbsent(NamedTextColor.GRAY)
+        ) {
             controller.jumpTo(player.uniqueId, index)
             controller.pause(player.uniqueId)
             player.sendMessage(Messages.msgFor(player, "setup.paused"))
         }
-        list += Action(text(player, "setup.ui.stop").colorIfAbsent(NamedTextColor.RED)) {
-            controller.stop(player.uniqueId)
-            player.sendMessage(Messages.msgFor(player, "setup.stopped"))
-        }
         return list
+    }
+
+    private fun stopAction(player: Player): Action = Action(
+        text(player, "setup.ui.stop").colorIfAbsent(NamedTextColor.RED),
+        text(player, "setup.ui.stop-hover").colorIfAbsent(NamedTextColor.GRAY)
+    ) {
+        controller.stop(player.uniqueId)
+        player.sendMessage(Messages.msgFor(player, "setup.stopped"))
     }
 
     private fun goToStep(player: Player, targetIndex: Int) {
         if (targetIndex >= controller.stepCount) complete(player) else render(player, targetIndex, intro = false)
     }
 
-    private fun show(player: Player, title: Component, body: List<Component>, actions: List<Action>) {
+    private fun show(player: Player, title: Component, body: List<Component>, actions: List<Action>, exitAction: Action) {
         // One shared single-use token across the whole screen stops two buttons from both firing.
         val consumed = AtomicBoolean(false)
-        val buttons = actions.map { a -> button(player, consumed, a.label, a.handler) }
+        val buttons = actions.map { a -> button(player, consumed, a.label, a.tooltip, a.handler) }
+        val exitButton = button(player, consumed, exitAction.label, exitAction.tooltip, exitAction.handler)
         val base = base(title, body)
-        player.showDialog(Dialog.create { it.empty().base(base).type(DialogType.multiAction(buttons).build()) })
+        player.showDialog(
+            Dialog.create {
+                it.empty().base(base).type(
+                    DialogType.multiAction(buttons)
+                        .exitAction(exitButton)
+                        .columns(2)
+                        .build()
+                )
+            }
+        )
     }
 
     private fun base(title: Component, body: List<Component>): DialogBase =
@@ -150,8 +183,16 @@ class SetupTourDialog(
             .build()
 
     // A click can arrive on another thread (Folia), so the answer runs on the player's own.
-    private fun button(player: Player, consumed: AtomicBoolean, label: Component, handler: () -> Unit): ActionButton =
-        ActionButton.builder(label)
+    private fun button(
+        player: Player,
+        consumed: AtomicBoolean,
+        label: Component,
+        tooltip: Component? = null,
+        handler: () -> Unit
+    ): ActionButton {
+        val builder = ActionButton.builder(label)
+        if (tooltip != null) builder.tooltip(tooltip)
+        return builder
             .action(
                 DialogAction.customClick(
                     { _, _ ->
@@ -172,6 +213,7 @@ class SetupTourDialog(
                 )
             )
             .build()
+    }
 
     companion object {
         private val CALLBACK_LIFETIME: Duration = Duration.ofMinutes(15)

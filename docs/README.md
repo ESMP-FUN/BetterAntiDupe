@@ -2,7 +2,7 @@
 
 Stops item duplication on your Minecraft server, and tells you who tried.
 
-It keeps a record of every valuable item a player gains and loses. When someone is carrying more than their record can explain, you get an alert, a list of where they put the items, and a click to teleport there. The classic dupe machines (rail, carpet, TNT, sand and restart dupers) are simply not allowed to work.
+It keeps a record of every valuable item a player gains and loses. When someone is carrying more than their record can explain, you get an alert, a list of where they put the items, and a click to teleport there. The classic dupe machines and exploit tricks (rail, carpet, string, TNT, sand, hidden-menu, ghost-chest, blocked-placement, bundle-disconnect and restart dupers) are simply not allowed to work.
 
 The defaults are sensible. Most servers install it and never open the config.
 

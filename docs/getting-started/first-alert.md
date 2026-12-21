@@ -50,8 +50,11 @@ one permission with your permissions plugin, for example LuckPerms:
 /lp group moderator permission set antidupe.alerts true
 ```
 
-`antidupe.alerts` shows alerts and nothing else. `antidupe.ledger` also lets
-them look into a player. [Commands &
+`antidupe.alerts` shows alerts and nothing else. `antidupe.ledger.view` lets
+moderators look into a player without changing records or taking items. Full
+`antidupe.ledger` also allows deleting items, changing records, running your
+punishment command and teleporting to any coordinates, so save it for trusted
+senior staff. [Commands &
 permissions](../reference/commands-and-permissions.md) has the full list.
 
 {% hint style="success" %}

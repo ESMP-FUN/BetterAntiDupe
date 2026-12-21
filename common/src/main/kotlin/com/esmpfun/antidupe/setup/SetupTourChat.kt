@@ -11,6 +11,13 @@ import org.bukkit.entity.Player
  */
 class SetupTourChat(private val controller: SetupController) : SetupTour {
 
+    companion object {
+        internal const val MAX_CHOICE_ROW_WIDTH = 48
+        private val COLOR_CODE_REGEX = Regex("§.")
+
+        internal fun visibleWidth(text: String): Int = text.replace(COLOR_CODE_REGEX, "").length
+    }
+
     private val presenter = SetupPresenter(controller)
 
     override fun render(player: Player, index: Int, intro: Boolean) {
@@ -53,12 +60,25 @@ class SetupTourChat(private val controller: SetupController) : SetupTour {
                     Messages.msgFor(player, "setup.ui.turn-off-hover")
                 )
             }
-            is SetupStep.Choice -> step.options.forEach { opt ->
-                line.clickRunCommand(
-                    "§b[" + Messages.msgFor(player, opt.labelKey) + "]",
-                    "/adp setup set $index ${opt.optionId}",
-                    Messages.msgFor(player, "setup.ui.use-hover")
-                ).text(" ")
+            is SetupStep.Choice -> {
+                var rowWidth = 0
+                step.options.forEach { opt ->
+                    val label = "[" + Messages.msgFor(player, opt.labelKey) + "]"
+                    val buttonWidth = visibleWidth(label)
+                    if (rowWidth > 0 && rowWidth + 1 + buttonWidth > MAX_CHOICE_ROW_WIDTH) {
+                        line.newline()
+                        rowWidth = 0
+                    } else if (rowWidth > 0) {
+                        line.text(" ")
+                        rowWidth += 1
+                    }
+                    line.clickRunCommand(
+                        "§b$label",
+                        "/adp setup set $index ${opt.optionId}",
+                        Messages.msgFor(player, "setup.ui.use-hover")
+                    )
+                    rowWidth += buttonWidth
+                }
             }
         }
         line.newline()

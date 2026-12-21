@@ -1,47 +1,49 @@
 # Commands & permissions
 
-Every command starts with `/adp`. `/antidupe` and `/betterantidupe` work too.
+Every command starts with `/adp`. `/antidupe` and `/betterantidupe` work too. Subcommand aliases: `coc` and `chain` work for `ledger`, and `?` works for `help`.
 
 ## For everyone
 
 | Command     | What it does            |
 | ----------- | ----------------------- |
-| `/adp help` | Lists the commands you can use |
+| `/adp help` | Lists the commands you can use (requires any BetterAntiDupe permission) |
 
 ## Looking into players (`antidupe.ledger`, default: op)
 
-Names of players who have logged off work as well, except for `reconcile` and `remove`.
+Names of players who have logged off work as well, except for `reconcile` and `remove`. Full `antidupe.ledger` includes all five child permissions listed in the table below.
 
-| Command                          | What it does |
-| -------------------------------- | ------------ |
-| `/adp ledger suspects`           | Everyone currently suspected, worst first |
-| `/adp ledger reconcile <player>` | Count what an online player carries right now and compare it to their record |
-| `/adp ledger remove <player>`    | Show what an online player carries extra, with a button to take only that back |
-| `/adp ledger history <player>`   | Their last 15 records |
-| `/adp ledger stash <player>`     | Their last 20 times putting tracked items away, with clickable coordinates to teleport there |
-| `/adp ledger balance <player>`   | How many of each tracked item their record says they should have |
-| `/adp ledger witness <player>`   | How often other players were nearby when they gained things |
-| `/adp ledger trust <player>`     | Their trust score out of 100 |
-| `/adp ledger confirm <player>`   | Mark them as a real duper. Runs your punishment command if you set one. |
-| `/adp ledger clear <player>`     | Mark a false alarm. Resets their suspicion. |
-| `/adp ledger status`             | How many suspects there are right now, and their names |
-| `/adp ledger verify [player]`    | Check nobody has edited the records by hand (for one player or everyone) |
+| Command                                     | Permission              | What it does |
+| ------------------------------------------- | ----------------------- | ------------ |
+| `/adp ledger suspects`                      | `antidupe.ledger.view`  | Everyone currently suspected, worst first |
+| `/adp ledger history <player>`              | `antidupe.ledger.view`  | Their last 15 records |
+| `/adp ledger stash <player>`                | `antidupe.ledger.view`  | Their last 20 times putting tracked items away, with clickable coordinates to teleport there |
+| `/adp ledger balance <player>`              | `antidupe.ledger.view`  | How many of each tracked item their record says they should have |
+| `/adp ledger witness <player>`              | `antidupe.ledger.view`  | How often other players were nearby when they gained things |
+| `/adp ledger trust <player>`                | `antidupe.ledger.view`  | Their trust score out of 100 |
+| `/adp ledger status`                        | `antidupe.ledger.view`  | Summary (mode, storage, tracked count), chain tip ID and hash, active suspects, and any unavailable hooks on this server build |
+| `/adp ledger reconcile <player>`            | `antidupe.ledger.manage`| Run a full balance check now (can send alerts, add suspicion, and remove qualifying surplus when auto-removal is on) |
+| `/adp ledger confirm <player>`              | `antidupe.ledger.manage`| Mark them as a real duper. Runs your punishment command if you set one. |
+| `/adp ledger clear <player>`                | `antidupe.ledger.manage`| Mark a false alarm. Resets their suspicion. |
+| `/adp ledger accept <player> <item> [amount]` | `antidupe.ledger.manage` | Record items a player received honestly (reward, shop, crate or admin gift) and clear their alert |
+| `/adp ledger remove <player> [confirm]`     | `antidupe.ledger.remove`| Without `confirm`, shows a quiet preview of extra items (with a **[Remove]** button in game). With `confirm`, counts again and removes only what is extra right now, even in shadow mode. |
+| `/adp ledger verify [player]`               | `antidupe.ledger.verify`| Check nobody has edited the records by hand (for one player or everyone) |
+| `/adp ledger tp <world> <x> <y> <z>`        | `antidupe.ledger.tp`    | Internal target of the clickable stash coordinates. Teleports the caller to any valid world and coordinates. |
 
 Not sure how these fit together? [When an alert comes in](../using-it/when-an-alert-comes-in.md) walks through them in order.
 
 ## Running the plugin (`antidupe.admin`, default: op)
 
-| Command               | What it does |
-| --------------------- | ------------ |
-| `/adp fixstacks [player]` | Fixes items in a player's inventory that look the same but will not stack. Leave the name out to fix your own. Unmarked items are given the player's mark and added to their record, so they do not show up as extras afterwards. Items marked to someone else are left as they are. |
-| `/adp marks`           | How owner mark signing is doing: the key in use, whether old marks are trusted, and how many were signed or found faked since the last start |
-| `/adp setup`           | A guided tour of the main settings, one at a time. Your answers are saved to `config.yml` and work straight away. `/adp setup continue` carries on after a pause. |
-| `/adp reload`          | Apply changes to `messages.yml`, alerts and removal settings without a restart. It tells you if anything you changed still needs one. |
-| `/adp test alert`      | Send a test alert to your chat and to every Discord, Telegram, Slack or webhook you turned on |
-| `/adp update check`    | See whether a newer version is out |
-| `/adp update download` | Download it, ready for the next restart |
-| `/adp update restore`  | Go back to the version you had before |
-| `/adp update status`   | Show the current update state |
+| Command                  | Permission             | What it does |
+| ------------------------ | ---------------------- | ------------ |
+| `/adp fixstacks [player]` | `antidupe.admin`       | Fixes items in an online player's inventory (exact name match) that look the same but will not stack. Leave the name out to fix your own; required from console. Unmarked items are given the player's mark and added to their record. Items marked to someone else are left as they are. |
+| `/adp marks`             | `antidupe.admin`       | How owner mark signing is doing: the key in use, whether old marks are trusted, and how many were signed or found faked since the last start |
+| `/adp reload`            | `antidupe.admin`       | Apply changes to `messages.yml`, alerts and removal settings without a restart. It tells you if anything you changed still needs one. |
+| `/adp test alert`        | `antidupe.admin`       | Send a test alert to your chat and to every Discord, Telegram, Slack or webhook you turned on |
+| `/adp setup [continue\|chat\|pause\|stop]` | `antidupe.admin.setup` | A guided tour of the main settings, one at a time. Your answers are saved to `config.yml` and work straight away. Use `chat` for clickable chat buttons instead of Paper dialogs, `continue` after a pause, `pause` to pause the current step, or `stop` to end it. |
+| `/adp update check`      | `antidupe.admin.update`| See whether a newer version is out |
+| `/adp update download`   | `antidupe.admin.update`| Download it, ready for the next restart |
+| `/adp update restore`    | `antidupe.admin.update`| Go back to the version you had before |
+| `/adp update status`     | `antidupe.admin.update`| Show the current update state |
 
 ## Permissions
 
@@ -59,6 +61,10 @@ Not sure how these fit together? [When an alert comes in](../using-it/when-an-al
 | `antidupe.admin`          | op      | Everything above, plus `/adp reload`, `/adp marks`, `/adp fixstacks` and `/adp test` |
 | `antidupe.witness.exempt` | nobody  | Never counted as someone who saw a player gain something. Give it to vanished staff. |
 | `antidupe.tag.view`       | nobody  | See the plugin's hidden mark on items in your own game. Changes apply within a few seconds without relogging. For troubleshooting. |
+
+{% hint style="warning" %}
+**`antidupe.ledger` is not read-only.** It allows removing items even in shadow mode (`remove ... confirm`), modifying records and clearing alerts (`accept` / `clear`), triggering your console `on_confirm_command` (`confirm`), and teleporting to any valid world and coordinates (`tp`). Likewise, `antidupe.admin` allows changing live enforcement settings (`/adp setup`) and downloading/staging plugin jars (`/adp update`). Reserve full `antidupe.ledger` and `antidupe.admin` for trusted senior staff and server owners.
+{% endhint %}
 
 {% hint style="info" %}
 **Splitting duties with LuckPerms:** give helpers `antidupe.alerts` so they can shout when something comes in, moderators `antidupe.ledger.view` (plus `antidupe.ledger.tp` if they should teleport to stashes) so they can investigate without deleting items or running confirm commands, and keep `antidupe.ledger.manage`, `antidupe.ledger.remove`, `antidupe.ledger.verify`, and `antidupe.admin` for trusted admins. Do not grant the wildcard `antidupe.*`, because that also grants `antidupe.witness.exempt` and `antidupe.tag.view`.

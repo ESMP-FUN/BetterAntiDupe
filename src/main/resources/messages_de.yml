@@ -80,7 +80,7 @@ commands:
   no-permission: "&cDu hast keine Berechtigung für die Register-Befehle."
   no-permission-update: "&cDu hast keine Berechtigung, Plugin-Updates zu verwalten."
   no-permission-admin: "&cDu hast keine Berechtigung dafür."
-  not-initialized: "&cChain of Custody ist nicht initialisiert."
+  not-initialized: "&cDas Register ist nicht initialisiert."
   unknown-subcommand: "&cUnbekannter Unterbefehl. Nutze &e/adp help&c für alle Befehle."
   unknown-ledger-subcommand: "&cUnbekannter Unterbefehl. Nutze &e/adp ledger help."
   player-lookup: "&7Suche &e{player}&7..."
@@ -121,7 +121,7 @@ commands:
     setup-line: "&e/adp setup &7- Einrichtungsassistent für die wichtigsten Optionen"
 
   ledger-help:
-    - "&6&lChain-of-Custody-Befehle"
+    - "&6&lRegister-Befehle"
     - "&e/adp ledger status &7- Systemstatus und Kettenende"
     - "&e/adp ledger balance <Spieler> &7- Item-Bestände des Spielers"
     - "&e/adp ledger history <Spieler> &7- Letzte Register-Einträge"
@@ -137,7 +137,7 @@ commands:
     - "&e/adp ledger verify [Spieler] &7- Ketten-Integrität prüfen"
 
   status:
-    header: "&6&lChain-of-Custody-Status"
+    header: "&6&lRegister-Status"
     summary: "&7Modus: &f{mode} &8| &7Speicher: &f{storage} &8| &7Überwachte Items: &f{tracked}"
     mode-watch-only: "Nur beobachten"
     mode-auto-delete: "Automatisches Entfernen aktiv"
@@ -254,7 +254,7 @@ commands:
     minor-surplus: "&eKleine unerklärte Mengen (unter der Meldegrenze):"
     tmar-only: "&eGewinnlimit überschritten (kein Inventar-Überschuss):"
     discrepancy: "  &c{material}: hat {actual}, sollte {expected} haben (Überschuss: {excess})"
-    tmar: "  &e{material}: {acquired}/{limit} in {window} Min."
+    tmar: "  &e{material}: {acquired} erhalten in {window} Min. (Limit: {limit})"
     clean: "&aKeine Abweichungen - Bestände des Spielers bestätigt"
 
   remove:
@@ -267,7 +267,7 @@ commands:
     confirm-button: "&c&n[Entfernen]"
     confirm-hover: "Zählt neu und entfernt nur das, was jetzt überzählig ist"
     removed: "  &aEntfernt: {removed}x {material}"
-    unreachable: "  &e{amount}x {material} konnte nicht erreicht werden und blieb unangetastet (nicht mehr getragen oder in Behältern mit take_from_boxes aus)"
+    unreachable: "  &e{amount}x {material} konnte nicht erreicht werden und blieb unangetastet (nicht mehr getragen oder in Behältern mit take_from_boxes aus in config.yml)"
     busy: "&eDie überzähligen Items von {player} werden gerade schon entfernt. Warte kurz und versuche es erneut."
 
   reload:
@@ -342,7 +342,7 @@ setup:
   stopped: "&7Einrichtung beendet. Starte sie jederzeit wieder mit &e/adp setup&7."
   ui:
     dialog-title: "BetterAntiDupe Einrichtung ({step}/{total})"
-    chat-header: "&3&m                    &r &6Einrichtung &7({step}/{total}) &3&m                    "
+    chat-header: "&3&m              &r &6Einrichtung &7({step}/{total}) &3&m              "
     complete-title: "Einrichtung abgeschlossen"
     currently: "Aktuell: "
     "on": "An"
@@ -382,7 +382,7 @@ setup:
     take-back:
       title: "Duplizierte Items automatisch zurücknehmen?"
       desc:
-        - "Wenn das Plugin sicher genug ist, entfernt es nur die überzählige Menge, die ein Spieler nicht erklären kann, und nur Items mit eigener Markierung. Alles andere im Inventar bleibt unberührt."
+        - "Wenn das Plugin sicher genug ist, entfernt es nur die überzählige Menge, die ein Spieler nicht erklären kann, und nur Items mit einer versteckten eigenen Besitzermarkierung. Alles andere im Inventar bleibt unberührt."
         - "Dies wirkt nur, wenn die vorherige Nur-Beobachten-Option &cAus&7 ist."
         - "&aAn&7 = überzählige Items werden entfernt. &cAus&7 = du erhältst die Warnung und entscheidest selbst."
     take-back-sure:
@@ -397,7 +397,7 @@ setup:
     take-back-limit:
       title: "Höchstzahl entfernter Items pro Vorgang?"
       desc:
-        - "Ein Sicherheitsnetz: Das Plugin entfernt nie mehr als diese Menge auf einmal. Ein Stack bedeutet zum Beispiel höchstens 64 Items."
+        - "Zählt nur, wenn das automatische Entfernen eingeschaltet ist. Ein Sicherheitsnetz: Das Plugin entfernt nie mehr als diese Menge auf einmal. Ein Stack bedeutet zum Beispiel höchstens 64 Items."
       options:
         "0": "Kein Limit"
         "16": "16 Items"
@@ -406,7 +406,7 @@ setup:
     tell-player:
       title: "Spieler benachrichtigen, wenn Items entfernt werden?"
       desc:
-        - "&aAn&7 = der Spieler erhält eine Nachricht, dass die überzähligen Items entfernt wurden. &cAus&7 = es geschieht still und erscheint nur in der Konsole sowie im Verlauf des Items."
+        - "Zählt nur, wenn das automatische Entfernen eingeschaltet ist. &aAn&7 = der Spieler erhält eine Nachricht, dass die überzähligen Items entfernt wurden. &cAus&7 = es geschieht still und erscheint nur in der Konsole sowie im Verlauf des Items."
     alert-level:
       title: "Welche Warnungen gehen an Discord, Telegram oder Slack?"
       desc:

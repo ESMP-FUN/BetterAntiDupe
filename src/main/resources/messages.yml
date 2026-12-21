@@ -45,7 +45,7 @@ alerts:
   balance-discrepancy: "Carrying {actual}, but only {expected} are accounted for ({excess} extra)"
   entity-dupe: "Picked up an exact copy of an item already picked up {seconds}s earlier"
   drop-excess: "Picked up {excess} extra {material} beyond what nearby sources produced ({source})"
-  washed-surplus: "{excess} {material} had no recorded source and were stored away before reconciliation"
+  washed-surplus: "{excess} {material} had no recorded source and were stored away before a balance check"
   # More of one player's items came back out of chests, frames or the ground than they ever put
   # there. {owner} is whose items they were.
   world-stock: "{excess} {material} belonging to {owner} came out of storage beyond what was put in (last taken at {where})"
@@ -109,7 +109,7 @@ commands:
   no-permission: "&cYou don't have permission to use ledger commands."
   no-permission-update: "&cYou don't have permission to manage plugin updates."
   no-permission-admin: "&cYou don't have permission to do that."
-  not-initialized: "&cChain of Custody is not initialized."
+  not-initialized: "&cItem tracking is not initialized."
   unknown-subcommand: "&cUnknown subcommand. Use &e/adp help&c for available commands."
   unknown-ledger-subcommand: "&cUnknown ledger subcommand. Use &e/adp ledger help."
   player-lookup: "&7Looking up &e{player}&7..."
@@ -124,7 +124,7 @@ commands:
 
   help:
     header: "&8&m-----------------------------------------"
-    title: "&6&lBetter Anti Dupe Commands"
+    title: "&6&lBetterAntiDupe Commands"
     admin-lines:
       - "&e/adp ledger status &7- System status"
       - "&e/adp ledger balance <player> &7- Item balances"
@@ -134,7 +134,7 @@ commands:
       - "&e/adp ledger stash <player> &7- Where they stashed items (clickable)"
       - "&e/adp ledger trust <player> &7- Trust score"
     ledger-manage-lines:
-      - "&e/adp ledger reconcile <player> &7- Force reconciliation"
+      - "&e/adp ledger reconcile <player> &7- Run a balance check now"
       - "&e/adp ledger confirm <player> &7- Confirm a real duper (pins suspicion)"
       - "&e/adp ledger clear <player> &7- Mark a false positive (resets suspicion)"
       - "&e/adp ledger accept <player> <item> [amount] &7- Record a legitimate item so it stops being flagged"
@@ -150,7 +150,7 @@ commands:
     setup-line: "&e/adp setup &7- A guided tour of the main settings"
 
   ledger-help:
-    - "&6&lChain of Custody Commands"
+    - "&6&lItem Ledger Commands"
     - "&e/adp ledger status &7- System status and chain tip"
     - "&e/adp ledger balance <player> &7- Player's item balances"
     - "&e/adp ledger history <player> &7- Recent ledger entries"
@@ -166,7 +166,7 @@ commands:
     - "&e/adp ledger verify [player] &7- Verify chain integrity"
 
   status:
-    header: "&6&lChain of Custody Status"
+    header: "&6&lItem Ledger Status"
     summary: "&7Mode: &f{mode} &8| &7Storage: &f{storage} &8| &7Tracked items: &f{tracked}"
     mode-watch-only: "Watch-only"
     mode-auto-delete: "Auto-delete active"
@@ -270,9 +270,9 @@ commands:
     ran-command: "&7Ran punishment command: &f/{command}"
 
   reconcile:
-    must-be-online: "&cPlayer must be online for reconciliation"
-    running: "&7Running reconciliation for &e{player}&7..."
-    skipped: "&7Reconciliation skipped: {reason}"
+    must-be-online: "&cPlayer must be online for a balance check"
+    running: "&7Checking balances for &e{player}&7..."
+    skipped: "&7Balance check skipped: {reason}"
     skip-leaving-creative: "Player is leaving creative mode"
     skip-cooldown: "Cooldown active"
     skip-moving-items: "Player is still moving items"
@@ -283,7 +283,7 @@ commands:
     minor-surplus: "&eMinor unaccounted items (below alert threshold):"
     tmar-only: "&eEarn-rate limit exceeded (no inventory surplus):"
     discrepancy: "  &c{material}: has {actual}, should have {expected} (excess: {excess})"
-    tmar: "  &e{material}: {acquired}/{limit} in {window}min"
+    tmar: "  &e{material}: gained {acquired} in {window} min (limit: {limit})"
     clean: "&aNo discrepancies found - player balances verified"
 
   remove:
@@ -296,7 +296,7 @@ commands:
     confirm-button: "&c&n[Remove]"
     confirm-hover: "Counts again and removes only what is extra right now"
     removed: "  &aRemoved {removed}x {material}"
-    unreachable: "  &e{amount}x {material} could not be reached and was left alone (no longer carried, or packed away with take_from_boxes off)"
+    unreachable: "  &e{amount}x {material} could not be reached and was left alone (no longer carried, or packed away with take_from_boxes off in config.yml)"
     busy: "&e{player}'s extra items are already being removed. Wait a moment and try again."
 
   reload:
@@ -374,7 +374,7 @@ setup:
   stopped: "&7Setup stopped. Start it again any time with &e/adp setup&7."
   ui:
     dialog-title: "BetterAntiDupe Setup ({step}/{total})"
-    chat-header: "&3&m                    &r &6Setup &7({step}/{total}) &3&m                    "
+    chat-header: "&3&m              &r &6Setup &7({step}/{total}) &3&m              "
     complete-title: "Setup complete"
     currently: "Currently: "
     "on": "On"
@@ -414,7 +414,7 @@ setup:
     take-back:
       title: "Take duped items back automatically?"
       desc:
-        - "When the plugin is sure enough, it takes back only the extra amount a player cannot account for, and only items it marked. Nothing else in their inventory is touched."
+        - "When the plugin is sure enough, it takes back only the extra amount a player cannot account for, and only items it gave a hidden owner mark to. Nothing else in their inventory is touched."
         - "This only works when the watch-only question before this one is &cOff&7."
         - "&aOn&7 = extra items are removed. &cOff&7 = you get the alert and decide yourself."
     take-back-sure:
@@ -429,7 +429,7 @@ setup:
     take-back-limit:
       title: "Most items to take back at once?"
       desc:
-        - "A safety net: the plugin never removes more than this in one go. For example, picking one stack means 64 items at most."
+        - "Only matters when taking items back is on. A safety net: the plugin never removes more than this in one go. For example, picking one stack means 64 items at most."
       options:
         "0": "No limit"
         "16": "16 items"
@@ -438,7 +438,7 @@ setup:
     tell-player:
       title: "Tell players when items are taken back?"
       desc:
-        - "&aOn&7 = the player gets a message saying the extra items were removed. &cOff&7 = it happens silently, and only shows in your console and the item's history."
+        - "Only matters when taking items back is on. &aOn&7 = the player gets a message saying the extra items were removed. &cOff&7 = it happens silently, and only shows in your console and the item's history."
     alert-level:
       title: "Which alerts go to Discord, Telegram or Slack?"
       desc:

@@ -30,14 +30,14 @@ That is the item's Material name, the name Minecraft itself uses in commands lik
 
 ```
 Current Suspects (3)
-  R4gnar95 - alerts: 19 (ENCHANTED_BOOK: +60)
+  R4gnar95 - alerts: 19 (DIAMOND_BLOCK: +60)
   Arnold_158 - alerts: 8 (NETHERITE_INGOT: +50)
-  facurolo - alerts: 7 (DIAMOND: +69)
+  facurolo - alerts: 7 (TOTEM_OF_UNDYING: +12)
 ```
 
 <figure><img src="../.gitbook/assets/ledger-suspects.png" alt="The Current Suspects list in chat"><figcaption></figcaption></figure>
 
-The worst are at the top. `alerts: 19` is how many times R4gnar95 was caught carrying more than they should. `ENCHANTED_BOOK: +60` is the item with the most extras across all of those, added up. That is usually what they are duping.
+The worst are at the top. `alerts: 19` is how many times R4gnar95 was caught carrying more than they should. `DIAMOND_BLOCK: +60` is the item with the most extras across all of those, added up. That is usually what they are duping.
 
 Players who logged off stay on this list, and their names tab-complete in the commands below.
 
@@ -51,7 +51,15 @@ If they are online:
 
 <figure><img src="../.gitbook/assets/ledger-reconcile.png" alt="The DUPE DETECTED! lines for the test player"><figcaption></figcaption></figure>
 
-This counts what they are carrying right now, including inside shulker boxes and bundles, and compares it to their record. `No discrepancies found` means they are clean at this moment. `DUPE DETECTED!` lists each item with how many they have and how many they should have. A line like `DIAMOND_BLOCK: 28/10 in 1min` means they gained 28 in the last minute, more than the 10 that `materials.yml` allows in that time. Items they took back out of their own chests do not count toward it.
+This counts what they are carrying right now, including inside shulker boxes and bundles, and compares it to their record. Because it runs a **full balance check**, finding extras at or above the alert limit will also send a real alert, add suspicion, and remove qualifying surplus if automatic removal is on. For a quiet preview that alerts nothing and removes nothing, run `/adp ledger remove R4gnar95` without `confirm` instead.
+
+Possible outcomes:
+
+* `No discrepancies found` means they are clean at this moment.
+* `Minor unaccounted items (below alert threshold)` lists small extras that were below the alert limit.
+* `Earn-rate limit exceeded` means they crossed the per-minute limit in `materials.yml` with no inventory surplus. A line like `DIAMOND_BLOCK: gained 28 in 1 min (limit: 10)` (shown as `28/10 in 1min` on older versions) means they gained 28 in the last minute, more than the 10 that `materials.yml` allows in that time. Items they took back out of their own chests do not count toward it.
+* `DUPE DETECTED!` lists each item with how many they have and how many they should have.
+* `Balance check skipped: ...` means the check did not run (for example, the player is in Creative mode, leaving Creative mode, still moving items, or offline).
 
 ## 3. See when it happened
 
@@ -73,7 +81,7 @@ Their last 20 times putting tracked items into a chest, barrel, shulker box, end
 
 ```
 Recent stashes by R4gnar95 (newest first, click coords to TP)
-2026-05-31 14:22:05 16xENCHANTED_BOOK -> CHEST @ [world 102, 64, -200]
+2026-05-31 14:22:05 16xNETHERITE_INGOT -> CHEST @ [world 102, 64, -200]
 2026-05-31 14:21:48 8xDIAMOND_BLOCK -> BARREL @ [world 102, 65, -200]
 ```
 
@@ -97,6 +105,13 @@ Recent stashes by R4gnar95 (newest first, click coords to TP)
   ```
 
   Resets their suspicion and takes them off the list. Even without this, the extra suspicion from an automatic alert halves after each full day with no new alert, so an old false alarm fades on its own.
+* **They got the item honestly (event reward, shop, crate or admin gift):**
+
+  ```
+  /adp ledger accept R4gnar95 diamond_block 8
+  ```
+
+  Records that amount as legitimately owned by the player and clears their alert so those items stop being flagged. Leave the amount off to accept `1`.
 
 Unless you turned on automatic removal, nothing has been taken yet.
 
@@ -110,7 +125,7 @@ If they are online:
 
 <figure><img src="../.gitbook/assets/ledger-remove.png" alt="The list of extras with the [Remove] button"><figcaption></figcaption></figure>
 
-This lists what they carry beyond their record, and nothing is touched yet. Click **[Remove]** to take back only those extras. It counts again at the moment you click, so it never takes more than is extra right then.
+This lists what they carry beyond their record, and nothing is touched yet. Click **[Remove]** to take back only those extras. From console, RCON, or when typing directly instead of clicking, run `/adp ledger remove R4gnar95 confirm`. It counts again at the moment you confirm, so it never takes more than is extra right then.
 
 Extras packed inside a shulker box or bundle are taken out too, unless `enforcement.take_from_boxes` is off; then they are left alone and you are told how many. Every removal shows in their history. This works in shadow mode too, because it is you deciding, not the plugin.
 
@@ -192,7 +207,7 @@ You set `leaving_creative_mode: ALERT`, and someone switched out of creative mod
 </details>
 
 {% hint style="info" %}
-**Staff who should see alerts but not use commands** need only `antidupe.alerts`. See [Commands & permissions](../reference/commands-and-permissions.md).
+**Staff who should see alerts but not use commands** need only `antidupe.alerts`. Use `antidupe.ledger.view` for read-only investigation, and keep full `antidupe.ledger` for trusted senior staff. See [Commands & permissions](../reference/commands-and-permissions.md).
 {% endhint %}
 
 Next: [Alerts in Discord, Telegram or Slack](alerts-outside-the-game.md).

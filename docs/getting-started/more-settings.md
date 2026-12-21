@@ -21,8 +21,10 @@ its own.
 
 ## Watch other items
 
-Diamonds, netherite, enchanted books, shulker boxes and the other valuables are
-watched already. To add your own, see [Choosing what gets
+Diamond blocks, netherite (scrap, ingots, blocks and upgrade templates),
+beacons, nether stars, enchanted golden apples, shulker boxes and shells,
+elytra, dragon eggs, heavy cores, maces, totems of undying and tridents are
+tracked already. To add your own, see [Choosing what gets
 tracked](../using-it/what-gets-tracked.md).
 
 ## Turn one dupe block off
@@ -35,7 +37,8 @@ prevent-rail-dupers: true
 
 Turn one off only if it gets in the way of a farm your players are allowed to
 build. [What it blocks and catches](../using-it/what-it-blocks-and-catches.md)
-says what each one stops. These need a restart.
+says what each one stops. These need a restart (except
+`prevent-shutdown-dupers`, which applies straight away on `/adp reload`).
 
 ## Hide the plugin from players
 

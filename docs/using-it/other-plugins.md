@@ -4,7 +4,7 @@ This page is for you if your server runs an auction house, a shop, an orders boa
 
 ## What happens by itself
 
-Every tracked item carries a hidden mark that says who holds it. When another plugin hands an item to a player, for example a diamond bought from the auction house, the item still carries the seller's mark, or none at all. It looks the same as the player's own diamonds, but the game will not stack them.
+Every tracked item carries a hidden mark that says who holds it. When another plugin hands an item to a player, for example a diamond block bought from the auction house, the item still carries the seller's mark, or none at all. It looks the same as the player's own diamond blocks, but the game will not stack them.
 
 Better Anti-Dupe fixes this as the item arrives:
 

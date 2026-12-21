@@ -158,7 +158,7 @@ Servers that share a Redis database do this by themselves.
 
 <details>
 
-<summary><strong>"Reconciliation skipped: Cooldown active"</strong></summary>
+<summary><strong>"Balance check skipped: Cooldown active"</strong></summary>
 
 That player was checked a few seconds ago. Wait five seconds and run it again.
 
@@ -166,7 +166,7 @@ That player was checked a few seconds ago. Wait five seconds and run it again.
 
 <details>
 
-<summary><strong>"Reconciliation skipped: Player is still moving items"</strong></summary>
+<summary><strong>"Balance check skipped: Player is still moving items"</strong></summary>
 
 The plugin only counts a player when nothing they just moved is still being written down, so a check never mistakes items in transit for extras. This player kept moving items for 10 seconds straight. Wait until they stop and run it again. The automatic checks catch up on their own.
 
@@ -174,7 +174,7 @@ The plugin only counts a player when nothing they just moved is still being writ
 
 <details>
 
-<summary><strong>"Player must be online for reconciliation"</strong></summary>
+<summary><strong>"Player must be online for a balance check"</strong></summary>
 
 `reconcile` counts what a player is carrying, so they have to be online. For a player who logged off, use `history`, `stash` or `balance` instead.
 

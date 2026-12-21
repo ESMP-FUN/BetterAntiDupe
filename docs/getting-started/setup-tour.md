@@ -71,8 +71,7 @@ Questions 7 and 8 are about alerts in Discord, Telegram or Slack:
 
 <figure><img src="../.gitbook/assets/tour-alert-level.png" alt="Question 7 of 10, 'Which alerts go to Discord, Telegram or Slack?', four choice buttons"><figcaption></figcaption></figure>
 
-* **Which alerts go to Discord, Telegram or Slack?** **Medium and up** is a
-  good start. Admins in game still see every alert.
+* **Which alerts go to Discord, Telegram or Slack?** **Serious ones** (`HIGH`, the default) is a good start so small wobbles do not flood your channel. Pick **Medium and up** if you also want clearer minor surpluses sent there. Admins in game still see every alert.
 * **How long between repeat alerts?** The default, **30 seconds**, already
   stops one incident from becoming fifty messages. **Skip** it.
 

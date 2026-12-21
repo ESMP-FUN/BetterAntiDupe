@@ -80,7 +80,7 @@ commands:
   no-permission: "&cNie masz uprawnień do komend rejestru."
   no-permission-update: "&cNie masz uprawnień do zarządzania aktualizacjami pluginu."
   no-permission-admin: "&cNie masz uprawnień do tej akcji."
-  not-initialized: "&cChain of Custody nie został zainicjalizowany."
+  not-initialized: "&cRejestr przedmiotów nie został uruchomiony."
   unknown-subcommand: "&cNieznana podkomenda. Lista komend: &e/adp help"
   unknown-ledger-subcommand: "&cNieznana podkomenda. Zobacz &e/adp ledger help."
   player-lookup: "&7Szukam gracza &e{player}&7..."
@@ -121,7 +121,7 @@ commands:
     setup-line: "&e/adp setup &7- Kreator głównych ustawień"
 
   ledger-help:
-    - "&6&lKomendy Chain of Custody"
+    - "&6&lKomendy rejestru"
     - "&e/adp ledger status &7- Stan systemu i koniec łańcucha"
     - "&e/adp ledger balance <gracz> &7- Salda przedmiotów gracza"
     - "&e/adp ledger history <gracz> &7- Ostatnie wpisy rejestru"
@@ -137,7 +137,7 @@ commands:
     - "&e/adp ledger verify [gracz] &7- Sprawdź integralność łańcucha"
 
   status:
-    header: "&6&lStan Chain of Custody"
+    header: "&6&lStan rejestru"
     summary: "&7Tryb: &f{mode} &8| &7Zapis: &f{storage} &8| &7Śledzone przedmioty: &f{tracked}"
     mode-watch-only: "Tylko obserwacja"
     mode-auto-delete: "Automatyczne odbieranie aktywne"
@@ -254,7 +254,7 @@ commands:
     minor-surplus: "&eNiewielkie niewyjaśnione przedmioty (poniżej progu alertu):"
     tmar-only: "&ePrzekroczono limit tempa zdobywania (brak nadwyżki w ekwipunku):"
     discrepancy: "  &c{material}: posiada {actual}, powinien mieć {expected} (nadwyżka: {excess})"
-    tmar: "  &e{material}: {acquired}/{limit} w {window} min"
+    tmar: "  &e{material}: zdobyto {acquired} w {window} min (limit: {limit})"
     clean: "&aBrak rozbieżności - salda gracza potwierdzone"
 
   remove:
@@ -267,7 +267,7 @@ commands:
     confirm-button: "&c&n[Odbierz]"
     confirm-hover: "Liczy ponownie i usuwa tylko aktualny nadmiar"
     removed: "  &aOdebrano {removed}x {material}"
-    unreachable: "  &e{amount}x {material} nie było w zasięgu i zostało zostawione (brak w ekwipunku lub schowane przy wyłączonym take_from_boxes)"
+    unreachable: "  &e{amount}x {material} nie było w zasięgu i zostało zostawione (brak w ekwipunku lub schowane przy wyłączonym take_from_boxes w config.yml)"
     busy: "&eNadmiar przedmiotów gracza {player} jest już odbierany. Poczekaj chwilę i spróbuj ponownie."
 
   reload:
@@ -342,7 +342,7 @@ setup:
   stopped: "&7Konfiguracja zatrzymana. Możesz ją uruchomić ponownie komendą &e/adp setup&7."
   ui:
     dialog-title: "Konfiguracja BetterAntiDupe ({step}/{total})"
-    chat-header: "&3&m                    &r &6Konfiguracja &7({step}/{total}) &3&m                    "
+    chat-header: "&3&m              &r &6Konfiguracja &7({step}/{total}) &3&m              "
     complete-title: "Konfiguracja zakończona"
     currently: "Obecnie: "
     "on": "Włączone"
@@ -382,7 +382,7 @@ setup:
     take-back:
       title: "Automatycznie odbierać skopiowane przedmioty?"
       desc:
-        - "Gdy plugin ma wystarczającą pewność, odbiera wyłącznie nadmiar, którego gracz nie może wyjaśnić, i tylko przedmioty oznaczone przez plugin. Reszta ekwipunku pozostaje nietknięta."
+        - "Gdy plugin ma wystarczającą pewność, odbiera wyłącznie nadmiar, którego gracz nie może wyjaśnić, i tylko przedmioty z ukrytym oznaczeniem właściciela. Reszta ekwipunku pozostaje nietknięta."
         - "Działa tylko wtedy, gdy poprzednia opcja samej obserwacji jest &cWyłączona&7."
         - "&aWłączone&7 = nadmiarowe przedmioty są usuwane. &cWyłączone&7 = dostajesz alert i sam decydujesz."
     take-back-sure:
@@ -397,7 +397,7 @@ setup:
     take-back-limit:
       title: "Maksymalna liczba zabieranych przedmiotów naraz?"
       desc:
-        - "Zabezpieczenie: plugin nigdy nie usunie więcej niż tyle podczas jednej akcji. Na przykład jeden stack oznacza najwyżej 64 przedmioty."
+        - "Ma znaczenie tylko wtedy, gdy automatyczne odbieranie jest włączone. Zabezpieczenie: plugin nigdy nie usunie więcej niż tyle podczas jednej akcji. Na przykład jeden stack oznacza najwyżej 64 przedmioty."
       options:
         "0": "Bez limitu"
         "16": "16 sztuk"
@@ -406,7 +406,7 @@ setup:
     tell-player:
       title: "Informować graczy, gdy przedmioty są odbierane?"
       desc:
-        - "&aWłączone&7 = gracz dostaje wiadomość o usunięciu nadmiarowych przedmiotów. &cWyłączone&7 = dzieje się to po cichu i widać to tylko w konsoli oraz w historii przedmiotu."
+        - "Ma znaczenie tylko wtedy, gdy automatyczne odbieranie jest włączone. &aWłączone&7 = gracz dostaje wiadomość o usunięciu nadmiarowych przedmiotów. &cWyłączone&7 = dzieje się to po cichu i widać to tylko w konsoli oraz w historii przedmiotu."
     alert-level:
       title: "Które alerty wysyłać na Discord, Telegram lub Slack?"
       desc:

@@ -160,4 +160,41 @@ class SetupControllerAndCatalogTest {
         assertNull(state.pausedIndex(admin))
         assertTrue(state.completed)
     }
+
+    @Test
+    fun `AtomicYamlWriter round trips every setup option with backup and comments intact`(@TempDir tempDir: Path) {
+        val source = File("../src/main/resources/config.yml").readText(Charsets.UTF_8)
+        val before = source.lines().mapNotNull { line -> line.indexOf('#').takeIf { it >= 0 }?.let { line.substring(it).trim() } }
+        val configFile = File(tempDir.toFile(), "config.yml")
+        configFile.writeText(source, Charsets.UTF_8)
+
+        SetupCatalog.steps.forEach { step ->
+            when (step) {
+                is SetupStep.Toggle -> {
+                    for (value in listOf(!step.default, step.default)) {
+                        val cfg = YamlConfiguration.loadConfiguration(configFile)
+                        cfg.set(step.configPath, value)
+                        com.esmpfun.antidupe.util.AtomicYamlWriter.writeAtomic(configFile, cfg.saveToString(), backup = true)
+                        val reloaded = YamlConfiguration.loadConfiguration(configFile)
+                        assertEquals(value, reloaded.getBoolean(step.configPath))
+                    }
+                }
+                is SetupStep.Choice -> {
+                    for (opt in step.options) {
+                        val cfg = YamlConfiguration.loadConfiguration(configFile)
+                        cfg.set(step.configPath, opt.value)
+                        com.esmpfun.antidupe.util.AtomicYamlWriter.writeAtomic(configFile, cfg.saveToString(), backup = true)
+                        val reloaded = YamlConfiguration.loadConfiguration(configFile)
+                        assertEquals(opt.value.toString(), reloaded.get(step.configPath)?.toString())
+                    }
+                }
+            }
+        }
+
+        assertTrue(File(tempDir.toFile(), "config.yml.bak").isFile)
+        val after = configFile.readText(Charsets.UTF_8).lines().mapNotNull { line ->
+            line.indexOf('#').takeIf { it >= 0 }?.let { line.substring(it).trim() }
+        }
+        assertTrue(after.containsAll(before), "comments lost: ${before - after.toSet()}")
+    }
 }

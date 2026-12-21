@@ -9,9 +9,9 @@ Every way to see the plugin working with your own eyes. Each test takes a minute
 ## Is it running?
 
 1. Look in the console after startup for `=== BetterAntiDupe enabled successfully ===`.
-2. In game, run `/adp ledger status`. It should answer with `Chain of Custody Status` and a suspect count.
+2. In game, run `/adp ledger status`. It should answer with `Item Ledger Status` and a suspect count.
 
-`Chain of Custody is not initialized` means it did not start properly. The console says why, and [Troubleshooting](troubleshooting.md) covers the usual causes.
+`Item tracking is not initialized` means it did not start properly. The console says why, and [Troubleshooting](troubleshooting.md) covers the usual causes.
 
 ## Are items being tracked?
 
@@ -26,7 +26,7 @@ Every way to see the plugin working with your own eyes. Each test takes a minute
 2. Run `/adp ledger reconcile <your name>`.
 3. It should say `No discrepancies found - player balances verified`.
 
-Says `Reconciliation skipped: Cooldown active`? You were checked a few seconds ago. Wait five seconds and run it again.
+Says `Balance check skipped: Cooldown active`? You were checked a few seconds ago. Wait five seconds and run it again.
 
 ## Is leaving creative mode recorded?
 

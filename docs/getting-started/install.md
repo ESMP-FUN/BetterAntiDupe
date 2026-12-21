@@ -17,7 +17,7 @@ Stop the server, drop the jar into `plugins/`, and start it again.
 Look in your console for these lines:
 
 ```
-[DUPE »] === BetterAntiDupe v4.9.5 ===
+[DUPE »] === BetterAntiDupe v4.11.0 ===
 [DUPE »] Using the support for Minecraft 26.4.
 [DUPE »] === BetterAntiDupe enabled successfully ===
 ```
@@ -39,7 +39,9 @@ Inside `plugins/BetterAntiDupe/`:
 | `config.yml`    | Everything the plugin does. It opens with a short menu, so you can jump to the part you need. |
 | `materials.yml` | Which items are watched, and how many of each is too many. See [Choosing what gets tracked](../using-it/what-gets-tracked.md). |
 | `messages.yml`  | Every message players and admins see. See [Language and messages](../using-it/language-and-messages.md). |
-| `ledger.db`     | The records themselves. Leave it alone, and back it up with the rest of your server. |
+| `ledger.db`        | The records themselves. Leave it alone, and back it up with the rest of your server. |
+| `mark-signing.key` | The secret used to sign item owner marks. Back it up alongside `ledger.db` and never delete it, share it publicly, or commit it to git. |
+| `ownership-key`    | Remembers old owner mark names if you rename `ownership.namespace` or `ownership.key` in `config.yml`. Leave it alone. |
 
 ## Updating
 
@@ -61,5 +63,13 @@ The new version is used from the next restart. If it gives you trouble, `/adp up
 </details>
 
 Changed a setting later? `/adp reload` applies most of them without a restart.
+
+### Upgrade checklist (from 4.9.x or 4.10.x)
+
+* **`materials.yml` is never overwritten.** Servers created before 4.10 must add `NETHERITE_BLOCK` to `tracked_materials` **and** `NETHERITE_BLOCK: 1` to `alert_thresholds` (without that threshold entry it falls back to `default: 5`, which is 45 ingots). To match newer defaults, you can also copy `NETHERITE_SCRAP`, `NETHERITE_UPGRADE_SMITHING_TEMPLATE`, `SHULKER_SHELL`, `DRAGON_EGG`, `HEAVY_CORE`, `MACE`, `TOTEM_OF_UNDYING` and `TRIDENT` (along with their limits) from [Choosing what gets tracked](../using-it/what-gets-tracked.md).
+* **Review `tmar_limits` for the 1-minute window.** Starting in 4.10.0, earn-rate limits count gains over 1 minute instead of 5 minutes.
+* **Review new `config.yml` defaults.** Check `prevent-disconnect-dupers: true`, `prevent-string-dupers: true` (for MC 1.21 and 1.21.1), and `enforcement.take_from_boxes: true`.
+* **Owner marks.** Since 4.11.0, marks are bound to the item type. Update every server that shares a Redis database at the same time so they agree on the mark format. After a few weeks, check `/adp marks` and consider switching `ownership.unsigned_marks` to `IGNORE`.
+* **Java version.** Moving from Minecraft 1.21.x to 26.x requires Java 25 or newer.
 
 Next: [Run the setup tour](setup-tour.md).
