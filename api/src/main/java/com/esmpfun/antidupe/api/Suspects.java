@@ -4,7 +4,11 @@ import com.esmpfun.antidupe.api.model.SuspectInfo;
 import java.util.Optional;
 import java.util.UUID;
 
-/** Read-only view of how suspicious players look. Staff decisions stay with staff. */
+/**
+ * Read-only view of how suspicious players look. Staff decisions stay with staff.
+ *
+ * @since API level 1
+ */
 public interface Suspects {
 
     /** Current suspicion from 0 (none) to 100 (certain). It fades over time. */

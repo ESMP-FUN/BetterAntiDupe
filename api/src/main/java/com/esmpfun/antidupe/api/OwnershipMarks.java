@@ -17,6 +17,8 @@ import org.bukkit.inventory.ItemStack;
  * container {@code BlockStateMeta} synchronously on the calling thread. Pass live inventory
  * stacks only from their owning thread (the main thread on Paper/Spigot, or the owning
  * entity/region thread on Folia), or clone them on that thread first.
+ *
+ * @since API level 1
  */
 public interface OwnershipMarks {
 

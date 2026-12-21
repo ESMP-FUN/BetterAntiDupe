@@ -213,7 +213,7 @@ class HiddenMenuGuard(
                 sessions.remove(id, session)
                 return@Runnable
             }
-            if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)) return@Runnable
+            if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location, null, "menu=${menu.name},action=chat")) return@Runnable
             player.closeInventory()
             sessions.remove(id, session)
         })
@@ -239,7 +239,7 @@ class HiddenMenuGuard(
             sessions.remove(id, session)
             return
         }
-        if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)) return
+        if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location, null, "menu=${menu.name},action=move")) return
         player.closeInventory()
         sessions.remove(id, session)
     }
@@ -260,7 +260,7 @@ class HiddenMenuGuard(
         val cfg = config
         val grace = inGrace(session.openedAt, now, player.ping, session.clicked, cfg.baseGraceMs, cfg.maxGraceMs)
         if (!mayClose(action, grace, ::fromClientPacket, {
-                ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location)
+                ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location, null, "menu=${menu.name},action=$action")
             }, closeInGrace)) return
         if (grace) {
             player.closeInventory()

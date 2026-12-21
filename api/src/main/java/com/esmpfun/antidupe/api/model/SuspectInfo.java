@@ -11,6 +11,7 @@ import org.bukkit.Material;
  * @param firstFlagged when they were first flagged, in epoch milliseconds
  * @param lastFlagged  when they were last flagged, in epoch milliseconds
  * @param totalExcess  extra items found across their recent flags, per item
+ * @since API level 1
  */
 public record SuspectInfo(
     UUID player,

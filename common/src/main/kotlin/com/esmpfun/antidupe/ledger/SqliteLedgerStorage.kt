@@ -717,6 +717,58 @@ class SqliteLedgerStorage private constructor(
         out
     }
 
+    override suspend fun forEachPlayerChainEntry(
+        player: UUID,
+        afterResetOnly: Boolean,
+        consumer: suspend (LedgerEntry) -> Unit
+    ) {
+        val (startRowId, maxRowId) = withContext(db) {
+            val max = conn.prepareStatement("SELECT MAX(rowid) FROM ledger_entries WHERE player=?").use { st ->
+                st.setString(1, player.toString())
+                st.executeQuery().use { rs ->
+                    if (!rs.next()) 0L else rs.getLong(1).let { if (rs.wasNull()) 0L else it }
+                }
+            }
+            val start = if (afterResetOnly) {
+                conn.prepareStatement("SELECT MAX(rowid) FROM ledger_entries WHERE player=? AND action='CHAIN_RESET'").use { st ->
+                    st.setString(1, player.toString())
+                    st.executeQuery().use { rs ->
+                        if (!rs.next()) 0L else rs.getLong(1).let { if (rs.wasNull()) 0L else (it - 1L).coerceAtLeast(0L) }
+                    }
+                }
+            } else 0L
+            start to max
+        }
+        if (maxRowId <= 0L) return
+        var lastRowId = startRowId
+        while (lastRowId < maxRowId) {
+            val batch = withContext(db) {
+                val out = ArrayList<Pair<Long, LedgerEntry>>()
+                conn.prepareStatement(
+                    "SELECT rowid, id, player, ts, action, material, quantity, prev_hash, hash, metadata, hash_version " +
+                        "FROM ledger_entries WHERE player=? AND rowid > ? AND rowid <= ? ORDER BY rowid ASC LIMIT ?"
+                ).use { st ->
+                    st.setString(1, player.toString())
+                    st.setLong(2, lastRowId)
+                    st.setLong(3, maxRowId)
+                    st.setInt(4, VERIFY_BATCH_SIZE)
+                    st.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            out.add(rs.getLong(1) to rowToEntry(rs, offset = 1))
+                        }
+                    }
+                }
+                out
+            }
+            if (batch.isEmpty()) break
+            for ((rowId, entry) in batch) {
+                consumer(entry)
+                lastRowId = rowId
+            }
+            if (batch.size < VERIFY_BATCH_SIZE) break
+        }
+    }
+
     override suspend fun markEntityPickup(
         entityUuid: UUID, playerUuid: UUID, material: Material, amount: Int
     ): PreviousPickup? = withContext(db) {

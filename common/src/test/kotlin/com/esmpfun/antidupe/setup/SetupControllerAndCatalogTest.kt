@@ -82,10 +82,33 @@ class SetupControllerAndCatalogTest {
         assertEquals("45 seconds", gap.formatCurrent!!.invoke(null, 45))
     }
 
+    private fun fakePlayer(id: UUID, name: String = "Admin"): org.bukkit.entity.Player =
+        java.lang.reflect.Proxy.newProxyInstance(
+            SetupControllerAndCatalogTest::class.java.classLoader,
+            arrayOf(org.bukkit.entity.Player::class.java)
+        ) { self, m, args ->
+            when (m.name) {
+                "equals" -> self === args?.firstOrNull()
+                "hashCode" -> System.identityHashCode(self)
+                "getUniqueId" -> id
+                "getName" -> name
+                "isOnline" -> true
+                else -> null
+            }
+        } as org.bukkit.entity.Player
+
     @Test
-    fun `apply preserves manual disk edits and comments, creates backup, and refuses malformed config`(@TempDir tempDir: Path) {
+    fun `apply preserves manual disk edits and comments, logs audit line, and refuses malformed config`(@TempDir tempDir: Path) {
         val dir = tempDir.toFile()
-        val logger = Logger.getAnonymousLogger().apply { useParentHandlers = false }
+        val auditLines = mutableListOf<String>()
+        val logger = Logger.getAnonymousLogger().apply {
+            useParentHandlers = false
+            addHandler(object : java.util.logging.Handler() {
+                override fun publish(record: java.util.logging.LogRecord) { auditLines += record.message }
+                override fun flush() {}
+                override fun close() {}
+            })
+        }
         val plugin = stubPlugin(dir, logger)
         val configFile = File(dir, "config.yml")
         configFile.writeText(
@@ -104,15 +127,19 @@ class SetupControllerAndCatalogTest {
         var reloads = 0
         val state = SetupState(dir, logger)
         val scheduler = PlatformScheduler(plugin, InlineBackend(), logger)
-        val controller = SetupController(plugin, scheduler, state) {
+        val controller = SetupController(plugin, scheduler, state, onChanged = {
             reloads++
             plugin.testConfig = YamlConfiguration.loadConfiguration(configFile)
-        }
+        })
+        val actor = fakePlayer(UUID.randomUUID(), "Owner")
+        val watchOnly = SetupCatalog.steps.first { it.id == "watch-only" } as SetupStep.Toggle
+        val webhookStep = SetupCatalog.steps.first { it.id == "discord-webhook" } as SetupStep.DiscordWebhook
 
         var doneCalled = false
-        controller.applyToggle("shadow_mode", false) { doneCalled = true }
+        controller.applyToggle(actor, watchOnly, false) { doneCalled = true }
         assertTrue(doneCalled)
         assertEquals(1, reloads)
+        assertTrue(auditLines.any { it.contains("Owner") && it.contains("shadow_mode") && it.contains("true -> false") })
 
         val savedText = configFile.readText(Charsets.UTF_8)
         assertTrue(savedText.contains("# Keep this comment"))
@@ -122,10 +149,20 @@ class SetupControllerAndCatalogTest {
         assertFalse(controller.isEnabled("shadow_mode", true))
         assertFalse(controller.remindersEnabled)
 
+        // Webhook URL validation rejects non-Discord URLs and redacts valid URLs in logs.
+        var invalidUrl = false
+        controller.applyDiscordWebhook(actor, webhookStep, "http://evil.example/hook", onInvalidUrl = { invalidUrl = true })
+        assertTrue(invalidUrl)
+        val secretUrl = "https://discord.com/api/webhooks/123456789/super_secret_token_value"
+        auditLines.clear()
+        controller.applyDiscordWebhook(actor, webhookStep, secretUrl)
+        assertTrue(auditLines.none { it.contains("super_secret_token_value") })
+        assertTrue(auditLines.any { it.contains("<redacted>") })
+
         // Malformed file on disk must not be overwritten.
         configFile.writeText("shadow_mode: [broken\n", Charsets.UTF_8)
         var errored = false
-        controller.applyToggle("shadow_mode", true, onError = { errored = true })
+        controller.applyToggle(actor, watchOnly, true, onError = { errored = true })
         assertTrue(errored)
         assertEquals("shadow_mode: [broken\n", configFile.readText(Charsets.UTF_8))
     }
@@ -137,7 +174,7 @@ class SetupControllerAndCatalogTest {
         val plugin = stubPlugin(dir, logger)
         val state = SetupState(dir, logger)
         val scheduler = PlatformScheduler(plugin, InlineBackend(), logger)
-        val controller = SetupController(plugin, scheduler, state) {}
+        val controller = SetupController(plugin, scheduler, state, onChanged = {})
         val admin = UUID.randomUUID()
 
         controller.jumpTo(admin, 4)
@@ -188,6 +225,7 @@ class SetupControllerAndCatalogTest {
                         assertEquals(opt.value.toString(), reloaded.get(step.configPath)?.toString())
                     }
                 }
+                is SetupStep.DiscordWebhook, is SetupStep.Info -> { /* handled separately */ }
             }
         }
 

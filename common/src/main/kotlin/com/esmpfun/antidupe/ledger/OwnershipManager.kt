@@ -157,6 +157,15 @@ class OwnershipManager(
 
     enum class MarkState { NONE, SIGNED, UNSIGNED, FORGED, OTHER_KEY, RETIRED_KEY }
 
+    data class MarkInspection(
+        val state: MarkState,
+        val claimed: UUID?,
+        val trusted: UUID?,
+        val outdated: Boolean,
+        val keyId: String?,
+        val isLegacyPdc: Boolean
+    )
+
     /** [claimed] is whoever the mark names; [trusted] is that owner only when the mark is believed. */
     class Mark(val state: MarkState, val claimed: UUID?, val trusted: UUID?, val outdated: Boolean = false)
 
@@ -241,6 +250,31 @@ class OwnershipManager(
         if (item.type.isAir || !item.hasItemMeta()) return NO_MARK
         val meta = item.itemMeta ?: return NO_MARK
         return readMark(meta.persistentDataContainer, item.type)
+    }
+
+    /** Detailed inspection of an item's owner mark for staff diagnostics (`/adp inspect`). */
+    fun inspectMark(item: ItemStack): MarkInspection {
+        if (item.type.isAir || !item.hasItemMeta()) {
+            return MarkInspection(MarkState.NONE, null, null, false, null, false)
+        }
+        val meta = item.itemMeta ?: return MarkInspection(MarkState.NONE, null, null, false, null, false)
+        val pdc = meta.persistentDataContainer
+        var raw = pdc.get(ownerKey, PersistentDataType.STRING)
+        var sigKey = ownerSigKey
+        var isLegacy = false
+        if (raw == null) {
+            for ((i, key) in legacyOwnerKeys.withIndex()) {
+                raw = pdc.get(key, PersistentDataType.STRING) ?: continue
+                sigKey = legacySigKeys[i]
+                isLegacy = true
+                break
+            }
+        }
+        if (raw == null) return MarkInspection(MarkState.NONE, null, null, false, null, false)
+        val sig = pdc.get(sigKey, PersistentDataType.STRING)
+        val keyId = sig?.let { signer?.extractKeyId(it) }
+        val mark = readMark(pdc, item.type)
+        return MarkInspection(mark.state, mark.claimed, mark.trusted, mark.outdated, keyId, isLegacy)
     }
 
     private fun readMark(pdc: PersistentDataContainer, material: Material): Mark {
@@ -379,6 +413,74 @@ class OwnershipManager(
             childDepth = depth + 1,
             budget = budget,
             onChild = { inner, childDepth -> setOwnerDeepRecursive(inner, owner, childDepth, budget) }
+        )
+    }
+
+    /**
+     * Marks only tracked items on [item] (and nested stacks inside containers, bundles, and
+     * sulfur cube buckets) as owned by [owner]. When [skipForged] is true, stacks carrying a
+     * forged mark are reported and left untouched rather than overwritten. Returns the total
+     * tracked counts marked (multiplied by container stack amounts).
+     */
+    fun markTrackedDeep(
+        item: ItemStack,
+        owner: UUID,
+        tracked: Set<Material>,
+        skipForged: Boolean = true
+    ): Map<Material, Int> {
+        val counts = LinkedHashMap<Material, Int>()
+        val budget = ScanBudget(MAX_CONTAINER_STACKS)
+        markTrackedDeepRecursive(item, owner, tracked, skipForged, depth = 0, multiplier = 1, budget = budget, counts = counts)
+        noteTruncation(budget, "markTrackedDeep")
+        return counts
+    }
+
+    private fun markTrackedDeepRecursive(
+        stack: ItemStack,
+        owner: UUID,
+        tracked: Set<Material>,
+        skipForged: Boolean,
+        depth: Int,
+        multiplier: Int,
+        budget: ScanBudget,
+        counts: MutableMap<Material, Int>
+    ): Boolean {
+        if (stack.type.isAir || depth >= MAX_RECURSION_DEPTH || !budget.tryConsume()) return false
+        val effectiveMultiplier = safeMultiply(multiplier, stack.amount)
+        if (effectiveMultiplier <= 0) return false
+        val meta = stack.itemMeta ?: return false
+        val pdc = meta.persistentDataContainer
+        var metaChanged = false
+        if (stack.type in tracked) {
+            val previous = if (signer != null) readMark(pdc, stack.type) else NO_MARK
+            if (previous.state == MarkState.FORGED && previous.claimed != null) {
+                onForgedMark?.invoke(owner, previous.claimed, stack.clone())
+                if (skipForged) {
+                    return mutateHolderWithChildren(
+                        holder = stack,
+                        meta = meta,
+                        metaAlreadyChanged = false,
+                        childDepth = depth + 1,
+                        budget = budget,
+                        onChild = { inner, childDepth ->
+                            markTrackedDeepRecursive(inner, owner, tracked, skipForged, childDepth, effectiveMultiplier, budget, counts)
+                        }
+                    )
+                }
+            }
+            writeMark(pdc, owner, stack.type)
+            metaChanged = true
+            counts[stack.type] = (counts[stack.type] ?: 0) + effectiveMultiplier
+        }
+        return mutateHolderWithChildren(
+            holder = stack,
+            meta = meta,
+            metaAlreadyChanged = metaChanged,
+            childDepth = depth + 1,
+            budget = budget,
+            onChild = { inner, childDepth ->
+                markTrackedDeepRecursive(inner, owner, tracked, skipForged, childDepth, effectiveMultiplier, budget, counts)
+            }
         )
     }
 

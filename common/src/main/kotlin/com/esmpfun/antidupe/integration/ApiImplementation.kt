@@ -74,6 +74,41 @@ class ApiImplementation internal constructor(
         return scope.future { c.recordSystemGrant(player, material, amount, cleanSource); null }
     }
 
+    override fun recordGrant(player: UUID, stack: ItemStack?, source: String): CompletableFuture<Void?> {
+        val cleanSource = ChainOfCustody.sanitizeSourceLabel(source)
+        require(cleanSource.isNotEmpty()) { "source must not be blank" }
+        if (stack == null || stack.type.isAir || stack.amount <= 0) return done()
+        val c = coc ?: return done()
+        val tracked = c.trackedMaterials
+        val marked = c.ownershipManager.markTrackedDeep(stack, player, tracked, skipForged = true)
+        if (marked.isEmpty()) return done()
+        return scope.future {
+            for ((material, amount) in marked) {
+                if (amount > 0) c.recordSystemGrant(player, material, amount, cleanSource)
+            }
+            null
+        }
+    }
+
+    override fun recordGrants(player: UUID, grants: Map<Material, Int>, source: String): CompletableFuture<Void?> {
+        val cleanSource = ChainOfCustody.sanitizeSourceLabel(source)
+        require(cleanSource.isNotEmpty()) { "source must not be blank" }
+        val snapshot = LinkedHashMap<Material, Int>()
+        for ((material, amount) in grants) {
+            require(amount >= 0) { "amount must not be negative for $material: $amount" }
+            if (amount > 0) snapshot[material] = amount
+        }
+        if (snapshot.isEmpty()) return done()
+        val c = coc ?: return done()
+        val tracked = c.trackedMaterials
+        val filtered = snapshot.filterKeys { it in tracked }
+        if (filtered.isEmpty()) return done()
+        return scope.future {
+            for ((material, amount) in filtered) c.recordSystemGrant(player, material, amount, cleanSource)
+            null
+        }
+    }
+
     override fun recordRemoval(player: UUID, removed: Collection<ItemStack?>, source: String): CompletableFuture<Void?> {
         val cleanSource = ChainOfCustody.sanitizeSourceLabel(source)
         require(cleanSource.isNotEmpty()) { "source must not be blank" }
@@ -85,6 +120,45 @@ class ApiImplementation internal constructor(
         if (mine.isEmpty()) return done()
         return scope.future {
             for ((material, amount) in mine) c.recordSystemRemoval(player, material, amount, cleanSource)
+            null
+        }
+    }
+
+    override fun recordRemoval(player: UUID, material: Material, amount: Int, source: String): CompletableFuture<Void?> {
+        require(amount >= 0) { "amount must not be negative: $amount" }
+        val cleanSource = ChainOfCustody.sanitizeSourceLabel(source)
+        require(cleanSource.isNotEmpty()) { "source must not be blank" }
+        if (amount == 0) return done()
+        val c = coc ?: return done()
+        if (material !in c.trackedMaterials) return done()
+        return scope.future { c.recordSystemRemoval(player, material, amount, cleanSource); null }
+    }
+
+    override fun recordTransfer(from: UUID, to: UUID, stacks: Collection<ItemStack?>, source: String): CompletableFuture<Void?> {
+        val cleanSource = ChainOfCustody.sanitizeSourceLabel(source)
+        require(cleanSource.isNotEmpty()) { "source must not be blank" }
+        if (from == to) return done()
+        val c = coc ?: return done()
+        val tracked = c.trackedMaterials
+        val ownersBefore = HashMap<Pair<UUID, Material>, Int>()
+        val creditedTo = LinkedHashMap<Material, Int>()
+        for (stack in stacks) {
+            if (stack == null || stack.type.isAir || stack.amount <= 0) continue
+            c.ownershipManager.tallyOwners(stack, { it in tracked }, ownersBefore)
+            val marked = c.ownershipManager.markTrackedDeep(stack, to, tracked, skipForged = true)
+            for ((material, qty) in marked) {
+                if (qty > 0) creditedTo[material] = (creditedTo[material] ?: 0) + qty
+            }
+        }
+        val debitedFrom = ownersBefore.filterKeys { it.first == from }.mapKeys { it.key.second }
+        if (debitedFrom.isEmpty() && creditedTo.isEmpty()) return done()
+        return scope.future {
+            for ((material, amount) in debitedFrom) {
+                if (amount > 0) c.recordSystemRemoval(from, material, amount, cleanSource)
+            }
+            for ((material, amount) in creditedTo) {
+                if (amount > 0) c.recordSystemGrant(to, material, amount, cleanSource)
+            }
             null
         }
     }

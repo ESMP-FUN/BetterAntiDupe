@@ -196,7 +196,10 @@ class ApiContractTest {
     @Test
     fun `trackedMaterials and balances return unmodifiable snapshots`() = withCoc { api, _, player, _ ->
         assertEquals(BetterAntiDupeApi.API_LEVEL, api.apiLevel())
-        assertTrue(api.apiLevel() >= 3)
+        assertTrue(api.apiLevel() >= 4)
+        assertTrue(api.supports(BetterAntiDupeApi.API_LEVEL_1))
+        assertTrue(api.supports(BetterAntiDupeApi.API_LEVEL_4))
+        assertFalse(api.supports(BetterAntiDupeApi.API_LEVEL_4 + 1))
 
         val materials = api.trackedMaterials()
         assertTrue(Material.DIAMOND_BLOCK in materials)
@@ -409,5 +412,79 @@ class ApiContractTest {
             override fun hasItemMeta(): Boolean = false
         }
         api.recordRemoval(player.uniqueId, listOf(null, airStack), "SellShop").get()
+    }
+
+    @Test
+    fun `API level 4 supports stack grant, batch grants, quantity removal, transfer, and event context`() = withCoc { api, coc, alice, _ ->
+        val bob = UUID.fromString("00000000-0000-0000-0000-000000000def")
+        fun fakeMarkedStack(mat: Material, amount: Int): ItemStack {
+            val tags = mutableMapOf<NamespacedKey, String>()
+            return object : ItemStack() {
+                override fun getType(): Material = mat
+                override fun getAmount(): Int = amount
+                override fun hasItemMeta(): Boolean = tags.isNotEmpty()
+                override fun clone(): ItemStack = this
+                override fun getItemMeta(): ItemMeta {
+                    val snap = tags.toMutableMap()
+                    val pdc = proxy<PersistentDataContainer> { m, a ->
+                        when (m) {
+                            "get" -> snap[a[0] as NamespacedKey]
+                            "set" -> { snap[a[0] as NamespacedKey] = a[2] as String; null }
+                            "remove" -> { snap.remove(a[0] as NamespacedKey); null }
+                            "getKeys" -> snap.keys
+                            "has" -> snap.containsKey(a[0] as NamespacedKey)
+                            else -> null
+                        }
+                    }
+                    return proxy { m, _ -> if (m == "getPersistentDataContainer") pdc else null }
+                }
+                override fun setItemMeta(meta: ItemMeta?): Boolean {
+                    tags.clear()
+                    meta?.persistentDataContainer?.let { pdc ->
+                        for (k in pdc.keys) pdc.get(k, PersistentDataType.STRING)?.let { tags[k] = it }
+                    }
+                    return true
+                }
+            }
+        }
+
+        val stack = fakeMarkedStack(Material.DIAMOND_BLOCK, 3)
+        api.recordGrant(alice.uniqueId, stack, "Crate").get()
+        assertEquals(alice.uniqueId, api.owner(stack).orElse(null))
+        assertEquals(8, api.balance(alice.uniqueId, Material.DIAMOND_BLOCK).get())
+
+        api.recordGrants(alice.uniqueId, mapOf(Material.DIAMOND_BLOCK to 2, Material.BEACON to 1, Material.DIRT to 10), "Kit").get()
+        assertEquals(10, api.balance(alice.uniqueId, Material.DIAMOND_BLOCK).get())
+        assertEquals(1, api.balance(alice.uniqueId, Material.BEACON).get())
+
+        api.recordRemoval(alice.uniqueId, Material.DIAMOND_BLOCK, 4, "VirtualTax").get()
+        assertEquals(6, api.balance(alice.uniqueId, Material.DIAMOND_BLOCK).get())
+
+        // Transfer marks stack for bob, debits alice, and credits bob.
+        api.recordTransfer(alice.uniqueId, bob, listOf(stack), "Trade").get()
+        assertEquals(bob, api.owner(stack).orElse(null))
+        assertEquals(3, api.balance(alice.uniqueId, Material.DIAMOND_BLOCK).get())
+        assertEquals(3, api.balance(bob, Material.DIAMOND_BLOCK).get())
+
+        // DupeRemovalEvent supports clamped setAmount and preserves originalAmount.
+        val removalEvent = DupeRemovalEvent(alice, Material.DIAMOND_BLOCK, 10, ApiSeverity.HIGH)
+        assertEquals(10, removalEvent.originalAmount)
+        removalEvent.amount = 4
+        assertEquals(4, removalEvent.amount)
+        removalEvent.amount = 99
+        assertEquals(10, removalEvent.amount)
+        removalEvent.amount = -5
+        assertEquals(0, removalEvent.amount)
+
+        // DupeBlockedEvent exposes material and detail context.
+        val loc = Location(null, 1.0, 64.0, 2.0)
+        val blocked = DupeBlockedEvent(Protection.HIDDEN_MENU, alice, loc, Material.CHEST, "menu=CHEST,action=drop")
+        assertEquals(Material.CHEST, blocked.material)
+        assertEquals("menu=CHEST,action=drop", blocked.detail)
+        val legacyBlocked = DupeBlockedEvent(Protection.TNT_DUPER, null, loc)
+        assertEquals(null, legacyBlocked.material)
+        assertEquals(null, legacyBlocked.detail)
+        assertEquals(MarkState.SIGNED, api.state(stack))
+        assertTrue(coc.trackedMaterials.contains(Material.BEACON))
     }
 }

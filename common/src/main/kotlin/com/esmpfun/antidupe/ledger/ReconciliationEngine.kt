@@ -31,18 +31,29 @@ class ReconciliationEngine(
     private val ledgerStorage: LedgerStorage,
     private val ownershipManager: OwnershipManager,
     private val trackedMaterials: Set<Material>,
-    private val tmarLimits: Map<Material, Int>,
+    @Volatile private var tmarLimits: Map<Material, Int>,
     private val logger: Logger,
     private val scope: CoroutineScope,
     private val scheduler: PlatformScheduler,
     private val suspicion: SuspicionManager,
-    private val reconciliationCooldown: Long = 5000L,
-    private val alertThresholds: Map<Material, Int> = emptyMap(),
-    private val defaultAlertThreshold: Int = 5,
+    @Volatile private var reconciliationCooldown: Long = 5000L,
+    @Volatile private var alertThresholds: Map<Material, Int> = emptyMap(),
+    @Volatile private var defaultAlertThreshold: Int = 5,
     private val settle: SettleTracker = SettleTracker(),
     private val onContested: (UUID) -> Unit = {},
     private val onClearVerdict: (UUID) -> Unit = {},
 ) {
+    fun reloadTuning(
+        tmarLimits: Map<Material, Int>,
+        alertThresholds: Map<Material, Int>,
+        defaultAlertThreshold: Int,
+        reconciliationCooldownMs: Long
+    ) {
+        this.tmarLimits = HashMap(tmarLimits)
+        this.alertThresholds = HashMap(alertThresholds)
+        this.defaultAlertThreshold = defaultAlertThreshold.coerceAtLeast(1)
+        this.reconciliationCooldown = reconciliationCooldownMs.coerceAtLeast(0L)
+    }
     private val activeReconciliations = ConcurrentHashMap<UUID, Long>()
     private val writers = ConcurrentHashMap<UUID, Mutex>()
     private val suspects = ConcurrentHashMap<UUID, SuspectProfile>()

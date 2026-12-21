@@ -2,11 +2,122 @@
 
 `config.yml` explains every setting right above its line, and opens with a short menu so you can jump to the part you need. This page lists the ones people change most.
 
-After editing, run `/adp reload`. Messages, language, alerts, removal settings, and the blocking switches apply straight away. For anything else, the reload tells you which of your changes still need a restart.
+After editing, run `/adp reload`. Messages, language, alerts, removal settings, blocking switches, `detection.*`, hopper tuning, `ledger.witness.*`, `ledger.reconciliation` triggers (`cooldown_ms`, `on_pickup`, `on_inventory_close`, `on_join`), `setup.*`, `console_log_level`, `observability.*`, and `materials.yml` `alert_thresholds`/`tmar_limits` apply straight away. For anything else, the reload tells you which of your changes still need a restart.
 
 {% hint style="info" %}
 **Searching this page?** Your browser's Ctrl+F cannot see inside closed sections. Use the search bar at the top of the docs (or Ctrl+K) instead.
 {% endhint %}
+
+## Quick reference
+
+Every setting in `config.yml`, its default value, whether `/adp reload` applies it live or a restart is required, and where it is explained.
+
+| Setting | Default | Apply via | Chapter |
+| --- | --- | --- | --- |
+| `language` | `en` | Reload | [Language](../using-it/language-and-messages.md) |
+| `notifications.min_severity` | `HIGH` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.rate_limit_seconds` | `30` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.server_name` | `""` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.digest_window_seconds` | `0` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.discord.enabled` | `false` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.discord.webhook_url` | `""` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.telegram.enabled` | `false` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.telegram.bot_token` | `""` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.telegram.chat_id` | `""` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.slack.enabled` | `false` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.slack.webhook_url` | `""` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.generic.enabled` | `false` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.generic.url` | `""` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `notifications.generic.signing_secret` | `""` | Reload | [Alerts outside game](../using-it/alerts-outside-the-game.md) |
+| `shadow_mode` | `true` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `auto_delete_dupes` | `false` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.min_severity` | `HIGH` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.signals` | `[]` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.after_crash_pause_minutes` | `30` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.max_items_per_action` | `0` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.notify_player` | `true` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.take_from_boxes` | `true` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.quarantine_enabled` | `true` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.quarantine_retention_days` | `14` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.escalation.enabled` | `false` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.escalation.medium` | `ALERT` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.escalation.high` | `QUARANTINE` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.escalation.critical` | `QUARANTINE` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.escalation.command` | `""` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `enforcement.escalation.command_cooldown_seconds` | `300` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `on_confirm_command` | `""` | Reload | [Watch or remove](../getting-started/watch-or-remove.md) |
+| `storage.backend` | `SQLITE` | Restart | [Storage](../getting-started/storage.md) |
+| `storage.sqlite_ledger_file` | `ledger.db` | Restart | [Storage](../getting-started/storage.md) |
+| `storage.retention_days` | `0` | Restart | [Storage](../getting-started/storage.md) |
+| `storage.archive_pruned` | `true` | Restart | [Storage](../getting-started/storage.md) |
+| `redis.host` | `localhost` | Restart | [Storage](../getting-started/storage.md) |
+| `redis.port` | `6379` | Restart | [Storage](../getting-started/storage.md) |
+| `redis.database` | `1` | Restart | [Storage](../getting-started/storage.md) |
+| `redis.key_prefix` | `""` | Restart | [Storage](../getting-started/storage.md) |
+| `redis.password` | `""` | Restart | [Storage](../getting-started/storage.md) |
+| `redis.username` | `""` | Restart | [Storage](../getting-started/storage.md) |
+| `redis.tls` | `false` | Restart | [Storage](../getting-started/storage.md) |
+| `redis.timeout` | `10` | Restart | [Storage](../getting-started/storage.md) |
+| `redis.pubsub_sync` | `true` | Restart | [Storage](../getting-started/storage.md) |
+| `prevent-rail-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `prevent-carpet-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `prevent-string-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `prevent-gravity-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `prevent-tnt-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `prevent-container-desync-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `prevent-hidden-menu-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `hidden_menu.base_grace_ms` | `1000` | Reload | [Detection](#detection) |
+| `hidden_menu.max_grace_ms` | `3000` | Reload | [Detection](#detection) |
+| `hidden_menu.notify_player` | `false` | Reload | [Detection](#detection) |
+| `prevent-reverted-placement-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `prevent-disconnect-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `prevent-shutdown-dupers` | `true` | Reload | [Blocks and catches](../using-it/what-it-blocks-and-catches.md) |
+| `detection.sensitivity` | `50` | Reload | [Detection](#detection) |
+| `detection.verdict_ttl_days` | `0` | Reload | [Detection](#detection) |
+| `hopper_tracking` | `LOG` | Reload | [Detection](#detection) |
+| `hopper_log_window_seconds` | `60` | Reload | [Detection](#detection) |
+| `hopper_trail_max_entries` | `10000` | Reload | [Detection](#detection) |
+| `leaving_creative_mode` | `RECORD` | Reload | [Detection](#detection) |
+| `block_collect_to_cursor` | `false` | Reload | [Detection](#detection) |
+| `hide_tag_from_clients` | `true` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `strip_all_custom_data` | `false` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `strip_whitelist` | `[]` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.namespace` | `antidupepro` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.key` | `adp_owner` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.legacy_keys` | `[]` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.signed_marks` | `true` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.unsigned_marks` | `AUTO` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.accept_v1_marks` | `AUTO` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.flag_unknown_keys_as_forged` | `false` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.key_rotation_grace_days` | `0` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.mark_plugin_deliveries` | `true` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.plugin_deliveries.command_mode` | `DENYLIST` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.plugin_deliveries.commands` | `[]` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.plugin_deliveries.trusted_plugins` | `[]` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ownership.plugin_deliveries.ignored_plugins` | `[]` | Restart | [Hiding the plugin](#hiding-the-plugin-from-players) |
+| `ledger.witness.radius` | `48` | Reload | [Who saw it happen](#who-saw-it-happen) |
+| `ledger.witness.verified_threshold` | `3` | Reload | [Who saw it happen](#who-saw-it-happen) |
+| `ledger.witness.flag_suspicious_patterns` | `true` | Reload | [Who saw it happen](#who-saw-it-happen) |
+| `ledger.witness.suspicious_solo_ratio` | `0.8` | Reload | [Who saw it happen](#who-saw-it-happen) |
+| `ledger.reconciliation.cooldown_ms` | `5000` | Reload | [When players are checked](#when-players-are-checked) |
+| `ledger.reconciliation.on_pickup` | `true` | Reload | [When players are checked](#when-players-are-checked) |
+| `ledger.reconciliation.on_inventory_close` | `true` | Reload | [When players are checked](#when-players-are-checked) |
+| `ledger.reconciliation.on_join` | `true` | Reload | [When players are checked](#when-players-are-checked) |
+| `ledger.reconciliation.interval_minutes` | `15` | Restart | [When players are checked](#when-players-are-checked) |
+| `ledger.reconciliation.stagger_ms` | `250` | Restart | [When players are checked](#when-players-are-checked) |
+| `setup.reminder.enabled` | `true` | Reload | [Setup tour](#setup-tour) |
+| `console_log_level` | `INFO` | Reload | [Console and statistics](#console-and-statistics) |
+| `observability.alert_log.enabled` | `false` | Reload | [Console and statistics](#console-and-statistics) |
+| `observability.alert_log.file` | `logs/alerts.jsonl` | Reload | [Console and statistics](#console-and-statistics) |
+| `observability.alert_log.max_file_size_mb` | `10` | Reload | [Console and statistics](#console-and-statistics) |
+| `observability.alert_log.max_backups` | `5` | Reload | [Console and statistics](#console-and-statistics) |
+| `observability.prometheus.enabled` | `false` | Reload | [Console and statistics](#console-and-statistics) |
+| `observability.prometheus.file` | `metrics/betterantidupe.prom` | Reload | [Console and statistics](#console-and-statistics) |
+| `observability.prometheus.interval_seconds` | `60` | Reload | [Console and statistics](#console-and-statistics) |
+| `update.mode` | `notify` | Restart | [Console and statistics](#console-and-statistics) |
+| `update.check-interval-hours` | `6` | Restart | [Console and statistics](#console-and-statistics) |
+| `metrics.enabled` | `true` | Restart | [Console and statistics](#console-and-statistics) |
+| `metrics.error_reporting` | `true` | Restart | [Console and statistics](#console-and-statistics) |
 
 ## Covered on their own pages
 
@@ -29,7 +140,7 @@ Commonly asked storage settings (`storage.sqlite_ledger_file`, default `"ledger.
 
 **Default:** `50`
 
-How suspicious the plugin is, from `1` (very relaxed) to `100` (very paranoid). Higher means a smaller unexplained amount is enough for an alert.
+How suspicious the plugin is, from `1` (very relaxed) to `100` (very paranoid). Higher means a smaller unexplained amount is enough for an alert. Reloads live with `/adp reload`.
 
 Getting alerts about players you trust? Try `30`. Want to hear about the smallest thing, and accept more false alarms? Try `70`.
 
@@ -41,7 +152,7 @@ Getting alerts about players you trust? Try `30`. Want to hear about the smalles
 
 **Default:** `0` (never expires)
 
-Optional number of days before a manual `/adp ledger confirm` verdict expires automatically. Set to `0` to keep confirmed verdicts until an admin clears them with `/adp ledger clear`.
+Optional number of days before a manual `/adp ledger confirm` verdict expires automatically. Set to `0` to keep confirmed verdicts until an admin clears them with `/adp ledger clear`. Reloads live with `/adp reload`.
 
 </details>
 
@@ -59,7 +170,7 @@ What to do when a hopper, dropper or hopper minecart moves a tracked item by its
 * `BLOCK`: stops hoppers, droppers and hopper minecarts moving tracked items between containers or picking them up from the ground (dispensers ejecting into the world and crafters are not blocked).
 * `BLOCK_SHULKERS`: allows normal items through hoppers while blocking shulker boxes and filled containers.
 
-Jukebox-chest disc swaps are allowed in every mode. Use `/adp diag hoppers` to inspect live counters and busiest chunks. More on [What it blocks and catches](../using-it/what-it-blocks-and-catches.md).
+Jukebox-chest disc swaps are allowed in every mode. Reloads live with `/adp reload`. Use `/adp diag hoppers` to inspect live counters and busiest chunks. More on [What it blocks and catches](../using-it/what-it-blocks-and-catches.md).
 
 </details>
 
@@ -69,7 +180,7 @@ Jukebox-chest disc swaps are allowed in every mode. Use `/adp diag hoppers` to i
 
 **Defaults:** `60` and `10000`
 
-`hopper_log_window_seconds` sets how many seconds repeated hopper transfers to the same container are grouped into one history entry (1 to 3600). `hopper_trail_max_entries` caps the in-memory hopper trail size before the oldest entries are pruned (100 to 100000).
+`hopper_log_window_seconds` sets how many seconds repeated hopper transfers to the same container are grouped into one history entry (1 to 3600). `hopper_trail_max_entries` caps the in-memory hopper trail size before the oldest entries are pruned (100 to 100000). Both reload live with `/adp reload`.
 
 </details>
 
@@ -99,7 +210,7 @@ What happens when someone switches out of creative mode. What they carry becomes
 
 **Default:** `false`
 
-With `true`, double-clicking an item inside an open chest or other container no longer gathers every matching tracked item onto your cursor. Sorting inside your own inventory still works. Players use double-click gathering constantly and will notice it missing in storage, so only turn it on if you would rather give it up.
+With `true`, double-clicking an item inside an open chest or other container no longer gathers every matching tracked item onto your cursor. Sorting inside your own inventory still works. Players use double-click gathering constantly and will notice it missing in storage, so only turn it on if you would rather give it up. Reloads live with `/adp reload`.
 
 </details>
 
@@ -111,7 +222,7 @@ With `true`, double-clicking an item inside an open chest or other container no 
 
 **Default:** `15`
 
-Check everyone online this often, in minutes. Set `0` to turn the timer off and rely only on the three checks below.
+Check everyone online this often, in minutes. Set `0` to turn the timer off and rely only on the three checks below. Changing `interval_minutes` or `stagger_ms` requires a restart.
 
 </details>
 
@@ -121,7 +232,7 @@ Check everyone online this often, in minutes. Set `0` to turn the timer off and 
 
 **Default:** `true` for both
 
-Check a player when they pick something up off the ground, and when they close a chest, shulker box or other container. The second one catches players who move everything through storage and never pick anything up.
+Reloads live with `/adp reload`. Check a player when they pick something up off the ground, and when they close a chest, shulker box or other container. The second one catches players who move everything through storage and never pick anything up.
 
 {% hint style="warning" %}
 **Upgraded from before 4.3.0?** Your `config.yml` may still say `on_inventory_close: false`. Set it to `true`.
@@ -135,7 +246,7 @@ Check a player when they pick something up off the ground, and when they close a
 
 **Default:** `true`
 
-Check a player a few seconds after they join. Their very first join is skipped, because that one only records what they arrive with.
+Reloads live with `/adp reload`. Check a player a few seconds after they join. Their very first join is skipped, because that one only records what they arrive with.
 
 This catches dupes where the server lost the player's last few minutes, for example after a crash or a lag machine, so they log back in holding items they had already put in a chest.
 
@@ -147,7 +258,7 @@ This catches dupes where the server lost the player's last few minutes, for exam
 
 **Defaults:** `5000` and `250`
 
-These are in milliseconds, where `1000` is one second.
+These are in milliseconds, where `1000` is one second. `cooldown_ms` reloads live; `stagger_ms` requires a restart.
 
 `cooldown_ms` is the shortest gap between two checks on the same player, so a busy player is not counted over and over. `5000` is five seconds.
 
@@ -163,7 +274,7 @@ These are in milliseconds, where `1000` is one second.
 
 **Defaults:** `radius: 48`, `verified_threshold: 3`, `flag_suspicious_patterns: true`, `suspicious_solo_ratio: 0.8`
 
-When a player gains something, others within `radius` blocks count as having seen it. With `verified_threshold` or more nearby, it counts as well seen.
+All `ledger.witness` settings reload live with `/adp reload`. When a player gains something, others within `radius` blocks count as having seen it. With `verified_threshold` or more nearby, it counts as well seen.
 
 With `flag_suspicious_patterns` on, a player whose gains go unseen more than `suspicious_solo_ratio` of the time becomes more suspicious. `0.8` means more than four in five. Turn it off on a server where most people play alone.
 
@@ -182,7 +293,7 @@ The plugin puts a hidden mark on tracked items saying who owns them. This keeps 
 Restart the server after changing `hide_tag_from_clients`, `strip_all_custom_data`, or `strip_whitelist`.
 
 * **Staff permission (`antidupe.tag.view`):** defaults to nobody. Changes apply within a few seconds without relogging. Do not grant the wildcard `antidupe.*` in LuckPerms, because it also grants `antidupe.tag.view`.
-* **Creative mode:** the game client sends its own copy of items back to the server in Creative mode. Better Anti-Dupe still hides its own mark there and re-applies it when the player leaves Creative, and automatically pauses strict third-party stripping in Creative so other plugins' item data is not wiped.
+* **Creative mode:** the game client sends its own copy of items back to the server in Creative mode. BetterAntiDupe still hides its own mark there and re-applies it when the player leaves Creative, and automatically pauses strict third-party stripping in Creative so other plugins' item data is not wiped.
 * **Packet and chat plugins:** ViaVersion works out of the box. Plugins that edit outbound items in packet listeners closer to the encoder (such as ProtocolLib or PacketEvents) run after tag hiding. Chat hover items (such as death messages or InteractiveChat) are not currently stripped.
 
 </details>

@@ -2,8 +2,8 @@
 # BetterAntiDupe - Tracked Materials
 # =============================================================================
 # This file is intentionally separate from config.yml so it can grow long
-# without cluttering the main configuration. Edit freely; restart the server
-# to apply changes.
+# without cluttering the main configuration. tmar_limits and alert_thresholds
+# reload live with /adp reload; changes to tracked_materials need a restart.
 #
 # Items are written with their vanilla Minecraft names, in capitals with
 # underscores, exactly as they appear in game commands: DIAMOND_BLOCK,

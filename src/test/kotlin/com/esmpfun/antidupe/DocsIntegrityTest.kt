@@ -159,7 +159,7 @@ class DocsIntegrityTest {
             assertTrue(commandsDoc.contains("`$perm`"), "commands-and-permissions.md missing permission '$perm'")
         }
 
-        listOf("ledger", "setup", "reload", "marks", "fixstacks", "test", "update", "help").forEach { top ->
+        listOf("ledger", "status", "stats", "diag", "backup", "inspect", "pause", "resume", "setup", "reload", "marks", "fixstacks", "test", "update", "help").forEach { top ->
             assertTrue(commandsDoc.contains("/adp $top"), "commands-and-permissions.md missing '/adp $top'")
         }
 
@@ -255,5 +255,42 @@ class DocsIntegrityTest {
         }
         assertFalse(File("MODRINTH.md").readText(Charsets.UTF_8).contains("<center>"), "MODRINTH.md should not use <center>")
         assertFalse(File("SPIGOT.md").readText(Charsets.UTF_8).contains("[COLOR=#0000ff]"), "SPIGOT.md should not use #0000ff")
+
+        val sharedUrls = listOf(
+            "https://esmp-fun.gitbook.io/plugins/better-anti-dupe",
+            "https://esmp-fun.gitbook.io/plugins/better-anti-dupe/developers/api",
+            "https://esmp.fun/plugins/privacy.php",
+            "https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new",
+        )
+        listOf("README.md", "MODRINTH.md", "SPIGOT.md").forEach { name ->
+            val text = File(name).readText(Charsets.UTF_8)
+            sharedUrls.forEach { url ->
+                assertTrue(text.contains(url), "$name missing shared URL $url")
+            }
+        }
+    }
+
+    @Test
+    fun `settings md quick reference covers every config yml leaf key`() {
+        val config = bundledYaml("config.yml")
+        val settingsDoc = File(docsDir, "reference/settings.md").readText(Charsets.UTF_8)
+        assertTrue(settingsDoc.contains("## Quick reference"), "settings.md missing Quick reference heading")
+        val missing = flattenLeafKeys(config).filterNot { key -> settingsDoc.contains("`$key`") }
+        assertEquals(emptyList(), missing, "settings.md Quick reference missing config.yml keys: $missing")
+    }
+
+    @Test
+    fun `github issue templates are valid yaml forms without legacy markdown files`() {
+        val templateDir = File(".github/ISSUE_TEMPLATE")
+        assertFalse(File(templateDir, "bug_report.md").exists(), "legacy bug_report.md should be removed")
+        assertFalse(File(templateDir, "feature_request.md").exists(), "legacy feature_request.md should be removed")
+        listOf("bug_report.yml", "feature_request.yml", "config.yml").forEach { name ->
+            val file = File(templateDir, name)
+            assertTrue(file.exists(), "missing ${file.path}")
+            val text = file.readText(Charsets.UTF_8)
+            assertFalse(text.contains('—'), "${file.path} contains an em-dash")
+            val parsed = YamlConfiguration()
+            parsed.loadFromString(text)
+        }
     }
 }

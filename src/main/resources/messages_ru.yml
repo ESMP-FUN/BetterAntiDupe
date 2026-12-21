@@ -103,20 +103,23 @@ commands:
       - "&e/adp status &7- Состояние системы"
       - "&e/adp stats &7- Счётчики за текущий запуск"
       - "&e/adp diag hoppers &7- Диагностика воронок и активные чанки"
+      - "&e/adp inspect &7- Проверить предмет в руке"
       - "&e/adp ledger status &7- Состояние системы"
       - "&e/adp ledger balance <игрок> &7- Балансы предметов"
-      - "&e/adp ledger history <игрок> [фильтр] &7- Последние записи реестра"
+      - "&e/adp ledger history <игрок> [фильтр] [стр.] &7- Последние записи реестра"
       - "&e/adp ledger witness <игрок> &7- Статистика свидетелей"
       - "&e/adp ledger suspects &7- Список подозреваемых"
       - "&e/adp ledger stash <игрок> &7- Где спрятаны предметы (кликабельно)"
       - "&e/adp ledger trust <игрок> &7- Рейтинг доверия"
       - "&e/adp ledger quarantine [игрок] &7- Список дел карантина"
       - "&e/adp ledger inspect <id> &7- Просмотр дела карантина"
+      - "&e/adp ledger export <игрок> [csv|json] &7- Экспортировать историю игрока"
     ledger-manage-lines:
       - "&e/adp ledger reconcile <игрок> &7- Принудительная сверка баланса"
       - "&e/adp ledger confirm <игрок> [причина] &7- Подтвердить дюпера (фиксирует подозрение)"
       - "&e/adp ledger clear <игрок> &7- Ложное срабатывание (сброс подозрения)"
       - "&e/adp ledger accept <игрок> <предмет> [количество] &7- Записать честно полученный предмет, чтобы не было оповещений"
+      - "&e/adp ledger audit &7- Тихая проверка всех игроков онлайн"
     ledger-remove-line: "&e/adp ledger remove <игрок> &7- Забрать лишние предметы (или &e/adp ledger restore <id>&7)"
     ledger-verify-line: "&e/adp ledger verify [игрок] &7- Проверка целостности цепочки"
     admin-only-lines:
@@ -125,6 +128,8 @@ commands:
       - "&e/adp fixstacks [игрок] &7- Починить одинаковые предметы, которые не складываются в стак"
       - "&e/adp reload &7- Перезагрузить сообщения, оповещения и настройки изъятия"
       - "&e/adp test alert &7- Отправить тестовое оповещение в чат и каналы"
+      - "&e/adp pause [минуты] &7- Временно приостановить автоудаление"
+      - "&e/adp resume &7- Возобновить автоудаление"
     update-line: "&e/adp update <check|download|restore|status> &7- Проверка и управление обновлениями плагина"
     user-line: "&e/adp help &7- Показать эту справку"
     setup-line: "&e/adp setup &7- Мастер основных настроек"
@@ -133,12 +138,13 @@ commands:
     - "&6&lКоманды реестра"
     - "&e/adp ledger status &7- Состояние системы и вершина цепочки"
     - "&e/adp ledger balance <игрок> &7- Балансы предметов игрока"
-    - "&e/adp ledger history <игрок> [фильтр] &7- Последние записи реестра"
+    - "&e/adp ledger history <игрок> [фильтр] [стр.] &7- Последние записи реестра"
     - "&e/adp ledger witness <игрок> &7- Статистика свидетелей"
     - "&e/adp ledger suspects &7- Текущие подозреваемые"
     - "&e/adp ledger stash <игрок> &7- Где игрок спрятал предметы (кликабельно)"
     - "&e/adp ledger quarantine [игрок] &7- Список дел карантина"
     - "&e/adp ledger inspect <id> &7- Просмотр дела карантина"
+    - "&e/adp ledger export <игрок> [csv|json] &7- Экспортировать историю игрока"
     - "&e/adp ledger reconcile <игрок> &7- Принудительная сверка баланса"
     - "&e/adp ledger remove <игрок> &7- Забрать лишние предметы"
     - "&e/adp ledger restore <id> &7- Вернуть предметы из дела карантина"
@@ -146,6 +152,7 @@ commands:
     - "&e/adp ledger confirm <игрок> [причина] &7- Подтвердить дюпера (фиксирует подозрение)"
     - "&e/adp ledger clear <игрок> &7- Ложное срабатывание (сброс подозрения)"
     - "&e/adp ledger accept <игрок> <предмет> [количество] &7- Предмет получен честно (награда или магазин): записать, чтобы не срабатывали оповещения"
+    - "&e/adp ledger audit &7- Тихая проверка всех игроков онлайн"
     - "&e/adp ledger verify [игрок] &7- Проверка целостности цепочки"
 
   status:
@@ -154,6 +161,8 @@ commands:
     mode-watch-only: "Только наблюдение"
     mode-auto-delete: "Автоизъятие активно"
     mode-alert-only: "Только оповещения"
+    mode-paused: "Пауза (автоудаление выкл.)"
+    mode-paused-timed: "Пауза (осталось {minutes} мин)"
     tip: "&7Вершина цепочки: &f{tip}..."
     hash: "&7Хеш: &f{hash}..."
     empty: "ПУСТО"
@@ -278,6 +287,13 @@ commands:
     confirmed: "&e{player} &cподтверждён как дюпер. Подозрение зафиксировано."
     cleared: "&aПодозрение с &e{player}&a снято (ложное срабатывание)."
     ran-command: "&7Выполнена команда наказания: &f/{command}"
+    confirm-prompt: "&eПодтвердить &f{player}&e как дюпера? Выполнится команда консоли: &f/{command}"
+    confirm-prompt-console: "&eЧтобы подтвердить &f{player}&e и выполнить &f/{command}&e, используйте: &f/adp ledger confirm {player} --confirm"
+    confirm-button: "&c&n[Подтвердить]"
+    confirm-hover: "Подтвердить и выполнить команду консоли"
+    cancel-button: "&7[Отмена]"
+    cancel-hover: "Отменить без подтверждения"
+    cancelled: "&7Подтверждение для &e{player}&7 отменено."
 
   reconcile:
     must-be-online: "&cДля сверки игрок должен быть в сети"
@@ -308,6 +324,7 @@ commands:
     removed: "  &aИзъято {removed}x {material}"
     unreachable: "  &e{amount}x {material} не удалось достать, оставлено (уже не в инвентаре или лежит внутри контейнера при выключенном take_from_boxes в config.yml)"
     busy: "&eЛишние предметы {player} уже изымаются. Подождите немного и попробуйте снова."
+    case-saved: "&8(сохранено как #{id})"
 
   reload:
     done: "&aСообщения, оповещения и настройки изъятия перезагружены."
@@ -351,6 +368,52 @@ commands:
     hoppers-counts: "&7Увидено: &f{seen} &8| &7Записано: &f{logged} &8| &7Сжато: &f{throttled} &8| &7Пропущено: &f{endpoint} &8| &7Заблокировано: &f{blocked}"
     hoppers-chunks: "&7Самые активные чанки: &f{chunks}"
 
+  pagination:
+    prev: "&7[< Назад]"
+    prev-hover: "Перейти на страницу {page}"
+    next: "&7[Далее >]"
+    next-hover: "Перейти на страницу {page}"
+    page: "&8Страница {page}"
+    page-console: "&8Страница {page} (выполните &e{command}&8)"
+  buttons:
+    reconcile: "&7[&eПроверить&7]"
+    reconcile-hover: "Проверить баланс {player}"
+    clear: "&7[&aСнять&7]"
+    clear-hover: "Сбросить подозрения с {player}"
+    confirm: "&7[&cПодтвердить&7]"
+    confirm-hover: "Подтвердить {player} как дюпера"
+    remove-preview-hover: "Предпросмотр излишков {player}"
+    restore: "&a&n[Восстановить]"
+    restore-hover: "Восстановить запись карантина #{id}"
+  inspect-item:
+    players-only: "&cТолько игроки могут проверять предмет в руке."
+    empty-hand: "&7Возьмите предмет в основную руку для проверки."
+    header: "&6&lПроверка предмета"
+    item: "&7Предмет: &f{amount}x {material} &8| &7Отслеживается: &f{tracked}"
+    tracked-yes: "&aда"
+    tracked-no: "&7нет"
+    mark: "&7Метка: &f{state} &8| &7Владелец: &f{owner}"
+    none: "нет"
+    sig-details: "&7Детали: &f{details}"
+    nested: "&7Вложенные отслеживаемые предметы: &f{summary}"
+  audit:
+    busy: "&eОнлайн-аудит уже выполняется."
+    start: "&7Запуск тихой проверки игроков онлайн..."
+    summary: "&6&lАудит завершён &7(проверено: &f{checked}&7, пропущено: &f{skipped}&7, с излишком: &c{flagged}&7)"
+    clean: "&aУ всех проверенных игроков баланс совпадает."
+    entry: "  &e{player}&7: &c{items}"
+  export:
+    invalid-format: "&cНеподдерживаемый формат '{format}'. Используйте csv или json."
+    start: "&7Экспорт истории &e{player}&7 в {format}..."
+    done: "&aЭкспортировано {count} записей в &f{file}&a."
+    failed: "&cОшибка экспорта: {error}"
+  pause:
+    indefinite: "&eАвтоудаление приостановлено до &f/adp resume&e."
+    timed: "&eАвтоудаление приостановлено на &f{minutes} мин&e."
+    invalid-minutes: "&cДлительность должна быть целым числом от 1 до 1440 минут."
+  resume:
+    done: "&aАвтоудаление возобновлено."
+    not-paused: "&7Автоудаление не было на паузе."
   backup:
     invalid-name: "&cИмя файла не может содержать разделители пути или '..'."
     start: "&7Создание резервной копии &fbackups/{file}&7..."
@@ -394,10 +457,16 @@ setup:
     - "&a&lГотово!"
     - "&7Вы прошли основные настройки. Запустить &e/adp setup&7 снова можно в любое время, а тонкую настройку выполнить в &fconfig.yml&7."
     - "&7Все выбранные параметры уже работают; перезапуск не нужен."
+  complete-restart-needed:
+    - "&a&lГотово!"
+    - "&7Вы прошли основные настройки. Запустите &e/adp setup&7 снова в любой момент или отредактируйте &fconfig.yml&7."
+    - "&eОдин или несколько изменённых параметров требуют перезапуска сервера."
   reminder: "&eВпервые пользуетесь BetterAntiDupe? Пройдите короткий обзор основных настроек. Все шаги необязательны."
   reminder-button: "&a&l[Открыть /adp setup]"
   reminder-resume: "&eВы начали мастер настройки BetterAntiDupe, но не закончили его."
   reminder-resume-button: "&a&l[Продолжить]"
+  reminder-dismiss-button: "&7[Не напоминать]"
+  dismissed: "&7Напоминания отключены. Запустите &e/adp setup&7 в любой момент."
   usage: "&cИспользуйте &e/adp setup&c для начала или &e/adp setup continue&c, чтобы продолжить с места паузы."
   player-only: "&cМастер настройки работает только в игре. Зайдите на сервер и введите &e/adp setup&c там."
   missing-option: "&cУ этой кнопки не указан вариант. Нажмите её ещё раз в мастере."
@@ -430,6 +499,20 @@ setup:
     stop-hover: "Завершить мастер"
     done: "Готово"
     reminder-hover: "Открывает мастер настройки"
+    dismiss-hover: "Отключает напоминания о настройке"
+    resume-button: "Продолжить"
+    continue: "Далее"
+    send-test-alert: "Отправить тест-оповещение"
+    send-test-alert-hover: "Выполняет /adp test alert"
+    channels-active: "Активны: {channels}"
+    channels-none: "Не настроены"
+    webhook-input-label: "URL вебхука Discord (пусто = пропустить)"
+    webhook-save: "Сохранить и включить"
+    webhook-save-hover: "Проверяет и сохраняет URL без записи в лог"
+    webhook-disable: "Отключить Discord"
+    webhook-invalid: "&cНекорректный URL вебхука Discord (должен начинаться с https://discord.com/api/webhooks/)."
+    webhook-chat-hint: "В целях безопасности укажите URL вебхука в config.yml, а не в чате."
+    storage-summary: "{backend} ({tracked} отслеживаемых типов)"
     not-set: "не задано"
     default-suffix: "{value} (по умолчанию)"
     value-no-limit: "Без ограничения"
@@ -507,6 +590,28 @@ setup:
       desc:
         - "При перезапуске предмет, перемещённый в неподходящий момент, может сохраниться с обеих сторон и удвоиться при следующем запуске. Предварительное закрытие всех сундуков и меню предотвращает это."
         - "&aВкл&7 = меню закрываются при остановке сервера (без нагрузки). &cВыкл&7 = остаются открытыми до конца."
+    sensitivity:
+      title: "Насколько чувствительной должна быть проверка?"
+      desc:
+        - "Более высокая чувствительность реагирует на меньшие излишки. Сбалансированная подходит большинству серверов и обновляется без перезапуска."
+      options:
+        "30": "Мягкая (30)"
+        "50": "Сбалансированная (50)"
+        "70": "Строгая (70)"
+    discord-webhook:
+      title: "Подключить вебхук Discord?"
+      desc:
+        - "Необязательно: вставьте URL вебхука Discord, чтобы получать оповещения вне игры."
+        - "URL проверяется и никогда не пишется в консоль."
+    signed-marks:
+      title: "Подписывать метки владельца?"
+      desc:
+        - "Не даёт подделать метки в креативе или редакторе. Изменение требует перезапуска."
+    storage-overview:
+      title: "Обзор хранилища и предметов"
+      desc:
+        - "BetterAntiDupe по умолчанию использует SQLite и поддерживает Redis для сетей. Измените storage.backend в config.yml и перезапустите сервер."
+        - "Отслеживаемые предметы задаются в materials.yml рядом с config.yml."
     language:
       title: "На каком языке показывать сообщения?"
       desc:

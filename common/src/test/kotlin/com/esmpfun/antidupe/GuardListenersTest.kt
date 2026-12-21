@@ -462,8 +462,15 @@ class GuardListenersTest {
         listener.onPlayerChangedWorld(PlayerChangedWorldEvent(worldChangePlayer, worldA))
         assertEquals(4, closed)
 
+        val sandData = proxy<org.bukkit.block.data.BlockData> { m, _ ->
+            if (m == "getMaterial") Material.SAND else null
+        }
         val falling = proxy<FallingBlock> { m, _ ->
-            if (m == "getLocation") Location(worldA, 0.0, 64.0, 0.0) else null
+            when (m) {
+                "getLocation" -> Location(worldA, 0.0, 64.0, 0.0)
+                "getBlockData" -> sandData
+                else -> null
+            }
         }
         val p1 = EntityPortalEvent(falling, Location(worldA, 0.0, 64.0, 0.0), Location(worldB, 0.0, 64.0, 0.0))
         val p2 = EntityPortalEvent(falling, Location(worldA, 1.0, 64.0, 0.0), Location(worldB, 0.0, 64.0, 0.0))

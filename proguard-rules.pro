@@ -32,6 +32,7 @@
 -keepclassmembers enum * {
     public static **[] values();
     public static ** valueOf(java.lang.String);
+    public static com.esmpfun.antidupe.libs.kotlin.enums.EnumEntries getEntries();
 }
 
 # Libraries that find their own parts by reflection, ServiceLoader or field
@@ -48,18 +49,69 @@
 -keep class com.esmpfun.antidupe.libs._COROUTINE.** { *; }
 -keep class io.github.darkstarworks.adp.pluginpulse.** { *; }
 
--keepattributes Exceptions, InnerClasses, Signature, EnclosingMethod, *Annotation*, SourceFile, LineNumberTable, RuntimeVisible*Annotations
+-keepattributes Exceptions, InnerClasses, Signature, EnclosingMethod, *Annotation*, SourceFile, LineNumberTable, RuntimeVisible*Annotations, Record, MethodParameters
 
-# The server provides these, and the libraries above name optional parts we do not ship.
--dontwarn org.bukkit.**
--dontwarn io.papermc.**
--dontwarn com.destroystokyo.**
--dontwarn net.kyori.**
--dontwarn net.md_5.**
--dontwarn io.netty.**
--dontwarn com.esmpfun.antidupe.libs.**
--dontwarn io.github.darkstarworks.adp.pluginpulse.**
+# Platform-provided APIs and compile-time annotations.
+-dontwarn org.bukkit.plugin.java.JavaPlugin
+-dontwarn com.destroystokyo.paper.**
+-dontwarn net.kyori.adventure.**
+-dontwarn net.md_5.bungee.api.chat.**
 -dontwarn org.jetbrains.annotations.**
--dontwarn org.jspecify.**
+-dontwarn org.jspecify.annotations.**
 -dontwarn org.slf4j.**
--dontnote
+
+# Paper/Folia-only methods guarded at runtime (ProGuard reads Spigot API first
+# so Paper's Translatable type never leaks into Spigot-loaded classes).
+-dontwarn com.esmpfun.antidupe.ShutdownInventories
+-dontwarn com.esmpfun.antidupe.adapter.v26_2.Adapter26_2**
+-dontwarn com.esmpfun.antidupe.commands.LedgerQueryCommands
+-dontwarn com.esmpfun.antidupe.ledger.PaperLedgerListeners$CrafterListener
+-dontwarn com.esmpfun.antidupe.setup.SetupTourDialog
+-dontwarn com.esmpfun.antidupe.libs.faststats.bukkit.FastStatsBukkit**
+-dontwarn io.github.darkstarworks.adp.pluginpulse.notify.AdventureText
+-dontwarn io.github.darkstarworks.adp.pluginpulse.platform.FoliaSchedulerAdapter
+-dontwarn io.github.darkstarworks.adp.pluginpulse.version.ServerVersion
+
+# Excluded Netty native transports and optional codecs (Lettuce falls back to plain Java sockets).
+-dontwarn com.esmpfun.antidupe.libs.netty.channel.epoll.**
+-dontwarn com.esmpfun.antidupe.libs.netty.channel.kqueue.**
+-dontwarn com.esmpfun.antidupe.libs.netty.channel.uring.**
+-dontwarn com.esmpfun.antidupe.libs.netty.incubator.**
+-dontwarn com.esmpfun.antidupe.libs.netty.handler.codec.http.**
+-dontwarn com.esmpfun.antidupe.libs.netty.pkitesting.**
+
+# Signature-polymorphic MethodHandle/VarHandle calls inside Netty internals.
+-dontwarn com.esmpfun.antidupe.libs.netty.buffer.VarHandleByteBufferAccess
+-dontwarn com.esmpfun.antidupe.libs.netty.handler.ssl.util.OpenJdkSelfSignedCertGenerator
+-dontwarn com.esmpfun.antidupe.libs.netty.util.concurrent.ConcurrentSkipListIntObjMultimap
+-dontwarn com.esmpfun.antidupe.libs.netty.util.internal.CleanerJava**
+-dontwarn com.esmpfun.antidupe.libs.netty.util.internal.PlatformDependent**
+-dontwarn com.esmpfun.antidupe.libs.netty.util.internal.RefCnt$VarHandleRefCnt
+-dontwarn com.esmpfun.antidupe.libs.netty.util.internal.VarHandleFactory
+-dontwarn com.esmpfun.antidupe.libs.netty.util.internal.VarHandleReferenceCountUpdater
+
+# Optional third-party integrations referenced by shaded Lettuce, Reactor, Netty, and coroutines.
+-dontwarn com.esmpfun.antidupe.libs.netty.internal.tcnative.**
+-dontwarn com.esmpfun.antidupe.libs.netty.handler.ssl.OpenSsl**
+-dontwarn com.esmpfun.antidupe.libs.lettuce.core.resource.DnsResolvers**
+-dontwarn com.esmpfun.antidupe.libs.lettuce.core.tracing.**
+-dontwarn com.esmpfun.antidupe.libs.lettuce.core.metrics.**
+-dontwarn com.esmpfun.antidupe.libs.lettuce.core.support.AbstractCdiBean
+-dontwarn com.esmpfun.antidupe.libs.reactor.blockhound.**
+-dontwarn com.esmpfun.antidupe.libs.reactor.core.observability.**
+-dontwarn com.esmpfun.antidupe.libs.kotlinx.coroutines.debug.**
+-dontwarn io.github.darkstarworks.adp.pluginpulse.internal.**
+-dontwarn io.micrometer.**
+-dontwarn io.reactivex.**
+-dontwarn rx.**
+-dontwarn org.apache.commons.pool2.**
+-dontwarn org.apache.log4j.**
+-dontwarn javax.enterprise.**
+-dontwarn javax.annotation.**
+-dontwarn com.fasterxml.jackson.**
+-dontwarn com.oracle.svm.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.conscrypt.**
+-dontwarn org.osgi.annotation.**
+-dontwarn org.codehaus.mojo.**
+-dontwarn sun.misc.**

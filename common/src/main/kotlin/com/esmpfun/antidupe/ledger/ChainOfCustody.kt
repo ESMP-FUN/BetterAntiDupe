@@ -341,19 +341,69 @@ class ChainOfCustody private constructor(
     suspend fun hasLedgerData(player: UUID): Boolean =
         ledgerStorage.getPlayerEntries(player, limit = 1).isNotEmpty() ||
             ledgerStorage.getAllBalances(player).isNotEmpty()
-    suspend fun getPlayerHistory(player: UUID, limit: Int = 50): List<LedgerEntry> =
-        ledgerStorage.getPlayerEntries(player, limit = limit.toLong())
+    suspend fun getPlayerHistory(player: UUID, limit: Int = 50, offset: Int = 0): List<LedgerEntry> =
+        ledgerStorage.getPlayerEntries(player, limit = limit.toLong(), offset = offset.toLong())
 
-    suspend fun getPlayerStashes(player: UUID, limit: Int = 30): List<LedgerEntry> {
+    suspend fun getPlayerStashes(player: UUID, limit: Int = 30): List<LedgerEntry> =
+        getPlayerStashesPage(player, limit = limit, offset = 0).first
+
+    suspend fun getPlayerStashesPage(player: UUID, limit: Int = 20, offset: Int = 0): Pair<List<LedgerEntry>, Boolean> {
+        if (limit <= 0 || offset < 0) return emptyList<LedgerEntry>() to false
         val stashActions = setOf(
             LedgerAction.CONTAINER_PUT,
             LedgerAction.ENTITY_PUT,
             LedgerAction.FRAME_PUT
         )
-        // Pull a generous window and filter; this only runs on the admin command path.
-        return ledgerStorage.getPlayerEntries(player, limit = (limit * 4).toLong())
-            .filter { it.action in stashActions }
-            .take(limit)
+        val matched = ArrayList<LedgerEntry>()
+        val targetCount = offset + limit + 1
+        var rawOffset = 0L
+        val batchSize = 100L
+        val maxScan = 2_000L
+        while (matched.size < targetCount && rawOffset < maxScan) {
+            val batch = ledgerStorage.getPlayerEntries(player, limit = batchSize, offset = rawOffset)
+            if (batch.isEmpty()) break
+            for (entry in batch) {
+                if (entry.action in stashActions) matched.add(entry)
+            }
+            if (batch.size < batchSize) break
+            rawOffset += batch.size
+        }
+        val page = matched.drop(offset).take(limit)
+        val hasMore = matched.size > offset + limit
+        return page to hasMore
+    }
+
+    fun reloadRuntimeSettings(
+        sensitivity: Int,
+        verdictTtlDays: Int,
+        tmarLimits: Map<Material, Int>,
+        alertThresholds: Map<Material, Int>,
+        defaultAlertThreshold: Int,
+        reconciliationCooldownMs: Long,
+        witnessRadius: Double,
+        verifiedThreshold: Int,
+        suspiciousSoloRatio: Double,
+        reconcileOnPickup: Boolean,
+        reconcileOnInventoryClose: Boolean,
+        flagSuspiciousPatterns: Boolean,
+        hopperMode: LedgerEventHandler.HopperMode,
+        blockCollectToCursor: Boolean,
+        hopperLogWindowMs: Long,
+        maxHopperTrailEntries: Int
+    ) {
+        suspicionManager.sensitivity = sensitivity.coerceIn(1, 100)
+        suspicionManager.verdictTtlDays = verdictTtlDays.coerceAtLeast(0)
+        witnessManager.updateConfig(witnessRadius, verifiedThreshold, suspiciousSoloRatio)
+        reconciliationEngine.reloadTuning(tmarLimits, alertThresholds, defaultAlertThreshold, reconciliationCooldownMs)
+        eventHandler.reloadRuntimeSettings(
+            reconcileOnPickup = reconcileOnPickup,
+            reconcileOnInventoryClose = reconcileOnInventoryClose,
+            flagSuspiciousPatterns = flagSuspiciousPatterns,
+            hopperMode = hopperMode,
+            blockCollectToCursor = blockCollectToCursor,
+            hopperLogWindowMs = hopperLogWindowMs,
+            maxHopperTrailEntries = maxHopperTrailEntries
+        )
     }
 
     suspend fun verifyIntegrity(player: UUID? = null): IntegrityResult =
@@ -622,7 +672,7 @@ class ChainOfCustody private constructor(
     }
 
     /** On Folia the player list is not safe to walk off the global region thread. */
-    private suspend fun onlinePlayersSnapshot(): List<Player> =
+    internal suspend fun onlinePlayersSnapshot(): List<Player> =
         suspendCancellableCoroutine { cont ->
             scheduler.runMain(Runnable {
                 if (!cont.isActive) return@Runnable

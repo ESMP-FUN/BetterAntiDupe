@@ -30,6 +30,17 @@ If you see `Failed to initialize BetterAntiDupe` instead, the line after it says
 
 Want to see it working for yourself? [Testing in-game](../help/testing-in-game.md) walks you through it.
 
+## Paper, Folia and Spigot differences
+
+One jar runs on Paper, Folia and Spigot (Minecraft 1.21.0 to 1.21.11 on Java 21+, and 26.1 to 26.4 on Java 25+). Core protections, the item ledger, owner-mark hiding (`hide_tag_from_clients`), SQLite/Redis storage, commands and the Java API work the same on all three. The small differences are:
+
+| Feature | Paper | Folia | Spigot |
+| --- | --- | --- | --- |
+| Guided setup (`/adp setup`) | Native Dialog windows on 1.21.7+ (inline Discord webhook field); chat buttons on 1.21.0-1.21.6 | Native Dialog windows on 1.21.7+; chat buttons on older builds | Clickable chat buttons (paste webhook URLs in `config.yml`) |
+| Scheduling | Main thread + async workers | Region, entity, global and async schedulers (`folia-supported: true`) | Main thread + async workers |
+| Item names in chat alerts | Localized to each player's client language | Localized to each player's client language | Clean English material names |
+| Per-player language (`language: auto`) | Uses `Player.locale()` | Uses `Player.locale()` | Falls back to `Player.getLocale()` |
+
 ## What it created
 
 Inside `plugins/BetterAntiDupe/`:

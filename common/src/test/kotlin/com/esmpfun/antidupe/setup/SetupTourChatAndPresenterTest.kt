@@ -108,7 +108,7 @@ class SetupTourChatAndPresenterTest {
         val logger = Logger.getAnonymousLogger().apply { useParentHandlers = false }
         val plugin = stubPlugin(dir, logger)
         val state = SetupState(dir, logger)
-        val controller = SetupController(plugin, PlatformScheduler(plugin, InlineBackend(), logger), state) {}
+        val controller = SetupController(plugin, PlatformScheduler(plugin, InlineBackend(), logger), state, onChanged = {})
         val presenter = SetupPresenter(controller)
         val (admin, _) = fakePlayer(UUID.randomUUID())
 
@@ -130,7 +130,7 @@ class SetupTourChatAndPresenterTest {
             testConfig.set("shadow_mode", false)
             testConfig.set("notifications.rate_limit_seconds", 30)
         }
-        val offController = SetupController(watchOffPlugin, PlatformScheduler(watchOffPlugin, InlineBackend(), logger), state) {}
+        val offController = SetupController(watchOffPlugin, PlatformScheduler(watchOffPlugin, InlineBackend(), logger), state, onChanged = {})
         val offPresenter = SetupPresenter(offController)
         val watchOff = offPresenter.present(admin, 1, intro = false)
         assertNotNull(watchOff)
@@ -154,7 +154,7 @@ class SetupTourChatAndPresenterTest {
         val logger = Logger.getAnonymousLogger().apply { useParentHandlers = false }
         val plugin = stubPlugin(dir, logger)
         val state = SetupState(dir, logger)
-        val controller = SetupController(plugin, PlatformScheduler(plugin, InlineBackend(), logger), state) {}
+        val controller = SetupController(plugin, PlatformScheduler(plugin, InlineBackend(), logger), state, onChanged = {})
         val chat = SetupTourChat(controller)
         val (admin, sent) = fakePlayer(UUID.randomUUID())
 
@@ -177,6 +177,7 @@ class SetupTourChatAndPresenterTest {
         }
 
         // Step 1 (watch-only) shows toggle and nav buttons and advances activeIndex.
+        // With shadow_mode=true, steps 2..5 (take-back settings) are skipped so total visible is 10.
         sent.clear()
         chat.render(admin, 1, intro = false)
         assertEquals(1, controller.activeIndex(admin.uniqueId))
@@ -187,6 +188,8 @@ class SetupTourChatAndPresenterTest {
         assertTrue(joined1.contains("[Skip]"))
         assertTrue(joined1.contains("[Pause]"))
         assertTrue(joined1.contains("[Stop]"))
+        assertEquals(SetupCatalog.steps.indexOfFirst { it.id == "sensitivity" }, controller.nextVisibleIndex(1))
+        assertEquals(1, controller.prevVisibleIndex(SetupCatalog.steps.indexOfFirst { it.id == "sensitivity" }))
 
         // Rendering past the end completes the tour and clears progress.
         sent.clear()

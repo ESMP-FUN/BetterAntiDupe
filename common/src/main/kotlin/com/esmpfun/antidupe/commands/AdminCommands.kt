@@ -304,4 +304,106 @@ internal class AdminCommands(
             support.usage(sender, "/adp test alert")
         }
     }
+
+    fun inspectHeld(sender: CommandSender) {
+        val coc = support.chainOfCustody() ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+            return
+        }
+        val player = sender as? Player ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.inspect-item.players-only"))
+            return
+        }
+        val senderLocale = Messages.localeOf(player)
+        support.scheduler.runForEntity(player, Runnable {
+            val stack = player.inventory.itemInMainHand
+            if (stack.type.isAir || stack.amount <= 0) {
+                player.sendMessage(Messages.formatForLocale(senderLocale, "commands.inspect-item.empty-hand"))
+                return@Runnable
+            }
+            val tracked = stack.type in coc.trackedMaterials
+            val info = coc.ownershipManager.inspectMark(stack)
+            val nestedCounts = coc.ownershipManager.collectTrackedCountsDeep(stack, coc.trackedMaterials)
+                .toMutableMap()
+            if (tracked) {
+                val outerLeft = (nestedCounts[stack.type] ?: 0) - stack.amount
+                if (outerLeft > 0) nestedCounts[stack.type] = outerLeft else nestedCounts.remove(stack.type)
+            }
+            val ownerLabel = info.claimed?.let { id ->
+                Bukkit.getPlayer(id)?.name
+                    ?: runCatching { Bukkit.getOfflinePlayer(id).name }.getOrNull()
+                    ?: id.toString()
+            } ?: Messages.formatForLocale(senderLocale, "commands.inspect-item.none")
+            val yesNo = Messages.formatForLocale(
+                senderLocale,
+                if (tracked) "commands.inspect-item.tracked-yes" else "commands.inspect-item.tracked-no"
+            )
+            player.sendMessage(Messages.formatForLocale(senderLocale, "commands.inspect-item.header"))
+            player.sendMessage(
+                Messages.formatForLocale(
+                    senderLocale, "commands.inspect-item.item",
+                    "material" to stack.type.name, "amount" to stack.amount, "tracked" to yesNo
+                )
+            )
+            player.sendMessage(
+                Messages.formatForLocale(
+                    senderLocale, "commands.inspect-item.mark",
+                    "state" to info.state.name, "owner" to ownerLabel
+                )
+            )
+            val details = buildList {
+                info.keyId?.let { add("key=$it") }
+                if (info.outdated) add("outdated")
+                if (info.isLegacyPdc) add("legacy-key")
+            }
+            if (details.isNotEmpty()) {
+                player.sendMessage(
+                    Messages.formatForLocale(
+                        senderLocale, "commands.inspect-item.sig-details",
+                        "details" to details.joinToString(", ")
+                    )
+                )
+            }
+            if (nestedCounts.isNotEmpty()) {
+                val summary = nestedCounts.entries.joinToString(", ") { "${it.key.name}x${it.value}" }
+                player.sendMessage(
+                    Messages.formatForLocale(
+                        senderLocale, "commands.inspect-item.nested",
+                        "summary" to summary
+                    )
+                )
+            }
+        })
+    }
+
+    fun pauseEnforcement(sender: CommandSender, minutesArg: String?) {
+        val service = support.enforcement() ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+            return
+        }
+        if (minutesArg == null) {
+            service.pause(sender.name, null)
+            sender.sendMessage(Messages.msgFor(sender, "commands.pause.indefinite"))
+            return
+        }
+        val minutes = minutesArg.toIntOrNull()
+        if (minutes == null || minutes !in 1..1440) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.pause.invalid-minutes"))
+            return
+        }
+        service.pause(sender.name, minutes)
+        sender.sendMessage(Messages.msgFor(sender, "commands.pause.timed", "minutes" to minutes))
+    }
+
+    fun resumeEnforcement(sender: CommandSender) {
+        val service = support.enforcement() ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+            return
+        }
+        if (service.resume(sender.name)) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.resume.done"))
+        } else {
+            sender.sendMessage(Messages.msgFor(sender, "commands.resume.not-paused"))
+        }
+    }
 }

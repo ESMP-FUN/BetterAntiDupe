@@ -666,7 +666,20 @@ class AdpCommandTest {
             h.plugin.config.set("on_confirm_command", "")
             h.plugin.config.set("detection.on_confirm_command", "/tempban {player} 7d dupe")
             sent.clear()
+            // Without --confirm, shows the preview prompt and does not dispatch yet.
             h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "confirm", "Alice"))
+            awaitMessage(sent) { it.contains("tempban Alice 7d dupe") && it.contains("--confirm") }
+            assertEquals(emptyList(), h.dispatchedCommands)
+
+            // With --cancel, does nothing.
+            sent.clear()
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "confirm", "Alice", "--cancel"))
+            awaitMessage(sent) { it.contains("Cancelled") }
+            assertEquals(emptyList(), h.dispatchedCommands)
+
+            // With --confirm, confirms and runs the command with leading slash stripped.
+            sent.clear()
+            h.command.onCommand(console, h.dummyCmd, "adp", arrayOf("ledger", "confirm", "Alice", "--confirm"))
             awaitMessage(sent) { it.contains("Confirmed") && it.contains("Alice") }
             assertEquals(listOf("tempban Alice 7d dupe"), h.dispatchedCommands)
         } finally {
@@ -780,6 +793,68 @@ class AdpCommandTest {
             sent.clear()
             h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("backup", "../evil.db"))
             assertTrue(sent.any { it.contains("cannot contain path separators") })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `pause, resume, inspect, audit, export, and pagination buttons work`() = runBlocking {
+        val aliceId = UUID.randomUUID()
+        val diamondStack = FakeStack(Material.DIAMOND_BLOCK, 2)
+        val (alice, aliceSent) = fakePlayer(aliceId, "Alice", inventoryItems = arrayOf(diamondStack))
+        val h = Harness(online = mutableListOf(alice))
+        try {
+            h.coc.ownershipManager.setOwner(diamondStack, aliceId)
+            repeat(18) { i ->
+                h.storage.appendBuilt(aliceId, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata(notes = if (i == 0) "=FORMULA_TEST" else "e$i"))
+            }
+            val (admin, sent) = fakeSender("Admin")
+
+            // Pause & resume automatic enforcement.
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("pause", "15"))
+            assertTrue(h.enforcement.isPaused())
+            assertTrue(sent.any { it.contains("15 minute") })
+            sent.clear()
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("resume"))
+            assertFalse(h.enforcement.isPaused())
+            assertTrue(sent.any { it.contains("resumed") })
+
+            // Audit runs quiet read-only sweep.
+            sent.clear()
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("ledger", "audit"))
+            awaitMessage(sent) { it.contains("Audit complete") }
+
+            // Export CSV with formula sanitization and JSON.
+            sent.clear()
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("ledger", "export", "Alice", "csv"))
+            awaitMessage(sent) { it.contains("Exported 18") && it.contains(".csv") }
+            val csvFile = File(h.dir, "exports").listFiles()?.first { it.extension == "csv" }
+            assertTrue(csvFile != null && csvFile.readText().contains("\"'=FORMULA_TEST\""))
+
+            sent.clear()
+            h.command.onCommand(admin, h.dummyCmd, "adp", arrayOf("ledger", "export", "Alice", "json"))
+            awaitMessage(sent) { it.contains("Exported 18") && it.contains(".json") }
+            val jsonFile = File(h.dir, "exports").listFiles()?.first { it.extension == "json" }
+            assertTrue(jsonFile != null && jsonFile.readText().contains("\"playerName\": \"Alice\""))
+
+            // History pagination works across pages 1 and 2.
+            aliceSent.clear()
+            h.command.onCommand(alice, h.dummyCmd, "adp", arrayOf("ledger", "history", "Alice", "1"))
+            awaitMessage(aliceSent) { it.contains("[Next >]") }
+            aliceSent.clear()
+            h.command.onCommand(alice, h.dummyCmd, "adp", arrayOf("ledger", "history", "Alice", "2"))
+            awaitMessage(aliceSent) { it.contains("[< Prev]") }
+
+            // Suspects prints inline clickable action buttons for player senders.
+            h.coc.confirmSuspect(aliceId, confirmedBy = "Admin", reason = "test")
+            aliceSent.clear()
+            h.command.onCommand(alice, h.dummyCmd, "adp", arrayOf("ledger", "suspects"))
+            val stripColors = Regex("§[0-9a-fk-orA-FK-OR]")
+            assertTrue(aliceSent.any { raw ->
+                val plain = raw.replace(stripColors, "")
+                plain.contains("[History]") && plain.contains("[Stash]") && plain.contains("[Reconcile]") && plain.contains("[Clear]") && plain.contains("[Confirm]")
+            })
         } finally {
             h.close()
         }

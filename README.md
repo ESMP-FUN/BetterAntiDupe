@@ -109,7 +109,7 @@ The same Markdown files are also browsable in **[docs/](docs/README.md)**.
 - [Testing in-game](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/help/testing-in-game)
 - [Troubleshooting](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/help/troubleshooting)
 - [Developer API](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/developers/api)
-- [Modrinth](https://modrinth.com/plugin/betterantidupe) | [Changelog](CHANGELOG.md)
+- [Modrinth](https://modrinth.com/plugin/betterantidupe) | [GitHub Releases](https://github.com/ESMP-FUN/BetterAntiDupe/releases) | [Changelog](CHANGELOG.md)
 - [Report a bug](https://github.com/ESMP-FUN/BetterAntiDupe/issues)
 - [Report a dupe or security issue privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new)
 

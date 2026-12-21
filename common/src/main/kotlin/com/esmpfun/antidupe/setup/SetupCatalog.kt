@@ -6,14 +6,13 @@ import org.bukkit.command.CommandSender
 /**
  * The settings `/adp setup` walks through, in order: language first so the rest of the tour
  * shows in the admin's chosen language, then taking items back (watch-only first, as the
- * take-back switch depends on it) and its limits, then alerts, then the rest. Every one is
- * applied by the same reload as `/adp reload`, so a change works straight away. To add a step,
- * add it here and its `setup.steps.<id>` text in messages.yml; `SetupCatalogPathsTest` checks
- * the path exists.
+ * take-back switches skip when watch-only is On), sensitivity, alerts, creative mode,
+ * signed marks, shutdown protection, and a read-only storage summary.
  */
 object SetupCatalog {
 
     private val severities = listOf("CRITICAL", "HIGH", "MEDIUM", "LOW")
+    private val watchOnlyOn: (SetupController) -> Boolean = { it.isEnabled("shadow_mode", true) }
 
     val steps: List<SetupStep> = listOf(
         SetupStep.Choice(
@@ -25,21 +24,33 @@ object SetupCatalog {
             formatCurrent = { sender, value -> Messages.displayName(value, sender) },
         ),
         SetupStep.Toggle("watch-only", "shadow_mode", default = true),
-        SetupStep.Toggle("take-back", "auto_delete_dupes", default = false),
+        SetupStep.Toggle("take-back", "auto_delete_dupes", default = false, skipWhen = watchOnlyOn),
         SetupStep.Choice(
             "take-back-sure", "enforcement.min_severity",
             defaultValue = "HIGH",
             options = severities.map { ChoiceOption(it.lowercase(), "setup.steps.take-back-sure.options.${it.lowercase()}", it) },
             formatCurrent = { sender, value -> severity(sender, value, "HIGH", "take-back-sure") },
+            skipWhen = watchOnlyOn,
         ),
         SetupStep.Choice(
             "take-back-limit", "enforcement.max_items_per_action",
             defaultValue = 0,
             options = listOf(0, 16, 64, 256).map { ChoiceOption("$it", "setup.steps.take-back-limit.options.$it", it) },
             formatCurrent = { sender, value -> limit(sender, value, 0) },
+            skipWhen = watchOnlyOn,
         ),
-        SetupStep.Toggle("tell-player", "enforcement.notify_player", default = true),
-
+        SetupStep.Toggle("tell-player", "enforcement.notify_player", default = true, skipWhen = watchOnlyOn),
+        SetupStep.Choice(
+            "sensitivity", "detection.sensitivity",
+            defaultValue = 50,
+            options = listOf(30, 50, 70).map { ChoiceOption("$it", "setup.steps.sensitivity.options.$it", it) },
+            formatCurrent = { sender, value -> sensitivityLabel(sender, value, 50) },
+        ),
+        SetupStep.DiscordWebhook(
+            id = "discord-webhook",
+            configPath = "notifications.discord.webhook_url",
+            enabledPath = "notifications.discord.enabled",
+        ),
         SetupStep.Choice(
             "alert-level", "notifications.min_severity",
             defaultValue = "HIGH",
@@ -58,7 +69,21 @@ object SetupCatalog {
             options = listOf("RECORD", "ALERT").map { ChoiceOption(it.lowercase(), "setup.steps.creative.options.${it.lowercase()}", it) },
             formatCurrent = { sender, value -> creative(sender, value, "RECORD") },
         ),
+        SetupStep.Toggle("signed-marks", "ownership.signed_marks", default = true, restartRequired = true),
         SetupStep.Toggle("shutdown", "prevent-shutdown-dupers", default = true),
+        SetupStep.Info(
+            id = "storage-overview",
+            configPath = "storage.backend",
+            formatCurrent = { sender, controller ->
+                val backend = (controller.currentValue("storage.backend") as? String)?.uppercase() ?: "SQLITE"
+                Messages.msgFor(
+                    sender,
+                    "setup.ui.storage-summary",
+                    "backend" to backend,
+                    "tracked" to controller.trackedMaterialCount
+                )
+            }
+        ),
     )
 
     fun stepAt(index: Int): SetupStep? = steps.getOrNull(index)
@@ -71,6 +96,17 @@ object SetupCatalog {
         val upper = raw.uppercase()
         val text = if (upper in severities) Messages.msgFor(sender, "setup.steps.$step.options.${upper.lowercase()}") else raw
         return if (upper == default.uppercase()) Messages.msgFor(sender, "setup.ui.default-suffix", "value" to text) else text
+    }
+
+    private fun sensitivityLabel(sender: CommandSender?, value: Any?, default: Int): String {
+        val n = (value as? Number)?.toInt() ?: return Messages.msgFor(sender, "setup.ui.not-set")
+        val text = when (n) {
+            30 -> Messages.msgFor(sender, "setup.steps.sensitivity.options.30")
+            50 -> Messages.msgFor(sender, "setup.steps.sensitivity.options.50")
+            70 -> Messages.msgFor(sender, "setup.steps.sensitivity.options.70")
+            else -> "$n"
+        }
+        return if (n == default) Messages.msgFor(sender, "setup.ui.default-suffix", "value" to text) else text
     }
 
     private fun limit(sender: CommandSender?, value: Any?, default: Int): String {

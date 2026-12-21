@@ -3,10 +3,10 @@
 An alert in chat looks like this:
 
 ```
-[DUPE] Steve (BALANCE_DISCREPANCY) DIAMOND_BLOCK: Has 20 but ledger shows 12 (excess: 8)
+[DUPE] Steve (Item count mismatch) DIAMOND_BLOCK: Carrying 20, but only 12 are accounted for (8 extra) [CRITICAL]
 ```
 
-In game it is a red line with two buttons:
+In game it is a red line with two buttons (see [Your first alert](../getting-started/first-alert.md#step-2---read-the-line) for a breakdown of each part and what the `[CRITICAL]` badge means):
 
 <figure><img src="../.gitbook/assets/alert-chat.png" alt="A real BALANCE_DISCREPANCY alert in chat with the [History] and [Stash] buttons"><figcaption></figcaption></figure>
 
@@ -25,7 +25,7 @@ That is the item's Material name, the name Minecraft itself uses in commands lik
 ## 1. See who is worth a look
 
 ```
-/adp ledger suspects
+/adp ledger suspects [page]
 ```
 
 ```
@@ -37,7 +37,7 @@ Current Suspects (3)
 
 <figure><img src="../.gitbook/assets/ledger-suspects.png" alt="The Current Suspects list in chat"><figcaption></figcaption></figure>
 
-The worst are at the top. `alerts: 19` is how many times R4gnar95 was caught carrying more than they should. `DIAMOND_BLOCK: +60` is the item with the most extras across all of those, added up. That is usually what they are duping.
+The worst are at the top. `alerts: 19` is how many times R4gnar95 was caught carrying more than they should. `DIAMOND_BLOCK: +60` is the item with the most extras across all of those, added up. That is usually what they are duping. Each row in game also includes inline action buttons (**[History]**, **[Stash]**, **[Reconcile]**, **[Clear]**, **[Confirm]**) based on your permissions, and long lists show **[< Prev]** and **[Next >]** page buttons.
 
 Players who logged off stay on this list, and their names tab-complete in the commands below.
 
@@ -51,7 +51,7 @@ If they are online:
 
 <figure><img src="../.gitbook/assets/ledger-reconcile.png" alt="The DUPE DETECTED! lines for the test player"><figcaption></figcaption></figure>
 
-This counts what they are carrying right now, including inside shulker boxes and bundles, and compares it to their record. Because it runs a **full balance check**, finding extras at or above the alert limit will also send a real alert, add suspicion, and remove qualifying surplus if automatic removal is on. For a quiet preview that alerts nothing and removes nothing, run `/adp ledger remove R4gnar95` without `confirm` instead.
+This counts what they are carrying right now, including inside shulker boxes and bundles, and compares it to their record. Because it runs a **full balance check**, finding extras at or above the alert limit will also send a real alert, add suspicion, and remove qualifying surplus if automatic removal is on. In game, surplus results also show clickable follow-up buttons (**[Remove]**, **[Confirm]**, **[Clear]**, **[History]**, **[Stash]**). For a quiet preview that alerts nothing and removes nothing, run `/adp ledger remove R4gnar95` without `confirm` instead.
 
 Possible outcomes:
 
@@ -64,20 +64,20 @@ Possible outcomes:
 ## 3. See when it happened
 
 ```
-/adp ledger history R4gnar95
+/adp ledger history R4gnar95 [filter] [page]
 ```
 
 <figure><img src="../.gitbook/assets/ledger-history.png" alt="The history lines with + and - entries"><figcaption></figcaption></figure>
 
-Their last 15 records, newest first. A `+` is something gained, a `-` something lost. A `RECONCILE +0 AIR` line marks a routine balance check that came back clean with no items gained or lost. When other players were nearby during a gain, a tag like `[3W]` appears at the end (here, three witnesses).
+Shows 15 records per page, newest first, with **[< Prev]** and **[Next >]** buttons when more pages exist. A `+` is something gained, a `-` something lost. A `RECONCILE +0 AIR` line marks a routine balance check that came back clean with no items gained or lost. When other players were nearby during a gain, a tag like `[3W]` appears at the end (here, three witnesses).
 
 ## 4. Find the stash
 
 ```
-/adp ledger stash R4gnar95
+/adp ledger stash R4gnar95 [page]
 ```
 
-Their last 20 times putting tracked items into a chest, barrel, shulker box, ender chest, item frame or similar:
+Shows 20 stash events per page (newest first, with **[< Prev]** and **[Next >]** buttons) where tracked items went into a chest, barrel, shulker box, ender chest, item frame or similar:
 
 ```
 Recent stashes by R4gnar95 (newest first, click coords to TP)
@@ -97,7 +97,7 @@ Recent stashes by R4gnar95 (newest first, click coords to TP)
   /adp ledger confirm R4gnar95
   ```
 
-  From now on the plugin reacts to far smaller amounts from this player, and that stays until you clear them, restarts included. On a network, confirm them on each server. If you set a punishment command, it runs now. See [Watch only, or take dupes back](../getting-started/watch-or-remove.md).
+  From now on the plugin reacts to far smaller amounts from this player, and that stays until you clear them, restarts included. On a network, confirm them on each server. If `on_confirm_command` is set, the command shows a preview with **[Confirm]** and **[Cancel]** buttons (or pass `--confirm` from console) before running the configured console command. See [Watch only, or take dupes back](../getting-started/watch-or-remove.md).
 * **It is a false alarm:**
 
   ```
@@ -127,7 +127,7 @@ If they are online:
 
 This lists what they carry beyond their record, and nothing is touched yet. Click **[Remove]** to take back only those extras. From console, RCON, or when typing directly instead of clicking, run `/adp ledger remove R4gnar95 confirm`. It counts again at the moment you confirm, so it never takes more than is extra right then.
 
-Extras packed inside a shulker box or bundle are taken out too, unless `enforcement.take_from_boxes` is off; then they are left alone and you are told how many. Every removal shows in their history. This works in shadow mode too, because it is you deciding, not the plugin.
+Extras packed inside a shulker box or bundle are taken out too, unless `enforcement.take_from_boxes` is off; then they are left alone and you are told how many. Every removal shows in their history, and when quarantine is enabled the output prints the saved `#caseId` alongside a clickable **[Restore]** button in case you ever need to return false positives. This works in shadow mode too, because it is you deciding, not the plugin.
 
 <details>
 

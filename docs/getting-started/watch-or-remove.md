@@ -23,6 +23,13 @@ Or run `/adp setup`, skip Language (question 1), and answer questions 2 and 3: *
 **Both switches have to agree.** While `shadow_mode` is `true`, nothing is ever removed, whatever `auto_delete_dupes` says. If the two disagree, the console warns you at startup.
 {% endhint %}
 
+## Rolling out auto-removal safely
+
+1. **Watch first:** leave `shadow_mode: true` for one to two weeks and check the alerts that come in during normal play.
+2. **Rule out common false positives:** verify any custom shop, crate, mail or economy plugin is covered (or calls the API), note whether staff build in Creative mode, check if a server crash rolled back chunks, and make sure backups never restore player data without the matching `ledger.db`.
+3. **Start with guardrails:** keep `enforcement.min_severity: HIGH` (or `CRITICAL`), set a cap such as `enforcement.max_items_per_action: 64`, keep `enforcement.notify_player: true`, and leave `enforcement.quarantine_enabled: true` so any mistake can be returned with `/adp ledger restore <caseId>`.
+4. **Know the pause button:** run `/adp pause [minutes]` (and `/adp resume` later) to suspend automatic removal temporarily during special events, plugin migrations or maintenance without editing `config.yml`.
+
 ## What gets taken, and what never does
 
 * **Only the extra.** If a player should have 12 diamond blocks and carries 20, the 8 extra are taken. The 12 stay.
@@ -137,7 +144,11 @@ When you run `/adp ledger confirm <player>`, this console command runs too. `{pl
 on_confirm_command: "tempban {player} 7d Item duplication"
 ```
 
-This only runs when **you** confirm someone. The plugin never bans anyone on its own.
+This only runs when **you** confirm someone, and shows a **[Confirm]** / **[Cancel]** preview first (use `--confirm` from console). The plugin never bans anyone on its own.
+
+{% hint style="warning" %}
+**Console privilege warning:** `on_confirm_command` executes with full server console privileges, bypassing normal player permissions. Keep it simple, never place untrusted commands here, and only grant `antidupe.ledger.manage` to trusted staff.
+{% endhint %}
 
 </details>
 

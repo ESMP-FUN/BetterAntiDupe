@@ -132,20 +132,23 @@ commands:
       - "&e/adp status &7- System status"
       - "&e/adp stats &7- Session counts since startup"
       - "&e/adp diag hoppers &7- Hopper tracking counters and busiest chunks"
+      - "&e/adp inspect &7- Inspect the item in your hand"
       - "&e/adp ledger status &7- System status"
       - "&e/adp ledger balance <player> &7- Item balances"
-      - "&e/adp ledger history <player> [filter] &7- Recent ledger entries"
+      - "&e/adp ledger history <player> [filter] [page] &7- Recent ledger entries"
       - "&e/adp ledger witness <player> &7- Witness stats"
       - "&e/adp ledger suspects &7- List suspects"
       - "&e/adp ledger stash <player> &7- Where they stashed items (clickable)"
       - "&e/adp ledger trust <player> &7- Trust score"
       - "&e/adp ledger quarantine [player] &7- List saved quarantine cases"
       - "&e/adp ledger inspect <caseId> &7- Inspect a quarantine case"
+      - "&e/adp ledger export <player> [csv|json] &7- Export a player's ledger"
     ledger-manage-lines:
       - "&e/adp ledger reconcile <player> &7- Run a balance check now"
       - "&e/adp ledger confirm <player> [reason] &7- Confirm a real duper (pins suspicion)"
       - "&e/adp ledger clear <player> &7- Mark a false positive (resets suspicion)"
       - "&e/adp ledger accept <player> <item> [amount] &7- Record a legitimate item so it stops being flagged"
+      - "&e/adp ledger audit &7- Quietly sweep online players for surplus items"
     ledger-remove-line: "&e/adp ledger remove <player> &7- Take back what they carry extra (or &e/adp ledger restore <caseId>&7)"
     ledger-verify-line: "&e/adp ledger verify [player] &7- Verify chain integrity"
     admin-only-lines:
@@ -154,6 +157,8 @@ commands:
       - "&e/adp fixstacks [player] &7- Make items that look the same but will not stack, stack again"
       - "&e/adp reload &7- Reload messages, alerts and removal settings"
       - "&e/adp test alert &7- Send a test alert to chat and your channels"
+      - "&e/adp pause [minutes] &7- Temporarily pause automatic removal"
+      - "&e/adp resume &7- Resume automatic removal"
     update-line: "&e/adp update <check|download|restore|status> &7- Check for or manage plugin updates"
     user-line: "&e/adp help &7- Show this help message"
     setup-line: "&e/adp setup &7- A guided tour of the main settings"
@@ -162,12 +167,13 @@ commands:
     - "&6&lItem Ledger Commands"
     - "&e/adp ledger status &7- System status and chain tip"
     - "&e/adp ledger balance <player> &7- Player's item balances"
-    - "&e/adp ledger history <player> [filter] &7- Recent ledger entries"
+    - "&e/adp ledger history <player> [filter] [page] &7- Recent ledger entries"
     - "&e/adp ledger witness <player> &7- Witness statistics"
     - "&e/adp ledger suspects &7- List current suspects"
     - "&e/adp ledger stash <player> &7- Where the player stashed items (clickable)"
     - "&e/adp ledger quarantine [player] &7- List saved quarantine cases"
     - "&e/adp ledger inspect <caseId> &7- View details of a quarantine case"
+    - "&e/adp ledger export <player> [csv|json] &7- Export a player's ledger"
     - "&e/adp ledger reconcile <player> &7- Force reconciliation"
     - "&e/adp ledger remove <player> &7- Take back what they carry extra"
     - "&e/adp ledger restore <caseId> &7- Restore a quarantine case to its owner"
@@ -175,6 +181,7 @@ commands:
     - "&e/adp ledger confirm <player> [reason] &7- Confirm a real duper (pins suspicion)"
     - "&e/adp ledger clear <player> &7- Mark a false positive (resets suspicion)"
     - "&e/adp ledger accept <player> <item> [amount] &7- They got this item legitimately (a reward or a shop): record it, so it stops being flagged"
+    - "&e/adp ledger audit &7- Quietly sweep online players for surplus items"
     - "&e/adp ledger verify [player] &7- Verify chain integrity"
 
   status:
@@ -183,6 +190,8 @@ commands:
     mode-watch-only: "Watch-only"
     mode-auto-delete: "Auto-delete active"
     mode-alert-only: "Alert-only"
+    mode-paused: "Paused (auto-delete off)"
+    mode-paused-timed: "Paused ({minutes} min left)"
     tip: "&7Chain Tip: &f{tip}..."
     hash: "&7Hash: &f{hash}..."
     empty: "EMPTY"
@@ -307,6 +316,13 @@ commands:
     confirmed: "&cConfirmed &e{player} &cas a duper. Suspicion pinned high."
     cleared: "&aCleared &e{player}&a (false positive). Suspicion reset."
     ran-command: "&7Ran punishment command: &f/{command}"
+    confirm-prompt: "&eConfirm &f{player}&e as a duper? This will run console command: &f/{command}"
+    confirm-prompt-console: "&eTo confirm &f{player}&e and run &f/{command}&e, use: &f/adp ledger confirm {player} --confirm"
+    confirm-button: "&c&n[Confirm]"
+    confirm-hover: "Confirm and run the configured console command"
+    cancel-button: "&7[Cancel]"
+    cancel-hover: "Cancel without confirming"
+    cancelled: "&7Cancelled confirmation for &e{player}&7."
 
   reconcile:
     must-be-online: "&cPlayer must be online for a balance check"
@@ -337,6 +353,7 @@ commands:
     removed: "  &aRemoved {removed}x {material}"
     unreachable: "  &e{amount}x {material} could not be reached and was left alone (no longer carried, or packed away with take_from_boxes off in config.yml)"
     busy: "&e{player}'s extra items are already being removed. Wait a moment and try again."
+    case-saved: "&8(saved as #{id})"
 
   reload:
     done: "&aReloaded messages, alerts and removal settings."
@@ -381,6 +398,52 @@ commands:
     hoppers-counts: "&7Seen: &f{seen} &8| &7Logged: &f{logged} &8| &7Throttled: &f{throttled} &8| &7Endpoint-skipped: &f{endpoint} &8| &7Blocked: &f{blocked}"
     hoppers-chunks: "&7Busiest chunks: &f{chunks}"
 
+  pagination:
+    prev: "&7[< Prev]"
+    prev-hover: "Go to page {page}"
+    next: "&7[Next >]"
+    next-hover: "Go to page {page}"
+    page: "&8Page {page}"
+    page-console: "&8Page {page} (run &e{command}&8)"
+  buttons:
+    reconcile: "&7[&eReconcile&7]"
+    reconcile-hover: "Run a balance check on {player}"
+    clear: "&7[&aClear&7]"
+    clear-hover: "Clear {player}'s suspicion"
+    confirm: "&7[&cConfirm&7]"
+    confirm-hover: "Confirm {player} as a duper"
+    remove-preview-hover: "Preview extra items carried by {player}"
+    restore: "&a&n[Restore]"
+    restore-hover: "Restore quarantine case #{id}"
+  inspect-item:
+    players-only: "&cOnly players can inspect their held item."
+    empty-hand: "&7Hold an item in your main hand to inspect it."
+    header: "&6&lHeld Item Inspection"
+    item: "&7Item: &f{amount}x {material} &8| &7Tracked: &f{tracked}"
+    tracked-yes: "&ayes"
+    tracked-no: "&7no"
+    mark: "&7Mark: &f{state} &8| &7Owner: &f{owner}"
+    none: "none"
+    sig-details: "&7Details: &f{details}"
+    nested: "&7Nested tracked items: &f{summary}"
+  audit:
+    busy: "&eAn online audit sweep is already running."
+    start: "&7Running a quiet balance audit across online players..."
+    summary: "&6&lAudit complete &7(checked: &f{checked}&7, skipped: &f{skipped}&7, flagged: &c{flagged}&7)"
+    clean: "&aAll checked online players match their ledger."
+    entry: "  &e{player}&7: &c{items}"
+  export:
+    invalid-format: "&cUnsupported export format '{format}'. Use csv or json."
+    start: "&7Exporting &e{player}&7's ledger as {format}..."
+    done: "&aExported {count} entries to &f{file}&a."
+    failed: "&cExport failed: {error}"
+  pause:
+    indefinite: "&eAutomatic enforcement paused until &f/adp resume&e."
+    timed: "&eAutomatic enforcement paused for &f{minutes} minute(s)&e."
+    invalid-minutes: "&cPause duration must be a whole number from 1 to 1440 minutes."
+  resume:
+    done: "&aAutomatic enforcement resumed."
+    not-paused: "&7Automatic enforcement was not paused."
   backup:
     invalid-name: "&cBackup filename cannot contain path separators or '..'."
     start: "&7Creating live backup &fbackups/{file}&7..."
@@ -426,10 +489,16 @@ setup:
     - "&a&lAll done!"
     - "&7You've been through the main settings. Run &e/adp setup&7 again any time, or fine-tune everything in &fconfig.yml&7."
     - "&7Every choice you made is already working; there's no need to restart."
+  complete-restart-needed:
+    - "&a&lAll done!"
+    - "&7You've been through the main settings. Run &e/adp setup&7 again any time, or fine-tune everything in &fconfig.yml&7."
+    - "&eOne or more settings you changed need a server restart to take effect."
   reminder: "&eNew to BetterAntiDupe? Take a quick tour of the main settings. Nothing is forced."
   reminder-button: "&a&l[Start /adp setup]"
   reminder-resume: "&eYou started the BetterAntiDupe setup tour but didn't finish."
   reminder-resume-button: "&a&l[Carry on]"
+  reminder-dismiss-button: "&7[Don't remind me]"
+  dismissed: "&7Okay, setup reminders are turned off. Run &e/adp setup&7 any time."
   usage: "&cUse &e/adp setup&c to start the tour, or &e/adp setup continue&c to carry on where you paused."
   player-only: "&cThe setup tour runs in game. Join the server and type &e/adp setup&c there."
   missing-option: "&cThat button is missing its choice. Click it in the tour again."
@@ -462,6 +531,20 @@ setup:
     stop-hover: "End the tour"
     done: "Done"
     reminder-hover: "Opens the setup tour"
+    dismiss-hover: "Stops reminding you about the setup tour"
+    resume-button: "Resume tour"
+    continue: "Continue"
+    send-test-alert: "Send a test alert"
+    send-test-alert-hover: "Runs /adp test alert"
+    channels-active: "Active: {channels}"
+    channels-none: "None configured"
+    webhook-input-label: "Discord webhook URL (leave blank to skip)"
+    webhook-save: "Save & enable"
+    webhook-save-hover: "Validates and saves the webhook URL without logging it"
+    webhook-disable: "Disable Discord"
+    webhook-invalid: "&cThat doesn't look like a valid Discord webhook URL (must start with https://discord.com/api/webhooks/)."
+    webhook-chat-hint: "For safety, paste webhook URLs in config.yml instead of chat so they stay out of logs."
+    storage-summary: "{backend} ({tracked} tracked item types)"
     not-set: "not set"
     default-suffix: "{value} (default)"
     value-no-limit: "No limit"
@@ -539,6 +622,28 @@ setup:
       desc:
         - "During a restart, an item moved at just the wrong moment can be saved twice and exist twice on the next start. Closing every open chest or menu first stops that."
         - "&aOn&7 = menus close as the server stops (costs nothing). &cOff&7 = they stay open until the very end."
+    sensitivity:
+      title: "How sensitive should balance checks be?"
+      desc:
+        - "Higher sensitivity alerts on smaller unexplained amounts. Balanced suits most servers and reloads live."
+      options:
+        "30": "Relaxed (30)"
+        "50": "Balanced (50)"
+        "70": "Strict (70)"
+    discord-webhook:
+      title: "Connect a Discord alert webhook?"
+      desc:
+        - "Optional: paste a Discord webhook URL to receive alerts outside the game. Leave blank to skip."
+        - "The URL is validated and never written to your server logs."
+    signed-marks:
+      title: "Cryptographically sign item owner marks?"
+      desc:
+        - "Prevents anyone in creative mode or with an item editor from faking marks to frame another player. Changing this needs a restart."
+    storage-overview:
+      title: "Storage & tracked items overview"
+      desc:
+        - "BetterAntiDupe defaults to SQLite for single servers and supports Redis for multi-server networks. Edit storage.backend in config.yml and restart to switch."
+        - "Tracked item types live in materials.yml next to config.yml."
     language:
       title: "Which language should messages use?"
       desc:

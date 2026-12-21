@@ -1,8 +1,9 @@
 # Run the setup tour
 
 The tour asks you about the plugin's main settings one at a time, in plain
-words, and saves each answer for you. It takes about two minutes, and every
-answer works straight away, with no restart.
+words, and saves each answer for you. It takes about two minutes, and most
+answers work straight away with no restart (the finish screen tells you if a
+restart-only setting like signed marks was changed).
 
 You can skip it. The plugin already protects your server with its defaults,
 and the tour never asks you to change anything.
@@ -17,7 +18,7 @@ The first time an operator joins after the install, a reminder shows in chat:
 
 <figure><img src="../.gitbook/assets/tour-reminder.png" alt="The chat reminder 'New to BetterAntiDupe? ...' with the green [Start /adp setup] button"><figcaption></figcaption></figure>
 
-Click **[Start /adp setup]**, or type:
+Click **[Start /adp setup]**, **[Don't remind me]** (runs `/adp setup dismiss`), or type:
 
 ```
 /adp setup
@@ -32,14 +33,13 @@ Click yours, or leave it on **English**.
 
 Every question looks the same:
 
-* **The top line** shows where you are, here question 1 of 10.
+* **The top line** shows where you are. The tour has up to 14 questions (10 when Watch-only stays **On**, because the 4 auto-removal follow-up questions are skipped automatically).
 * **The yellow line** is the question, with what each answer does underneath.
 * **Currently** shows what the setting is right now.
 * **Turn on** and **Turn off**, or a row of choices, save your answer and go to
   the next question.
 * **Skip** goes on without changing anything, and **Back** goes back one.
-* **Pause** closes the tour. `/adp setup continue` carries on where you
-  stopped. **Stop** ends it.
+* **Pause** (or pressing **Escape** in a Paper Dialog) saves your place and prints a clickable **[Resume tour]** button in chat. `/adp setup continue` resumes too. **Stop** ends the tour.
 
 {% hint style="info" %}
 **On Spigot, or Paper older than Minecraft 1.21.7?** The game has no such
@@ -66,12 +66,14 @@ what they find, come back and turn removal on. [Watch only, or take dupes
 back](watch-or-remove.md) explains both switches.
 {% endhint %}
 
-Questions 4 to 6 (how sure it must be, how many items at once, whether the
-player is told) only matter once removal is on. **Skip** them for now.
+When Watch-only is **On**, the 4 auto-removal follow-up questions (take back automatically, how sure it must be, how many items at once, whether the player is told) are skipped automatically so you finish faster.
 
-## Step 3 - Pick which alerts reach your channels
+## Step 3 - Sensitivity and alert channels
 
-Questions 7 and 8 are about alerts in Discord, Telegram or Slack:
+The next questions cover balance-check sensitivity and alerts in Discord, Telegram or Slack:
+
+* **How sensitive should balance checks be?** **Balanced (50)** suits most servers. Higher alerts on smaller unexplained amounts and reloads live.
+* **Connect a Discord alert webhook?** On Paper 1.21.7+ Dialogs, you can paste a Discord webhook URL right into the input box (it is validated and never written to your server logs). In chat mode, it points you to `config.yml` so secrets stay out of chat logs. Leave blank to skip.
 
 <figure><img src="../.gitbook/assets/tour-alert-level.png" alt="Question 7 of 10, 'Which alerts go to Discord, Telegram or Slack?', four choice buttons"><figcaption></figcaption></figure>
 
@@ -83,7 +85,7 @@ Have no channel set up yet? Your answers wait until you do.
 [Alerts in Discord, Telegram or Slack](../using-it/alerts-outside-the-game.md)
 shows how.
 
-## Step 4 - Creative mode
+## Step 4 - Creative mode and signed marks
 
 Items can be made out of nothing in creative mode, so the plugin needs to know
 how to treat someone who switches back to survival:
@@ -94,13 +96,13 @@ how to treat someone who switches back to survival:
 * **Also alert staff** warns you when someone comes back with more of a watched
   item than before. Pick it when only a few trusted people use creative.
 
+After creative mode, the tour asks about **Cryptographically sign item owner marks?** (`ownership.signed_marks`, recommended **On**; changing this needs a server restart).
+
 ## Step 5 - Finish
 
-The last question is **Close open menus when the server stops?** Click **Turn
-on**. It stops one kind of restart dupe and costs nothing.
+The last two steps cover **Close open menus when the server stops?** (click **Turn on**; stops one kind of restart dupe and costs nothing) and a read-only **Storage & tracked items overview** showing your active storage backend and tracked item count.
 
-The tour ends with a short "All done!" window. Click **Done**. Run `/adp setup`
-again any time to change an answer.
+The tour ends with a short "All done!" window with a **[Send a test alert]** button (runs `/adp test alert`) and **Done**. If you changed a restart-only setting such as signed marks, the finish screen reminds you to restart. Run `/adp setup` again any time to change an answer.
 
 <figure><img src="../.gitbook/assets/tour-done.png" alt="The 'Setup complete' window with 'All done!' and the Done button"><figcaption></figcaption></figure>
 

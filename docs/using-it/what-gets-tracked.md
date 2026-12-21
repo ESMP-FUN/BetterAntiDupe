@@ -10,7 +10,7 @@ The plugin keeps a record of a short list of valuable items. Out of the box that
 
 Shulker boxes of **every** colour are always tracked, even if you remove them from the list. They are how duped goods get moved around, so they stay watched.
 
-Everything on this page lives in `plugins/BetterAntiDupe/materials.yml`. Restart the server after editing it: `/adp reload` does not apply this file.
+Everything on this page lives in `plugins/BetterAntiDupe/materials.yml`. Changes to `alert_thresholds` and `tmar_limits` apply live with `/adp reload`; changes to `tracked_materials` require a server restart.
 
 ## Add an item
 

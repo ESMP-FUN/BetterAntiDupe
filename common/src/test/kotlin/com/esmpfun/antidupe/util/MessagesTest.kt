@@ -301,7 +301,86 @@ class MessagesTest {
 
     private class StubMessagesPlugin : org.bukkit.plugin.java.JavaPlugin() {
         var resources: Map<String, String> = emptyMap()
-        override fun getResource(filename: String): java.io.InputStream? =
-            resources[filename]?.byteInputStream(Charsets.UTF_8)
+        var requestedResources: MutableList<String>? = null
+        override fun getResource(filename: String): java.io.InputStream? {
+            requestedResources?.add(filename)
+            return resources[filename]?.byteInputStream(Charsets.UTF_8)
+        }
+    }
+
+    @Test
+    fun `localeOf prefers Paper Player locale method over deprecated getLocale`() {
+        val en = YamlConfiguration().apply {
+            set("greet", "Hello {name}")
+        }
+        val de = YamlConfiguration().apply {
+            set("greet", "Hallo {name}")
+        }
+        Messages.loadForTest(YamlConfiguration(), en, mapOf("de" to de), language = "auto")
+        val paperPlayer = java.lang.reflect.Proxy.newProxyInstance(
+            MessagesTest::class.java.classLoader,
+            arrayOf(org.bukkit.entity.Player::class.java)
+        ) { _, m, _ ->
+            when (m.name) {
+                "locale" -> java.util.Locale.forLanguageTag("de-DE")
+                "getLocale" -> "en_US"
+                else -> null
+            }
+        } as org.bukkit.entity.Player
+        assertEquals("de", Messages.localeOf(paperPlayer))
+        assertEquals("Hallo Bob", Messages.msgFor(paperPlayer, "greet", "name" to "Bob"))
+
+        val spigotFallbackPlayer = java.lang.reflect.Proxy.newProxyInstance(
+            MessagesTest::class.java.classLoader,
+            arrayOf(org.bukkit.entity.Player::class.java)
+        ) { _, m, _ ->
+            when (m.name) {
+                "locale" -> null
+                "getLocale" -> "de_DE"
+                else -> null
+            }
+        } as org.bukkit.entity.Player
+        assertEquals("de", Messages.localeOf(spigotFallbackPlayer))
+        assertEquals("Hallo Bob", Messages.msgFor(spigotFallbackPlayer, "greet", "name" to "Bob"))
+    }
+
+    @Test
+    fun `init loads only active language unless auto and caches bundled jar resources on reload`() {
+        val dir = kotlin.io.path.createTempDirectory("selective-messages-test").toFile()
+        try {
+            val logger = java.util.logging.Logger.getAnonymousLogger().apply { useParentHandlers = false }
+            val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null) as sun.misc.Unsafe
+            val plugin = unsafe.allocateInstance(StubMessagesPlugin::class.java) as StubMessagesPlugin
+            val requested = mutableListOf<String>()
+            plugin.requestedResources = requested
+            plugin.resources = mapOf(
+                "messages.yml" to "hello: \"Hello\"\n",
+                "messages_de.yml" to "hello: \"Hallo\"\n",
+                "messages_es.yml" to "hello: \"Hola\"\n",
+                "messages_pl.yml" to "hello: \"Czesc\"\n",
+                "messages_pt_br.yml" to "hello: \"Ola\"\n",
+                "messages_ru.yml" to "hello: \"Privet\"\n",
+            )
+            org.bukkit.plugin.java.JavaPlugin::class.java.getDeclaredField("dataFolder").apply { isAccessible = true }.set(plugin, dir)
+            org.bukkit.plugin.java.JavaPlugin::class.java.getDeclaredField("logger").apply { isAccessible = true }.set(plugin, logger)
+
+            Messages.init(plugin, language = "de")
+            assertEquals(listOf("messages.yml", "messages_de.yml"), requested)
+            assertEquals("Hallo", Messages.msg("hello"))
+
+            requested.clear()
+            Messages.init(plugin, language = "de")
+            assertEquals(emptyList(), requested, "Expected cached bundled resources on reload")
+            assertEquals("Hallo", Messages.msg("hello"))
+
+            requested.clear()
+            Messages.init(plugin, language = "auto")
+            assertEquals(
+                listOf("messages_pt_br.yml", "messages_es.yml", "messages_ru.yml", "messages_pl.yml"),
+                requested
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

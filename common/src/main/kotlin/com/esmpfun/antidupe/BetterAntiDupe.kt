@@ -96,6 +96,7 @@ class BetterAntiDupe : JavaPlugin() {
     @Volatile private var liveLanguage = "en"
     @Volatile private var liveShadowMode = true
     @Volatile private var liveAutoDelete = false
+    @Volatile private var liveCheckOnJoin = true
     @Volatile private var liveTagStripperStatus = "disabled"
     private var tagStripper: com.esmpfun.antidupe.net.TagStripAdapter? = null
     private var ownershipKeys: com.esmpfun.antidupe.ledger.OwnershipKeys? = null
@@ -155,7 +156,10 @@ class BetterAntiDupe : JavaPlugin() {
             shutdownTracker?.crashNoteMinutes = config.getLong("enforcement.after_crash_pause_minutes", CRASH_NOTE_MINUTES).coerceIn(0L, 1440L)
             Messages.init(this, liveLanguage)
             materialsConfig = loadMaterialsConfig()
-            bootConfigSnapshot = BootConfigSnapshot(restartOnlySnapshot(config), readMaterialsText(dataFolder))
+            bootConfigSnapshot = BootConfigSnapshot(
+                restartOnlySnapshot(config),
+                materialsConfig.getStringList("tracked_materials").map { it.trim().uppercase() }
+            )
             applyLogLevel()
             validateConfiguration()
             logger.info("✓ Configuration loaded")
@@ -201,8 +205,13 @@ class BetterAntiDupe : JavaPlugin() {
             val state = com.esmpfun.antidupe.setup.SetupState(dataFolder, logger, asyncWrites = true)
             setupState = state
             val controller = com.esmpfun.antidupe.setup.SetupController(
-                this, scheduler, state
-            ) { reloadSettings() }
+                plugin = this,
+                scheduler = scheduler,
+                state = state,
+                onChanged = { reloadSettings() },
+                onTestAlert = { player -> sendTestAlert(player) },
+                trackedCountProvider = { trackedMaterialCount }
+            )
             setupController = controller
             val setupCmd = com.esmpfun.antidupe.commands.SetupCommand(scheduler, controller, logger)
             adpCommand.setup = setupCmd
@@ -411,6 +420,31 @@ class BetterAntiDupe : JavaPlugin() {
         liveLanguage = config.getString("language", "en") ?: "en"
         liveShadowMode = config.getBoolean("shadow_mode", true)
         liveAutoDelete = config.getBoolean("auto_delete_dupes", false)
+        liveCheckOnJoin = config.getBoolean("ledger.reconciliation.on_join", true)
+    }
+
+    private fun parseMaterialLimits(matCfg: FileConfiguration): Triple<Map<Material, Int>, Map<Material, Int>, Int> {
+        val tmarLimits = mutableMapOf<Material, Int>()
+        matCfg.getConfigurationSection("tmar_limits")?.let { section ->
+            section.getKeys(false).forEach { key ->
+                val material = parseConfiguredMaterial(key).material ?: return@forEach
+                val limit = section.getInt(key)
+                if (limit > 0) tmarLimits[material] = limit
+            }
+        }
+        val alertThresholds = mutableMapOf<Material, Int>()
+        var defaultAlertThreshold = 5
+        matCfg.getConfigurationSection("alert_thresholds")?.let { section ->
+            section.getKeys(false).forEach { key ->
+                if (key.equals("default", ignoreCase = true)) {
+                    defaultAlertThreshold = section.getInt(key, 5).coerceAtLeast(1)
+                } else {
+                    val material = parseConfiguredMaterial(key).material ?: return@forEach
+                    alertThresholds[material] = section.getInt(key).coerceAtLeast(1)
+                }
+            }
+        }
+        return Triple(tmarLimits, alertThresholds, defaultAlertThreshold)
     }
 
     private fun configuredLogLevel(): String =
@@ -700,7 +734,9 @@ class BetterAntiDupe : JavaPlugin() {
      */
     fun reloadSettings(): List<String> {
         validateYamlFile(File(dataFolder, "config.yml"))
+        validateYamlFile(File(dataFolder, "materials.yml"))
         reloadConfig()
+        materialsConfig = loadMaterialsConfig()
         refreshLiveSettings()
         setupController?.refreshConfigSnapshot()
         shutdownTracker?.crashNoteMinutes = config.getLong("enforcement.after_crash_pause_minutes", CRASH_NOTE_MINUTES).coerceIn(0L, 1440L)
@@ -711,15 +747,41 @@ class BetterAntiDupe : JavaPlugin() {
         oldNotifier?.close()
         reloadObservability()
         enforcement?.settings = enforcementSettings()
-        chainOfCustody?.reconciliationEngine?.healLogLevel = Level.FINE
-        chainOfCustody?.reconciliationEngine?.alertOnLeavingCreative = alertOnLeavingCreative()
+        chainOfCustody?.let { coc ->
+            val (tmarLimits, alertThresholds, defaultAlertThreshold) = parseMaterialLimits(materialsConfig)
+            val rawRadius = config.getDouble("ledger.witness.radius", 48.0)
+            val witnessRadius = if (rawRadius > 0.0 && rawRadius.isFinite()) rawRadius else 48.0
+            val rawSoloRatio = config.getDouble("ledger.witness.suspicious_solo_ratio", 0.8)
+            val suspiciousSoloRatio = if (rawSoloRatio.isFinite()) rawSoloRatio.coerceIn(0.0, 1.0) else 0.8
+            coc.reloadRuntimeSettings(
+                sensitivity = config.getInt("detection.sensitivity", 50).coerceIn(1, 100),
+                verdictTtlDays = config.getInt("detection.verdict_ttl_days", 0).coerceAtLeast(0),
+                tmarLimits = tmarLimits,
+                alertThresholds = alertThresholds,
+                defaultAlertThreshold = defaultAlertThreshold,
+                reconciliationCooldownMs = config.getLong("ledger.reconciliation.cooldown_ms", 5000L).coerceAtLeast(0L),
+                witnessRadius = witnessRadius,
+                verifiedThreshold = config.getInt("ledger.witness.verified_threshold", 3).coerceAtLeast(1),
+                suspiciousSoloRatio = suspiciousSoloRatio,
+                reconcileOnPickup = config.getBoolean("ledger.reconciliation.on_pickup", true),
+                reconcileOnInventoryClose = config.getBoolean("ledger.reconciliation.on_inventory_close", true),
+                flagSuspiciousPatterns = config.getBoolean("ledger.witness.flag_suspicious_patterns", true),
+                hopperMode = parseHopperMode(),
+                blockCollectToCursor = config.getBoolean("block_collect_to_cursor", false),
+                hopperLogWindowMs = config.getLong("hopper_log_window_seconds", 60L).coerceIn(1L, 3600L) * 1000L,
+                maxHopperTrailEntries = config.getInt("hopper_trail_max_entries", 10_000).coerceIn(100, 100_000)
+            )
+            coc.reconciliationEngine.healLogLevel = Level.FINE
+            coc.reconciliationEngine.alertOnLeavingCreative = alertOnLeavingCreative()
+        }
         preventionGuards?.apply(config, logAlways = false)
 
-        val liveValidation = validateLiveConfig(config)
+        val liveValidation = validateLiveConfig(config, materialsConfig)
         liveValidation.warnings.forEach { logger.warning(it) }
         logEnforcementMode()
 
-        val changed = bootConfigSnapshot?.diff(config, readMaterialsText(dataFolder)).orEmpty()
+        val currentTracked = materialsConfig.getStringList("tracked_materials").map { it.trim().uppercase() }
+        val changed = bootConfigSnapshot?.diffTracked(config, currentTracked).orEmpty()
         if (changed.isNotEmpty()) {
             logger.warning(
                 "Reloaded settings. Stop and restart the server for these changes to take effect: " +
@@ -1067,7 +1129,6 @@ class BetterAntiDupe : JavaPlugin() {
      * a forced kick, while the items they put away before it are still in the world.
      */
     private fun registerJoinBaseline() {
-        val checkOnJoin = config.getBoolean("ledger.reconciliation.on_join", true)
         server.pluginManager.registerEvents(object : org.bukkit.event.Listener {
             @org.bukkit.event.EventHandler
             fun onJoin(event: org.bukkit.event.player.PlayerJoinEvent) {
@@ -1081,7 +1142,7 @@ class BetterAntiDupe : JavaPlugin() {
                         logger.warning("Baseline failed for ${player.name}: ${e.message}")
                         return@launch
                     }
-                    if (baselined || !checkOnJoin) return@launch
+                    if (baselined || !liveCheckOnJoin) return@launch
                     timerScope.launch {
                         kotlinx.coroutines.delay(JOIN_CHECK_DELAY_MS)
                         if (player.isOnline) coc.reconcileAsync(player)

@@ -103,20 +103,23 @@ commands:
       - "&e/adp status &7- Systemstatus"
       - "&e/adp stats &7- Sitzungszähler seit Start"
       - "&e/adp diag hoppers &7- Trichter-Diagnose und aktivste Chunks"
+      - "&e/adp inspect &7- Item in deiner Hand prüfen"
       - "&e/adp ledger status &7- Systemstatus"
       - "&e/adp ledger balance <Spieler> &7- Item-Bestände"
-      - "&e/adp ledger history <Spieler> [Filter] &7- Letzte Register-Einträge"
+      - "&e/adp ledger history <Spieler> [Filter] [Seite] &7- Letzte Register-Einträge"
       - "&e/adp ledger witness <Spieler> &7- Zeugen-Statistiken"
       - "&e/adp ledger suspects &7- Verdächtige auflisten"
       - "&e/adp ledger stash <Spieler> &7- Wo Items versteckt wurden (klickbar)"
       - "&e/adp ledger trust <Spieler> &7- Vertrauenswert"
       - "&e/adp ledger quarantine [Spieler] &7- Gesicherte Quarantäne-Fälle"
       - "&e/adp ledger inspect <FallID> &7- Quarantäne-Fall ansehen"
+      - "&e/adp ledger export <Spieler> [csv|json] &7- Verlauf eines Spielers exportieren"
     ledger-manage-lines:
       - "&e/adp ledger reconcile <Spieler> &7- Bestandsprüfung erzwingen"
       - "&e/adp ledger confirm <Spieler> [Grund] &7- Echten Duper bestätigen (Verdacht wird fixiert)"
       - "&e/adp ledger clear <Spieler> &7- Fehlalarm markieren (Verdacht zurücksetzen)"
       - "&e/adp ledger accept <Spieler> <Item> [Menge] &7- Rechtmäßiges Item eintragen, damit es nicht mehr gemeldet wird"
+      - "&e/adp ledger audit &7- Alle Online-Spieler still auf Überschüsse prüfen"
     ledger-remove-line: "&e/adp ledger remove <Spieler> &7- Überzählige Items zurücknehmen (oder &e/adp ledger restore <FallID>&7)"
     ledger-verify-line: "&e/adp ledger verify [Spieler] &7- Ketten-Integrität prüfen"
     admin-only-lines:
@@ -125,6 +128,8 @@ commands:
       - "&e/adp fixstacks [Spieler] &7- Gleich aussehende, nicht stapelbare Items wieder stapelbar machen"
       - "&e/adp reload &7- Nachrichten, Warnungen und Entfernungsoptionen neu laden"
       - "&e/adp test alert &7- Testwarnung an Chat und externe Kanäle senden"
+      - "&e/adp pause [Minuten] &7- Automatisches Entfernen vorübergehend pausieren"
+      - "&e/adp resume &7- Automatisches Entfernen fortsetzen"
     update-line: "&e/adp update <check|download|restore|status> &7- Nach Plugin-Updates suchen oder sie verwalten"
     user-line: "&e/adp help &7- Diese Hilfe anzeigen"
     setup-line: "&e/adp setup &7- Einrichtungsassistent für die wichtigsten Optionen"
@@ -133,12 +138,13 @@ commands:
     - "&6&lRegister-Befehle"
     - "&e/adp ledger status &7- Systemstatus und Kettenende"
     - "&e/adp ledger balance <Spieler> &7- Item-Bestände des Spielers"
-    - "&e/adp ledger history <Spieler> [Filter] &7- Letzte Register-Einträge"
+    - "&e/adp ledger history <Spieler> [Filter] [Seite] &7- Letzte Register-Einträge"
     - "&e/adp ledger witness <Spieler> &7- Zeugen-Statistiken"
     - "&e/adp ledger suspects &7- Aktuelle Verdächtige auflisten"
     - "&e/adp ledger stash <Spieler> &7- Wo der Spieler Items versteckt hat (klickbar)"
     - "&e/adp ledger quarantine [Spieler] &7- Gesicherte Quarantäne-Fälle"
     - "&e/adp ledger inspect <FallID> &7- Details eines Quarantäne-Falls"
+    - "&e/adp ledger export <Spieler> [csv|json] &7- Verlauf eines Spielers exportieren"
     - "&e/adp ledger reconcile <Spieler> &7- Bestandsprüfung erzwingen"
     - "&e/adp ledger remove <Spieler> &7- Überzählige Items zurücknehmen"
     - "&e/adp ledger restore <FallID> &7- Quarantäne-Fall an den Besitzer zurückgeben"
@@ -146,6 +152,7 @@ commands:
     - "&e/adp ledger confirm <Spieler> [Grund] &7- Echten Duper bestätigen (Verdacht wird fixiert)"
     - "&e/adp ledger clear <Spieler> &7- Fehlalarm markieren (Verdacht zurücksetzen)"
     - "&e/adp ledger accept <Spieler> <Item> [Menge] &7- Rechtmäßig erhaltenes Item (Belohnung/Shop) eintragen, damit es nicht mehr gemeldet wird"
+    - "&e/adp ledger audit &7- Alle Online-Spieler still auf Überschüsse prüfen"
     - "&e/adp ledger verify [Spieler] &7- Ketten-Integrität prüfen"
 
   status:
@@ -154,6 +161,8 @@ commands:
     mode-watch-only: "Nur beobachten"
     mode-auto-delete: "Automatisches Entfernen aktiv"
     mode-alert-only: "Nur warnen"
+    mode-paused: "Pausiert (Autom. Entfernen aus)"
+    mode-paused-timed: "Pausiert (noch {minutes} Min.)"
     tip: "&7Kettenende: &f{tip}..."
     hash: "&7Hash: &f{hash}..."
     empty: "LEER"
@@ -278,6 +287,13 @@ commands:
     confirmed: "&e{player} &cals Duper bestätigt. Verdacht dauerhaft fixiert."
     cleared: "&e{player}&a entlastet (Fehlalarm). Verdacht zurückgesetzt."
     ran-command: "&7Strafbefehl ausgeführt: &f/{command}"
+    confirm-prompt: "&e&f{player}&e als Duper bestätigen? Führt Konsolenbefehl aus: &f/{command}"
+    confirm-prompt-console: "&eZum Bestätigen von &f{player}&e und Ausführen von &f/{command}&e: &f/adp ledger confirm {player} --confirm"
+    confirm-button: "&c&n[Bestätigen]"
+    confirm-hover: "Bestätigen und Konsolenbefehl ausführen"
+    cancel-button: "&7[Abbrechen]"
+    cancel-hover: "Abbrechen ohne zu bestätigen"
+    cancelled: "&7Bestätigung für &e{player}&7 abgebrochen."
 
   reconcile:
     must-be-online: "&cDer Spieler muss für die Prüfung online sein"
@@ -308,6 +324,7 @@ commands:
     removed: "  &aEntfernt: {removed}x {material}"
     unreachable: "  &e{amount}x {material} konnte nicht erreicht werden und blieb unangetastet (nicht mehr getragen oder in Behältern mit take_from_boxes aus in config.yml)"
     busy: "&eDie überzähligen Items von {player} werden gerade schon entfernt. Warte kurz und versuche es erneut."
+    case-saved: "&8(gespeichert als #{id})"
 
   reload:
     done: "&aNachrichten, Warnungen und Entfernungsoptionen neu geladen."
@@ -351,6 +368,52 @@ commands:
     hoppers-counts: "&7Gesehen: &f{seen} &8| &7Protokolliert: &f{logged} &8| &7Gedrosselt: &f{throttled} &8| &7Endpunkt-übersprungen: &f{endpoint} &8| &7Blockiert: &f{blocked}"
     hoppers-chunks: "&7Aktivste Chunks: &f{chunks}"
 
+  pagination:
+    prev: "&7[< Zurück]"
+    prev-hover: "Zu Seite {page}"
+    next: "&7[Weiter >]"
+    next-hover: "Zu Seite {page}"
+    page: "&8Seite {page}"
+    page-console: "&8Seite {page} (nutze &e{command}&8)"
+  buttons:
+    reconcile: "&7[&ePrüfen&7]"
+    reconcile-hover: "Kontostand für {player} prüfen"
+    clear: "&7[&aEntlasten&7]"
+    clear-hover: "Verdacht gegen {player} zurücksetzen"
+    confirm: "&7[&cBestätigen&7]"
+    confirm-hover: "{player} als Duper bestätigen"
+    remove-preview-hover: "Überschüsse von {player} anzeigen"
+    restore: "&a&n[Wiederherstellen]"
+    restore-hover: "Quarantäne-Fall #{id} wiederherstellen"
+  inspect-item:
+    players-only: "&cNur Spieler können das Item in der Hand prüfen."
+    empty-hand: "&7Halte ein Item in der Haupthand, um es zu prüfen."
+    header: "&6&lItem-Prüfung"
+    item: "&7Item: &f{amount}x {material} &8| &7Überwacht: &f{tracked}"
+    tracked-yes: "&aja"
+    tracked-no: "&7nein"
+    mark: "&7Markierung: &f{state} &8| &7Besitzer: &f{owner}"
+    none: "keiner"
+    sig-details: "&7Details: &f{details}"
+    nested: "&7Verschachtelte überwachte Items: &f{summary}"
+  audit:
+    busy: "&eEine Online-Prüfung läuft bereits."
+    start: "&7Stille Kontostandsprüfung für alle Online-Spieler gestartet..."
+    summary: "&6&lPrüfung fertig &7(geprüft: &f{checked}&7, übersprungen: &f{skipped}&7, auffällig: &c{flagged}&7)"
+    clean: "&aAlle geprüften Online-Spieler stimmen mit dem Verlauf überein."
+    entry: "  &e{player}&7: &c{items}"
+  export:
+    invalid-format: "&cUnbekanntes Format '{format}'. Nutze csv oder json."
+    start: "&7Exportiere Verlauf von &e{player}&7 als {format}..."
+    done: "&a{count} Einträge nach &f{file}&a exportiert."
+    failed: "&cExport fehlgeschlagen: {error}"
+  pause:
+    indefinite: "&eAutomatisches Entfernen pausiert bis &f/adp resume&e."
+    timed: "&eAutomatisches Entfernen für &f{minutes} Minute(n)&e pausiert."
+    invalid-minutes: "&cDie Dauer muss eine ganze Zahl zwischen 1 und 1440 Minuten sein."
+  resume:
+    done: "&aAutomatisches Entfernen fortgesetzt."
+    not-paused: "&7Automatisches Entfernen war nicht pausiert."
   backup:
     invalid-name: "&cDer Dateiname darf keine Pfadtrennzeichen oder '..' enthalten."
     start: "&7Erstelle Live-Sicherung &fbackups/{file}&7..."
@@ -394,10 +457,16 @@ setup:
     - "&a&lAlles erledigt!"
     - "&7Du hast alle wichtigen Einstellungen durchgesehen. Starte &e/adp setup&7 jederzeit erneut oder passe weitere Details in der &fconfig.yml&7 an."
     - "&7Alle gewählten Einstellungen sind sofort aktiv, ein Neustart ist nicht nötig."
+  complete-restart-needed:
+    - "&a&lAlles erledigt!"
+    - "&7Du hast alle wichtigen Einstellungen durchgesehen. Starte &e/adp setup&7 jederzeit erneut oder passe alles in der &fconfig.yml&7 an."
+    - "&eMindestens eine geänderte Einstellung erfordert einen Server-Neustart."
   reminder: "&eNeu bei BetterAntiDupe? Starte die kurze Einrichtung der wichtigsten Optionen. Nichts wird erzwungen."
   reminder-button: "&a&l[/adp setup starten]"
   reminder-resume: "&eDu hast den Einrichtungsassistenten von BetterAntiDupe begonnen, aber noch nicht beendet."
   reminder-resume-button: "&a&l[Fortsetzen]"
+  reminder-dismiss-button: "&7[Nicht mehr erinnern]"
+  dismissed: "&7Okay, Erinnerungen sind aus. Starte &e/adp setup&7 jederzeit."
   usage: "&cNutze &e/adp setup&c, um die Einrichtung zu starten, oder &e/adp setup continue&c, um dort weiterzumachen, wo du pausiert hast."
   player-only: "&cDie Einrichtung läuft im Spiel. Betritt den Server und gib dort &e/adp setup&c ein."
   missing-option: "&cBei dieser Schaltfläche fehlt die Auswahl. Klicke sie in der Einrichtung noch einmal an."
@@ -430,6 +499,20 @@ setup:
     stop-hover: "Die Einrichtung beenden"
     done: "Fertig"
     reminder-hover: "Öffnet den Einrichtungsassistenten"
+    dismiss-hover: "Beendet Erinnerungen an den Rundgang"
+    resume-button: "Fortsetzen"
+    continue: "Weiter"
+    send-test-alert: "Testwarnung senden"
+    send-test-alert-hover: "Führt /adp test alert aus"
+    channels-active: "Aktiv: {channels}"
+    channels-none: "Keine eingerichtet"
+    webhook-input-label: "Discord-Webhook-URL (leer lassen zum Überspringen)"
+    webhook-save: "Speichern & aktivieren"
+    webhook-save-hover: "Prüft und speichert die URL ohne sie zu protokollieren"
+    webhook-disable: "Discord deaktivieren"
+    webhook-invalid: "&cKeine gültige Discord-Webhook-URL (muss mit https://discord.com/api/webhooks/ beginnen)."
+    webhook-chat-hint: "Trage Webhook-URLs aus Sicherheitsgründen in der config.yml ein, nicht im Chat."
+    storage-summary: "{backend} ({tracked} überwachte Item-Typen)"
     not-set: "nicht festgelegt"
     default-suffix: "{value} (Standard)"
     value-no-limit: "Kein Limit"
@@ -507,6 +590,28 @@ setup:
       desc:
         - "Bei einem Neustart kann ein im falschen Moment bewegtes Item doppelt gespeichert werden und beim nächsten Start zweimal existieren. Das vorherige Schließen aller offenen Truhen und Menüs verhindert das."
         - "&aAn&7 = Menüs schließen beim Herunterfahren (kostet nichts). &cAus&7 = sie bleiben bis ganz zum Schluss offen."
+    sensitivity:
+      title: "Wie empfindlich sollen Prüfungen sein?"
+      desc:
+        - "Höhere Empfindlichkeit warnt schon bei kleineren Überschüssen. Ausgewogen passt für die meisten Server und lädt live neu."
+      options:
+        "30": "Entspannt (30)"
+        "50": "Ausgewogen (50)"
+        "70": "Streng (70)"
+    discord-webhook:
+      title: "Discord-Webhook für Warnungen verbinden?"
+      desc:
+        - "Optional: Füge eine Discord-Webhook-URL ein, um Warnungen auch außerhalb des Spiels zu erhalten."
+        - "Die URL wird geprüft und niemals ins Server-Log geschrieben."
+    signed-marks:
+      title: "Eigentumsmarkierungen signieren?"
+      desc:
+        - "Verhindert, dass jemand im Kreativmodus oder per Editor gefälschte Markierungen erstellt. Eine Änderung erfordert einen Neustart."
+    storage-overview:
+      title: "Speicher & überwachte Items"
+      desc:
+        - "BetterAntiDupe nutzt standardmäßig SQLite für einzelne Server und unterstützt Redis für Netzwerke. Ändere storage.backend in der config.yml und starte neu."
+        - "Überwachte Items stehen in der materials.yml neben der config.yml."
     language:
       title: "Welche Sprache sollen Nachrichten verwenden?"
       desc:

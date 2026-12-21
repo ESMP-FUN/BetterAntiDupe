@@ -27,9 +27,12 @@ class SetupTourChat(private val controller: SetupController) : SetupTour {
             view.introLines.forEach { player.sendMessage(it) }
         }
         val line = Chat.line()
-        line.text(Messages.msgFor(player, "setup.ui.chat-header", "step" to "${view.index + 1}", "total" to "${view.total}")).newline()
+        line.text(Messages.msgFor(player, "setup.ui.chat-header", "step" to "${view.displayStep}", "total" to "${view.displayTotal}")).newline()
         line.text("§e§l${view.title}").newline()
         view.descLines.forEach { line.text("§7$it").newline() }
+        if (view.step is SetupStep.DiscordWebhook) {
+            line.text("§7" + Messages.msgFor(player, "setup.ui.webhook-chat-hint")).newline()
+        }
         val colorCode = when (view.currentValueColor) {
             ValueColor.GREEN -> "§a"
             ValueColor.RED -> "§c"
@@ -41,8 +44,21 @@ class SetupTourChat(private val controller: SetupController) : SetupTour {
     }
 
     override fun complete(player: Player) {
+        val restartNeeded = controller.needsRestart(player.uniqueId)
         controller.complete(player.uniqueId)
-        Messages.listFor(player, "setup.complete").forEach { player.sendMessage(it) }
+        val key = if (restartNeeded) "setup.complete-restart-needed" else "setup.complete"
+        Messages.listFor(player, key).forEach { player.sendMessage(it) }
+        if (controller.canSendTestAlert(player)) {
+            player.sendChat(
+                Chat.line()
+                    .clickRunCommand(
+                        "§a[" + Messages.msgFor(player, "setup.ui.send-test-alert") + "]",
+                        "/adp test alert",
+                        Messages.msgFor(player, "setup.ui.send-test-alert-hover")
+                    )
+                    .build()
+            )
+        }
     }
 
     private fun buttons(player: Player, line: Chat.Builder, view: SetupStepView) {
@@ -80,6 +96,13 @@ class SetupTourChat(private val controller: SetupController) : SetupTour {
                     rowWidth += buttonWidth
                 }
             }
+            is SetupStep.DiscordWebhook, is SetupStep.Info -> {
+                line.clickRunCommand(
+                    "§a[" + Messages.msgFor(player, "setup.ui.continue") + "]",
+                    "/adp setup skip $index",
+                    Messages.msgFor(player, "setup.ui.skip-hover")
+                )
+            }
         }
         line.newline()
         if (view.hasBack) {
@@ -89,11 +112,13 @@ class SetupTourChat(private val controller: SetupController) : SetupTour {
                 Messages.msgFor(player, "setup.ui.back-hover")
             ).text("  ")
         }
-        line.clickRunCommand(
-            "§7[" + Messages.msgFor(player, "setup.ui.skip") + "]",
-            "/adp setup skip $index",
-            Messages.msgFor(player, "setup.ui.skip-hover")
-        ).newline()
+        if (view.step is SetupStep.Toggle || view.step is SetupStep.Choice) {
+            line.clickRunCommand(
+                "§7[" + Messages.msgFor(player, "setup.ui.skip") + "]",
+                "/adp setup skip $index",
+                Messages.msgFor(player, "setup.ui.skip-hover")
+            ).newline()
+        }
         line.clickRunCommand(
             "§e[" + Messages.msgFor(player, "setup.ui.pause") + "]",
             "/adp setup pause $index",

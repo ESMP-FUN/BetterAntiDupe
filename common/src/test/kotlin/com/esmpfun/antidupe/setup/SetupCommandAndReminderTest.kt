@@ -105,7 +105,7 @@ class SetupCommandAndReminderTest {
         val backend = DeferredBackend()
         val scheduler = PlatformScheduler(plugin, backend, logger)
         val state = SetupState(dir, logger)
-        val controller = SetupController(plugin, scheduler, state) {}
+        val controller = SetupController(plugin, scheduler, state, onChanged = {})
 
         val dialogCalls = AtomicInteger(0)
         val failingDialog = object : SetupTour {
@@ -124,11 +124,20 @@ class SetupCommandAndReminderTest {
         assertTrue(sent.any { it.contains("Welcome to the BetterAntiDupe setup") })
         assertEquals(0, controller.activeIndex(admin.uniqueId))
 
-        // Pause without index saves current step; pause with no active session reports not-active.
+        // Pause without index saves current step and includes clickable Resume button; pause with no active session reports not-active.
         sent.clear()
         command.execute(admin, listOf("pause"))
         assertEquals(0, state.pausedIndex(admin.uniqueId))
-        assertTrue(sent.any { it.contains("Setup paused") })
+        assertTrue(sent.any { it.contains("Setup paused") && it.contains("[Resume tour]") })
+
+        // Dismiss stops all future reminders permanently.
+        val dir3 = File(dir, "case-dismiss").apply { mkdirs() }
+        val stateDismiss = SetupState(dir3, logger)
+        val ctrlDismiss = SetupController(plugin, scheduler, stateDismiss, onChanged = {})
+        val cmdDismiss = SetupCommand(scheduler, ctrlDismiss, logger, initialDialogTour = null)
+        cmdDismiss.execute(admin, listOf("dismiss"))
+        assertTrue(stateDismiss.dismissed)
+        assertTrue(!stateDismiss.canSendWeeklyReminder(SetupReminderService.WEEK_MS * 10, SetupReminderService.WEEK_MS, SetupReminderService.MAX_REMINDERS))
 
         sent.clear()
         command.execute(admin, listOf("pause"))
@@ -168,7 +177,7 @@ class SetupCommandAndReminderTest {
         val scheduler = PlatformScheduler(plugin, backend, logger)
         val state = SetupState(dir, logger)
         var now = SetupReminderService.WEEK_MS * 2
-        val controller = SetupController(plugin, scheduler, state, clock = { now }) {}
+        val controller = SetupController(plugin, scheduler, state, clock = { now }, onChanged = {})
         val quitCallbacks = mutableListOf<UUID>()
         val service = SetupReminderService(scheduler, controller, clock = { now }) { quitCallbacks.add(it) }
 
@@ -196,12 +205,12 @@ class SetupCommandAndReminderTest {
         service.onPlayerJoin(PlayerJoinEvent(adminA, ""))
         backend.delayed.single().run()
         backend.delayed.clear()
-        assertTrue(sentA.any { it.contains("Carry on") })
+        assertTrue(sentA.any { it.contains("Carry on") && it.contains("Don't remind me") })
 
         // AdminB stops after hitting MAX_REMINDERS -> no paused step, so follow-up button runs /adp setup.
         val dir2 = File(dir, "case2").apply { mkdirs() }
         val stateStop = SetupState(dir2, logger)
-        val ctrlStop = SetupController(plugin, scheduler, stateStop, clock = { now }) {}
+        val ctrlStop = SetupController(plugin, scheduler, stateStop, clock = { now }, onChanged = {})
         val svcStop = SetupReminderService(scheduler, ctrlStop, clock = { now })
         stateStop.touched = true
         stateStop.reminderCount = SetupReminderService.MAX_REMINDERS

@@ -159,7 +159,13 @@ if (delivered > 0) {
 }
 ```
 
-Passing an amount larger than what actually entered the inventory creates extra expected balance that can mask a later dupe of that same amount. If you hand out a shulker box or bundle containing tracked items, record separate grants for its tracked contents. `source` should be a short static plugin or feature label (never raw player input or sensitive data); formatting and control codes are stripped and it is capped at 64 characters. Untracked materials and an amount of `0` are ignored.
+If you hand out a shulker box or bundle containing tracked items, pass the `ItemStack` overload (API level 4) so nested tracked contents are marked and credited automatically, or record separate grants for its tracked contents:
+
+```java
+api.ledger().recordGrant(player.getUniqueId(), deliveredStack, "MyShop");
+```
+
+For multiple materials at once, use `api.ledger().recordGrants(player.getUniqueId(), amountsByMaterial, "MyShop")`. `source` should be a short static plugin or feature label (never raw player input or sensitive data); formatting and control codes are stripped and it is capped at 64 characters. Untracked materials and an amount of `0` are ignored.
 
 </details>
 
@@ -177,7 +183,19 @@ import org.bukkit.inventory.ItemStack;
 api.ledger().recordRemoval(player.getUniqueId(), removedStacks, "MyShop");
 ```
 
-Only items marked as this player's are counted, including items inside shulker boxes, bundles, block containers and MC 26.2+ sulfur cube buckets. `null` and air entries are safely ignored, so `Arrays.asList(inventory.getContents())` works directly. Without this call, the record keeps expecting items the player no longer has, and a later dupe of the same amount would go unnoticed.
+Only items marked as this player's are counted, including items inside shulker boxes, bundles, block containers and MC 26.2+ sulfur cube buckets. `null` and air entries are safely ignored, so `Arrays.asList(inventory.getContents())` works directly. When you only have a material count instead of the removed stacks, use `api.ledger().recordRemoval(player.getUniqueId(), material, amount, "MyShop")` (API level 4). Without this call, the record keeps expecting items the player no longer has, and a later dupe of the same amount would go unnoticed.
+
+</details>
+
+<details>
+
+<summary><strong>You transfer items between two players</strong> (trades, mail, player auctions)</summary>
+
+Use `recordTransfer` (API level 4) to debit the sender, re-mark the stacks for the recipient (including nested containers, bundles and MC 26.2+ sulfur cube buckets), and credit the recipient in one call:
+
+```java
+api.ledger().recordTransfer(sellerId, buyerId, transferredStacks, "MyTrade");
+```
 
 </details>
 
@@ -268,8 +286,8 @@ public void onRemoval(DupeRemovalEvent event) {
 | Event | Thread | Cancellation effect | Key getters |
 | --- | --- | --- | --- |
 | `DupeAlertEvent` | Always async (background worker thread) | Drops alert, webhook, and automatic removal | `getPlayerId()`, `getPlayerName()`, `getMaterial()` (`Material.AIR` when non-item), `getKind()`, `getSeverity()`, `getExcess()`, `getDetails()`, `isAfterUncleanShutdown()` |
-| `DupeBlockedEvent` | Paper/Spigot: main thread. Folia: location's region thread for machine guards; player's entity thread for `HIDDEN_MENU`, `DISCONNECT`, and teleport/world-change `CONTAINER_DESYNC` | Lets that one blocked action through | `getProtection()`, `@Nullable getPlayer()`, `getLocation()` (defensive copy) |
-| `DupeRemovalEvent` | Player's owning thread (main thread outside Folia; entity thread on Folia) | Skips automatic removal for that player/material | `getPlayer()`, `getMaterial()`, `getAmount()`, `getSeverity()` |
+| `DupeBlockedEvent` | Paper/Spigot: main thread. Folia: location's region thread for machine guards; player's entity thread for `HIDDEN_MENU`, `DISCONNECT`, and teleport/world-change `CONTAINER_DESYNC` | Lets that one blocked action through | `getProtection()`, `@Nullable getPlayer()`, `getLocation()` (defensive copy), `getMaterial()` (level 4), `getDetail()` (level 4) |
+| `DupeRemovalEvent` | Player's owning thread (main thread outside Folia; entity thread on Folia) | Skips automatic removal for that player/material (or adjusts amount with `setAmount(int)`) | `getPlayer()`, `getMaterial()`, `getAmount()`, `getOriginalAmount()` (level 4), `setAmount(int)` (level 4), `getSeverity()` |
 
 For `CONTAINER_DESYNC` on Folia, `event.getLocation()` may belong to a different region or world. Check `Bukkit.isOwnedByCurrentRegion(event.getLocation())` before reading blocks there.
 
@@ -283,10 +301,12 @@ For `CONTAINER_DESYNC` on Folia, `event.getLocation()` may belong to a different
 ## API reference
 
 * **`BetterAntiDupeProvider`**: `find()` (returns `Optional<BetterAntiDupeApi>`), `get()` (throws if absent), `isAvailable()`. Call `find()` when needed or refresh on `ServiceRegisterEvent` / `ServiceUnregisterEvent` instead of caching across reloads.
-* **`BetterAntiDupeApi`**: `API_LEVEL` (currently `3`), `apiLevel()`, `pluginVersion()`, `isTracking()`, `ledger()`, `ownership()`, `suspects()`.
+* **`BetterAntiDupeApi`**: `API_LEVEL` (currently `4`), `API_LEVEL_1` through `API_LEVEL_4`, `apiLevel()`, `supports(int)` (runtime capability check), `pluginVersion()`, `isTracking()`, `ledger()`, `ownership()`, `suspects()`. See `com.esmpfun.antidupe.api` Javadoc (`package-info.java`) for the full stability and deprecation policy.
 * **`ItemLedger`**:
   * `isTracked(Material)` and `trackedMaterials()` (unmodifiable snapshot)
-  * `recordGrant(UUID, Material, int, String)` and `recordRemoval(UUID, Collection<@Nullable ItemStack>, String)`
+  * `recordGrant(UUID, Material, int, String)`, `recordGrant(UUID, ItemStack, String)` (level 4, deep-marks tracked items), `recordGrants(UUID, Map<Material, Integer>, String)` (level 4)
+  * `recordRemoval(UUID, Collection<@Nullable ItemStack>, String)` and `recordRemoval(UUID, Material, int, String)` (level 4)
+  * `recordTransfer(UUID, UUID, Collection<@Nullable ItemStack>, String)` (level 4, debit sender, re-mark stacks, credit recipient)
   * `balance(UUID, Material)` and `balances(UUID)` (unmodifiable snapshot), returning `CompletableFuture`s that complete off the main thread
   * `check(Player)` (full check: heals negative records, signs old marks, alerts, updates suspicion, may auto-remove; respects cooldown)
   * `inspect(Player)` (API level 3, read-only check: ignores cooldown and changes nothing)
@@ -297,7 +317,7 @@ For `CONTAINER_DESYNC` on Folia, `event.getLocation()` may belong to a different
   * `AlertKind`: `CARRYING_EXTRA`, `SAME_ITEM_TWICE`, `PICKUP_BEYOND_SOURCE`, `STORED_AWAY_EXTRA`, `STORAGE_SHORTFALL`, `LEFT_CREATIVE`, `RATE_LIMIT`, `FOREIGN_ITEM`, `RECORD_TAMPERED`, `HIDDEN_MENU`, `REVERTED_PLACEMENT`, `FORGED_MARK`, `DISCONNECT_ACTION`
   * `Protection`: `RAIL_DUPER`, `CARPET_DUPER`, `TNT_DUPER`, `GRAVITY_DUPER`, `CONTAINER_DESYNC`, `HIDDEN_MENU`, `REVERTED_PLACEMENT`, `DISCONNECT`, `STRING_DUPER`
   * `Severity`: `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`
-  * `MarkState`: `NONE`, `SIGNED`, `UNSIGNED`, `FORGED`, `OTHER_KEY`
+  * `MarkState`: `NONE`, `SIGNED`, `UNSIGNED`, `FORGED`, `OTHER_KEY`, `RETIRED_KEY`
 
 ## Good to know
 

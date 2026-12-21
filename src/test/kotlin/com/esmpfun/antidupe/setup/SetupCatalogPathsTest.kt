@@ -153,7 +153,11 @@ class SetupCatalogPathsTest {
             "dialog-title", "chat-header", "complete-title", "currently", "on", "off",
             "turn-on", "turn-off", "turn-on-hover", "turn-off-hover", "use-hover",
             "back", "back-hover", "skip", "skip-hover", "pause", "pause-hover",
-            "stop", "stop-hover", "done", "reminder-hover",
+            "stop", "stop-hover", "done", "reminder-hover", "dismiss-hover",
+            "resume-button", "continue", "send-test-alert", "send-test-alert-hover",
+            "channels-active", "channels-none", "webhook-input-label", "webhook-save",
+            "webhook-save-hover", "webhook-disable", "webhook-invalid", "webhook-chat-hint",
+            "storage-summary",
             "not-set", "default-suffix", "value-no-limit", "value-1-item", "value-one-stack",
             "value-four-stacks", "value-items", "value-1-minute", "value-minutes",
             "value-1-second", "value-seconds",
@@ -162,6 +166,7 @@ class SetupCatalogPathsTest {
             listOf(step.titleKey) + ((step as? SetupStep.Choice)?.options?.map { it.labelKey } ?: emptyList())
         } + listOf(
             "setup.reminder", "setup.reminder-button", "setup.reminder-resume", "setup.reminder-resume-button",
+            "setup.reminder-dismiss-button", "setup.dismissed",
             "setup.paused", "setup.stopped", "setup.usage", "setup.player-only", "setup.invalid-step",
             "setup.missing-option", "setup.invalid-action", "setup.invalid-option", "setup.not-active",
             "setup.save-failed", "commands.help.setup-line", "commands.cooldown", "commands.verify.busy",
@@ -169,7 +174,7 @@ class SetupCatalogPathsTest {
             "commands.status.summary", "commands.remove.preview-confirm-console",
         ) + uiKeys
         strings.forEach { key -> assertTrue(messages.isString(key), "messages.yml has no text for '$key'") }
-        val lists = SetupCatalog.steps.map { it.descKey } + listOf("setup.intro", "setup.complete")
+        val lists = SetupCatalog.steps.map { it.descKey } + listOf("setup.intro", "setup.complete", "setup.complete-restart-needed")
         lists.forEach { key -> assertTrue(messages.getStringList(key).isNotEmpty(), "messages.yml has no lines for '$key'") }
     }
 
@@ -313,6 +318,7 @@ class SetupCatalogPathsTest {
                         )
                     }
                 }
+                is SetupStep.DiscordWebhook, is SetupStep.Info -> { /* handled separately */ }
             }
         }
 

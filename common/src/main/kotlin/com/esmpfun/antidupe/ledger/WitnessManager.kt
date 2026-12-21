@@ -17,12 +17,32 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class WitnessManager(
     private val plugin: Plugin?,
-    private val witnessRadius: Double = 48.0,
-    private val verifiedThreshold: Int = 3,
-    private val suspiciousSoloRatio: Double = 0.8,
+    witnessRadius: Double = 48.0,
+    verifiedThreshold: Int = 3,
+    suspiciousSoloRatio: Double = 0.8,
     private val onlinePlayerCount: () -> Int = { Bukkit.getOnlinePlayers().size }
 ) {
-    private val radiusSquared = witnessRadius * witnessRadius
+    private data class Config(
+        val witnessRadius: Double,
+        val radiusSquared: Double,
+        val verifiedThreshold: Int,
+        val suspiciousSoloRatio: Double
+    )
+
+    @Volatile
+    private var config = Config(
+        witnessRadius = witnessRadius,
+        radiusSquared = witnessRadius * witnessRadius,
+        verifiedThreshold = verifiedThreshold,
+        suspiciousSoloRatio = suspiciousSoloRatio
+    )
+
+    fun updateConfig(witnessRadius: Double, verifiedThreshold: Int, suspiciousSoloRatio: Double) {
+        val safeRadius = if (witnessRadius > 0.0 && witnessRadius.isFinite()) witnessRadius else 48.0
+        val safeVerified = verifiedThreshold.coerceAtLeast(1)
+        val safeRatio = if (suspiciousSoloRatio.isFinite()) suspiciousSoloRatio.coerceIn(0.0, 1.0) else 0.8
+        config = Config(safeRadius, safeRadius * safeRadius, safeVerified, safeRatio)
+    }
 
     private val nearbyPlayersMethod: java.lang.reflect.Method? by lazy {
         runCatching { Location::class.java.getMethod("getNearbyPlayers", Double::class.javaPrimitiveType) }.getOrNull()
@@ -33,15 +53,16 @@ class WitnessManager(
         val dx = origin.x - candidate.x
         val dy = origin.y - candidate.y
         val dz = origin.z - candidate.z
-        return dx * dx + dy * dy + dz * dz <= radiusSquared
+        return dx * dx + dy * dy + dz * dz <= config.radiusSquared
     }
 
     @Suppress("UNCHECKED_CAST")
     private fun playersNear(location: Location): Collection<Player> {
+        val radius = config.witnessRadius
         nearbyPlayersMethod?.let { method ->
             try {
                 // Paper supplies a bounding box. Keep the same spherical radius as Spigot.
-                val candidates = method.invoke(location, witnessRadius) as Collection<Player>
+                val candidates = method.invoke(location, radius) as Collection<Player>
                 return candidates.filter { withinRadius(location, it.location) }
             } catch (_: Throwable) {
                 // Fall back to world scan on Spigot or unexpected signature mismatch.
@@ -116,7 +137,7 @@ class WitnessManager(
         val now = System.currentTimeMillis()
 
         val trustLevel = when {
-            witnesses.size >= verifiedThreshold -> TrustLevel.VERIFIED
+            witnesses.size >= config.verifiedThreshold -> TrustLevel.VERIFIED
             witnesses.isNotEmpty() -> TrustLevel.CORROBORATED
             else -> TrustLevel.SOLO
         }
@@ -238,7 +259,7 @@ class WitnessManager(
 
         val soloRatio = soloCount.toDouble() / totalRecent
         val onlinePlayers = onlinePlayerCount()
-        if (soloRatio > suspiciousSoloRatio && onlinePlayers >= 5) {
+        if (soloRatio > config.suspiciousSoloRatio && onlinePlayers >= 5) {
             val percent = (soloRatio * 100).toInt()
             return SuspicionAnalysis(
                 suspicious = true,
@@ -274,7 +295,7 @@ class WitnessManager(
 
     internal fun recordForTest(playerId: UUID, trustLevel: TrustLevel, timestamp: Long = System.currentTimeMillis()) {
         val count = when (trustLevel) {
-            TrustLevel.VERIFIED -> verifiedThreshold
+            TrustLevel.VERIFIED -> config.verifiedThreshold
             TrustLevel.CORROBORATED -> 1
             else -> 0
         }

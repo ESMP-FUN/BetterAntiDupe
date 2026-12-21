@@ -80,6 +80,9 @@ class AdpCommand(
             "stats" -> if (support.requireLedgerPerm(sender, "antidupe.ledger.view")) adminCommands.showStats(sender)
             "diag" -> if (support.requireLedgerPerm(sender, "antidupe.ledger.view")) adminCommands.showDiag(sender, args)
             "backup" -> if (support.requireAdmin(sender)) adminCommands.backup(sender, args.getOrNull(1))
+            "inspect" -> if (support.requireLedgerPerm(sender, "antidupe.ledger.view")) adminCommands.inspectHeld(sender)
+            "pause" -> if (support.requireAdmin(sender)) adminCommands.pauseEnforcement(sender, args.getOrNull(1))
+            "resume" -> if (support.requireAdmin(sender)) adminCommands.resumeEnforcement(sender)
             "marks" -> if (support.requireAdmin(sender)) adminCommands.showMarks(sender, args)
             "fixstacks" -> if (support.requireAdmin(sender)) adminCommands.fixStacks(sender, args.getOrNull(1))
             "test" -> if (support.requireAdmin(sender)) adminCommands.test(sender, args)
@@ -94,8 +97,8 @@ class AdpCommand(
         if (args.size == 1) {
             val subs = mutableListOf<String>()
             if (support.hasAnyLedgerPermission(sender) && chainOfCustody != null) subs.add("ledger")
-            if (sender.hasPermission("antidupe.ledger.view")) subs.addAll(listOf("diag", "stats", "status"))
-            if (sender.hasPermission("antidupe.admin")) subs.addAll(listOf("backup", "fixstacks", "marks", "reload", "test"))
+            if (sender.hasPermission("antidupe.ledger.view")) subs.addAll(listOf("diag", "inspect", "stats", "status"))
+            if (sender.hasPermission("antidupe.admin")) subs.addAll(listOf("backup", "fixstacks", "marks", "pause", "reload", "resume", "test"))
             if (sender.hasPermission("antidupe.admin.update")) subs.add("update")
             if (sender.hasPermission(SetupReminderService.PERMISSION)) subs.add("setup")
             subs.add("help")
@@ -111,6 +114,9 @@ class AdpCommand(
         }
         if (args.size == 2 && args[0].lowercase() == "diag" && sender.hasPermission("antidupe.ledger.view")) {
             return listOf("hoppers").filter { it.startsWith(args[1].lowercase()) }
+        }
+        if (args.size == 2 && args[0].lowercase() == "pause" && sender.hasPermission("antidupe.admin")) {
+            return listOf("5", "15", "30", "60").filter { it.startsWith(args[1]) }
         }
         if (args[0].lowercase() == "marks" && sender.hasPermission("antidupe.admin")) {
             val coc = chainOfCustody

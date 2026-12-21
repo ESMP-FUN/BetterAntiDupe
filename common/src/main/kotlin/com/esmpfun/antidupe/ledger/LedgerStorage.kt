@@ -61,7 +61,9 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
 
     /**
      * Serializes tip reading, entry building, and writing for one player. Shared backends override
-     * this with a cross-process compare-and-swap so concurrent servers cannot fork a chain.
+     * this with a cross-process compare-and-swap (or, for future RDBMS backends such as
+     * MariaDB/MySQL/PostgreSQL, a transaction locking the player tip row with
+     * `SELECT ... FOR UPDATE`) so concurrent servers cannot fork a chain.
      */
     protected open suspend fun appendLocked(
         player: UUID,
@@ -287,6 +289,14 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     abstract fun close()
 
     /**
+     * Asynchronous shutdown hook for backends that drain a connection pool (such as future
+     * HikariCP-backed MariaDB/MySQL/PostgreSQL implementations). Defaults to [close].
+     */
+    open suspend fun closeAsync() {
+        close()
+    }
+
+    /**
      * Single-pass chain verifier so large histories can be checked batch by batch without
      * holding a player's entire ledger in memory at once.
      */
@@ -486,11 +496,34 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     }
 
     /**
-     * A player's entries oldest first. Backends must order by a monotonic insertion key (SQLite
-     * rowid, Redis and Memory list order), not timestamp, or same-millisecond bursts read as
-     * chain breaks.
+     * A player's entries oldest first. Backends must order by a monotonic insertion sequence
+     * (SQLite `rowid`, Redis and Memory list order, or `seq BIGINT AUTO_INCREMENT` / `IDENTITY`
+     * on future RDBMS backends), never timestamp alone, or same-millisecond bursts read as chain
+     * breaks.
      */
     protected abstract suspend fun getPlayerChainOrdered(player: UUID): List<LedgerEntry>
+
+    /**
+     * Streams a player's entries oldest first without requiring the entire chain to sit in memory
+     * at once. Backends with large tables or keyspaces should override this to iterate in bounded
+     * batches ordered by their monotonic insertion sequence (`rowid` / `seq BIGINT`).
+     *
+     * When [afterResetOnly] is true, backends may begin at the player's most recent
+     * [LedgerAction.CHAIN_RESET] marker rather than scanning pre-reset history.
+     */
+    protected open suspend fun forEachPlayerChainEntry(
+        player: UUID,
+        afterResetOnly: Boolean = false,
+        consumer: suspend (LedgerEntry) -> Unit
+    ) {
+        val entries = getPlayerChainOrdered(player)
+        val start = if (afterResetOnly) {
+            entries.indexOfLast { it.isChainReset() }.coerceAtLeast(0)
+        } else 0
+        for (i in start until entries.size) {
+            consumer(entries[i])
+        }
+    }
 
     companion object {
         private const val SEED_RUNNING = 1
@@ -520,62 +553,8 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         fun countsTowardRate(entry: LedgerEntry): Boolean =
             entry.quantity > 0 && entry.action !in NOT_ACQUISITIONS
 
-        suspend fun create(plugin: JavaPlugin): LedgerStorage {
-            val backend = (plugin.config.getString("storage.backend", "SQLITE") ?: "SQLITE").uppercase()
-            val logger = plugin.logger
-            return when (backend) {
-                "REDIS" -> {
-                    val host = plugin.config.getString("redis.host", "localhost") ?: "localhost"
-                    val port = plugin.config.getInt("redis.port", 6379)
-                    if (port !in 1..65535) {
-                        logger.severe("[Ledger] Invalid redis.port ($port) in config.yml. Must be between 1 and 65535.")
-                        logger.severe("[Ledger] The plugin will not fall back to a default port or local file.")
-                        throw IllegalArgumentException("Invalid redis.port ($port): must be between 1 and 65535")
-                    }
-                    val pw = plugin.config.getString("redis.password", "")
-                    // Older configs carry both keys, but only ledger.redis_database was ever
-                    // read, so it must keep winning or those servers silently change database.
-                    val hasLegacyDb = plugin.config.contains("ledger.redis_database")
-                    if (hasLegacyDb) {
-                        logger.warning("[Ledger] Using legacy setting ledger.redis_database instead of redis.database. Move the number to redis.database and remove ledger.redis_database from config.yml.")
-                    }
-                    val db = (if (hasLegacyDb)
-                        plugin.config.getInt("ledger.redis_database", 1)
-                    else plugin.config.getInt("redis.database", 1)).coerceAtLeast(0)
-                    val timeout = plugin.config.getLong("redis.timeout", 10L).coerceAtLeast(1L)
-                    val tls = plugin.config.getBoolean("redis.tls", false)
-                    val keyPrefix = plugin.config.getString("redis.key_prefix", "") ?: ""
-                    val pubSubSync = plugin.config.getBoolean("redis.pubsub_sync", true)
-                    try {
-                        RedisLedgerStorage.create(
-                            host, port, pw, db, timeout, logger,
-                            username = plugin.config.getString("redis.username", ""),
-                            tls = tls,
-                            keyPrefix = keyPrefix,
-                            pubSubSync = pubSubSync
-                        )
-                    } catch (e: Exception) {
-                        classifyRedisError(e, host, port, db, tls).forEach { logger.severe(it) }
-                        logger.severe("[Ledger] The plugin will not fall back to its own file, because that would quietly split your records across servers.")
-                        throw e
-                    }
-                }
-                "MEMORY" -> MemoryLedgerStorage(logger)
-                "SQLITE" -> createSqlite(plugin, logger)
-                else -> {
-                    logger.severe("[Ledger] Unknown storage.backend '$backend' in config.yml. Valid values are SQLITE, REDIS, or MEMORY.")
-                    logger.severe("[Ledger] Refusing to fall back to SQLITE automatically. Fix storage.backend and restart.")
-                    throw IllegalArgumentException("Unknown storage.backend '$backend'")
-                }
-            }
-        }
-
-        private suspend fun createSqlite(plugin: JavaPlugin, logger: Logger): LedgerStorage = try {
-            SqliteLedgerStorage.create(plugin, logger)
-        } catch (e: Exception) {
-            classifySqliteError(e, plugin.dataFolder.absolutePath).forEach { logger.severe(it) }
-            throw e
-        }
+        suspend fun create(plugin: JavaPlugin): LedgerStorage =
+            LedgerStorageFactory.create(StorageConfig.fromPlugin(plugin), plugin.logger)
 
         internal fun classifyRedisError(
             e: Throwable,

@@ -46,8 +46,17 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
             name = "history",
             permission = "antidupe.ledger.view",
             execute = { sender, coc, args ->
-                if (args.size < 2) support.usage(sender, "/adp ledger history <player> [filter]")
-                else ledgerHistory(sender, coc, args[1], args.getOrNull(2))
+                if (args.size < 2) support.usage(sender, "/adp ledger history <player> [filter] [page]")
+                else {
+                    val arg2 = args.getOrNull(2)
+                    val arg2AsPage = arg2?.toIntOrNull()?.takeIf { it >= 1 }
+                    if (arg2AsPage != null && args.size == 3) {
+                        ledgerHistory(sender, coc, args[1], filterRaw = null, page = arg2AsPage)
+                    } else {
+                        val page = args.getOrNull(3)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                        ledgerHistory(sender, coc, args[1], filterRaw = arg2, page = page)
+                    }
+                }
             },
             tabComplete = { sender, _, args ->
                 when (args.size) {
@@ -72,17 +81,38 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
         LedgerSubcommand(
             name = "suspects",
             permission = "antidupe.ledger.view",
-            execute = { sender, coc, _ -> ledgerSuspects(sender, coc) }
+            execute = { sender, coc, args ->
+                val page = args.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                ledgerSuspects(sender, coc, page)
+            }
         ),
         LedgerSubcommand(
             name = "stash",
             permission = "antidupe.ledger.view",
             execute = { sender, coc, args ->
-                if (args.size < 2) support.usage(sender, "/adp ledger stash <player>")
-                else ledgerStash(sender, coc, args[1])
+                if (args.size < 2) support.usage(sender, "/adp ledger stash <player> [page]")
+                else {
+                    val page = args.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    ledgerStash(sender, coc, args[1], page)
+                }
             },
             tabComplete = { sender, _, args ->
                 if (args.size == 3) support.suspectAndOnlineNames(sender, args[2]) else emptyList()
+            }
+        ),
+        LedgerSubcommand(
+            name = "export",
+            permission = "antidupe.ledger.view",
+            execute = { sender, coc, args ->
+                if (args.size < 2) support.usage(sender, "/adp ledger export <player> [csv|json]")
+                else ledgerExport(sender, coc, args[1], args.getOrNull(2))
+            },
+            tabComplete = { sender, _, args ->
+                when (args.size) {
+                    3 -> support.suspectAndOnlineNames(sender, args[2])
+                    4 -> listOf("csv", "json").filter { it.startsWith(args[3].lowercase()) }
+                    else -> emptyList()
+                }
             }
         ),
         LedgerSubcommand(
@@ -153,7 +183,8 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                     line.contains("/adp ledger reconcile") ||
                         line.contains("/adp ledger confirm") ||
                         line.contains("/adp ledger clear") ||
-                        line.contains("/adp ledger accept") -> canManage
+                        line.contains("/adp ledger accept") ||
+                        line.contains("/adp ledger audit") -> canManage
                     line.contains("/adp ledger remove") ||
                         line.contains("/adp ledger restore") -> canRemove
                     line.contains("/adp ledger verify") -> canVerify
@@ -166,7 +197,17 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
     }
 
     private fun modeLabel(sender: CommandSender): String {
-        val settings = support.enforcement()?.settings
+        val service = support.enforcement()
+        if (service != null && service.isPaused()) {
+            val remainingMs = service.pauseRemainingMs()
+            return if (remainingMs == null || remainingMs == Long.MAX_VALUE) {
+                Messages.msgFor(sender, "commands.status.mode-paused")
+            } else {
+                val mins = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+                Messages.msgFor(sender, "commands.status.mode-paused-timed", "minutes" to mins)
+            }
+        }
+        val settings = service?.settings
         val shadow = settings?.shadowMode ?: support.plugin.config.getBoolean("shadow_mode", true)
         val autoDelete = settings?.autoDelete ?: support.plugin.config.getBoolean("auto_delete_dupes", false)
         val key = when {
@@ -245,26 +286,70 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
         }
     }
 
-    private fun ledgerHistory(sender: CommandSender, coc: ChainOfCustody, playerName: String, filterRaw: String? = null) {
+    private fun sendPaginationFooter(
+        sender: CommandSender,
+        page: Int,
+        hasNext: Boolean,
+        commandForPage: (Int) -> String
+    ) {
+        if (page <= 1 && !hasNext) return
+        if (sender is Player) {
+            val line = Chat.line()
+            if (page > 1) {
+                line.clickRunCommand(
+                    Messages.msgFor(sender, "commands.pagination.prev"),
+                    commandForPage(page - 1),
+                    Messages.msgFor(sender, "commands.pagination.prev-hover", "page" to (page - 1))
+                ).text(" ")
+            }
+            line.text(Messages.msgFor(sender, "commands.pagination.page", "page" to page))
+            if (hasNext) {
+                line.text(" ").clickRunCommand(
+                    Messages.msgFor(sender, "commands.pagination.next"),
+                    commandForPage(page + 1),
+                    Messages.msgFor(sender, "commands.pagination.next-hover", "page" to (page + 1))
+                )
+            }
+            sender.sendChat(line.build())
+        } else {
+            val hint = if (hasNext) commandForPage(page + 1) else commandForPage(page - 1)
+            sender.sendMessage(Messages.msgFor(sender, "commands.pagination.page-console", "page" to page, "command" to hint))
+        }
+    }
+
+    private fun ledgerHistory(
+        sender: CommandSender,
+        coc: ChainOfCustody,
+        playerName: String,
+        filterRaw: String? = null,
+        page: Int = 1
+    ) {
         val filter = filterRaw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val pageSize = 15
+        val offset = (page - 1) * pageSize
         support.resolvePlayer(playerName, sender) { uuid, resolvedName ->
             support.launchReplying(sender) {
-                val limit = if (filter != null) 100 else 15
-                val rawHistory = coc.getPlayerHistory(uuid, limit = limit)
-                val history = if (filter == null) rawHistory else rawHistory.filter { entry ->
-                    val note = entry.metadata.notes.orEmpty().lowercase()
-                    val action = entry.action.name.lowercase()
-                    when (filter) {
-                        "plugin" -> note.contains("plugin") || note.contains("source=") || note.contains("via=") || note.contains("system_grant:")
-                        "grant" -> note.contains("system_grant") || action == "admin_give"
-                        "container" -> action.startsWith("container_") || action.startsWith("frame_") || action.startsWith("entity_")
-                        "hopper" -> action == "hopper_transfer" || note.contains("hopper")
-                        "creative" -> action == "left_creative"
-                        "reconcile" -> action == "reconcile"
-                        "dupe" -> note.contains("enforced_removal") || note.contains("washed_surplus") || action == "reconcile"
-                        else -> action.contains(filter) || note.contains(filter) || entry.material.name.lowercase().contains(filter)
+                val (history, hasNext) = if (filter == null) {
+                    val rows = coc.getPlayerHistory(uuid, limit = pageSize + 1, offset = offset)
+                    rows.take(pageSize) to (rows.size > pageSize)
+                } else {
+                    val rawHistory = coc.getPlayerHistory(uuid, limit = 500, offset = 0)
+                    val matched = rawHistory.filter { entry ->
+                        val note = entry.metadata.notes.orEmpty().lowercase()
+                        val action = entry.action.name.lowercase()
+                        when (filter) {
+                            "plugin" -> note.contains("plugin") || note.contains("source=") || note.contains("via=") || note.contains("system_grant:")
+                            "grant" -> note.contains("system_grant") || action == "admin_give"
+                            "container" -> action.startsWith("container_") || action.startsWith("frame_") || action.startsWith("entity_")
+                            "hopper" -> action == "hopper_transfer" || note.contains("hopper")
+                            "creative" -> action == "left_creative"
+                            "reconcile" -> action == "reconcile"
+                            "dupe" -> note.contains("enforced_removal") || note.contains("washed_surplus") || action == "reconcile"
+                            else -> action.contains(filter) || note.contains(filter) || entry.material.name.lowercase().contains(filter)
+                        }
                     }
-                }.take(15)
+                    matched.drop(offset).take(pageSize) to (matched.size > offset + pageSize)
+                }
                 support.scheduler.runMain(Runnable {
                     if (history.isEmpty()) {
                         val key = if (filter != null) "commands.history.filter-none" else "commands.history.none"
@@ -284,6 +369,10 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                         sender.sendMessage(Messages.msgFor(sender, "commands.history.line",
                             "time" to time, "action" to support.actionLabel(sender, entry.action), "qty" to qty,
                             "material" to entry.material.name, "witness" to witness) + attribution)
+                    }
+                    sendPaginationFooter(sender, page, hasNext) { targetPage ->
+                        if (filter != null) "/adp ledger history $resolvedName $filter $targetPage"
+                        else "/adp ledger history $resolvedName $targetPage"
                     }
                 })
             }
@@ -311,7 +400,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
         }
     }
 
-    private fun ledgerSuspects(sender: CommandSender, coc: ChainOfCustody) {
+    private fun ledgerSuspects(sender: CommandSender, coc: ChainOfCustody, page: Int = 1) {
         val suspects = coc.getSuspects()
         val suspectsById = suspects.associateBy { it.playerId }
         val verdicts = coc.allSuspicionRecords().associateBy { it.playerId }
@@ -323,6 +412,8 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
             sender.sendMessage(Messages.msgFor(sender, "commands.suspects.none"))
             return
         }
+        val pageSize = 10
+        val offset = (page - 1) * pageSize
         sender.sendMessage(Messages.msgFor(sender, "commands.suspects.header", "count" to allIds.size))
         sender.sendMessage(Messages.msgFor(sender, "commands.suspects.legend"))
         val orderedIds = allIds.sortedWith(
@@ -330,7 +421,10 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                 .thenByDescending { suspectsById[it]?.violationCount ?: 0 }
                 .thenByDescending { verdicts[it]?.floor ?: 0.0 }
         )
-        for (id in orderedIds) {
+        val slice = orderedIds.drop(offset).take(pageSize)
+        val hasNext = orderedIds.size > offset + pageSize
+        val canManage = sender.hasPermission("antidupe.ledger.manage")
+        for (id in slice) {
             val s = suspectsById[id]
             val rec = verdicts[id]
             val playerName = s?.playerName
@@ -350,9 +444,44 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
             } else if (rec != null && rec.floor > 0.0) {
                 Messages.msgFor(sender, "commands.suspects.verdict-floor", "floor" to rec.floor.toInt())
             } else ""
-            sender.sendMessage(Messages.msgFor(sender, "commands.suspects.entry",
-                "player" to playerName, "violations" to violations) + topSuffix + verdictSuffix)
+            val baseText = Messages.msgFor(sender, "commands.suspects.entry",
+                "player" to playerName, "violations" to violations) + topSuffix + verdictSuffix
+            if (sender is Player) {
+                val row = Chat.line().text(baseText).text(" ")
+                    .clickRunCommand(
+                        Messages.msgFor(sender, "alerts.buttons.history"),
+                        "/adp ledger history $playerName",
+                        Messages.msgFor(sender, "alerts.buttons.history-hover", "player" to playerName)
+                    )
+                    .text(" ")
+                    .clickRunCommand(
+                        Messages.msgFor(sender, "alerts.buttons.stash"),
+                        "/adp ledger stash $playerName",
+                        Messages.msgFor(sender, "alerts.buttons.stash-hover", "player" to playerName)
+                    )
+                if (canManage) {
+                    row.text(" ").clickRunCommand(
+                        Messages.msgFor(sender, "commands.buttons.reconcile"),
+                        "/adp ledger reconcile $playerName",
+                        Messages.msgFor(sender, "commands.buttons.reconcile-hover", "player" to playerName)
+                    )
+                    row.text(" ").clickRunCommand(
+                        Messages.msgFor(sender, "commands.buttons.clear"),
+                        "/adp ledger clear $playerName",
+                        Messages.msgFor(sender, "commands.buttons.clear-hover", "player" to playerName)
+                    )
+                    row.text(" ").clickRunCommand(
+                        Messages.msgFor(sender, "commands.buttons.confirm"),
+                        "/adp ledger confirm $playerName",
+                        Messages.msgFor(sender, "commands.buttons.confirm-hover", "player" to playerName)
+                    )
+                }
+                sender.sendChat(row.build())
+            } else {
+                sender.sendMessage(baseText)
+            }
         }
+        sendPaginationFooter(sender, page, hasNext) { targetPage -> "/adp ledger suspects $targetPage" }
         sender.sendMessage(Messages.msgFor(sender, "commands.suspects.hint"))
     }
 
@@ -405,11 +534,13 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
             "reason" to m.reason, "stacks" to record.items.size))
     }
 
-    private fun ledgerStash(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
+    private fun ledgerStash(sender: CommandSender, coc: ChainOfCustody, playerName: String, page: Int = 1) {
         if (!support.allowExpensiveAction(sender, "stash")) return
+        val pageSize = 20
+        val offset = (page - 1) * pageSize
         support.resolvePlayer(playerName, sender) { uuid, resolvedName ->
             support.launchReplying(sender) {
-                val stashes = coc.getPlayerStashes(uuid, limit = 20)
+                val (stashes, hasNext) = coc.getPlayerStashesPage(uuid, limit = pageSize, offset = offset)
                 support.scheduler.runMain(Runnable {
                     if (stashes.isEmpty()) {
                         sender.sendMessage(Messages.msgFor(sender, "commands.stash.none", "player" to resolvedName))
@@ -445,7 +576,117 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                             sender.sendMessage(prefix + Messages.msgFor(sender, "commands.stash.location-unknown"))
                         }
                     }
+                    sendPaginationFooter(sender, page, hasNext) { targetPage -> "/adp ledger stash $resolvedName $targetPage" }
                 })
+            }
+        }
+    }
+
+    internal fun sanitizeCsvCell(raw: String): String {
+        val guarded = if (raw.isNotEmpty() && raw[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) {
+            "'$raw"
+        } else raw
+        val escaped = guarded.replace("\"", "\"\"")
+        return "\"$escaped\""
+    }
+
+    private fun ledgerExport(sender: CommandSender, coc: ChainOfCustody, playerName: String, formatArg: String?) {
+        if (!support.allowExpensiveAction(sender, "export")) return
+        val format = (formatArg?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }) ?: "csv"
+        if (format != "csv" && format != "json") {
+            sender.sendMessage(Messages.msgFor(sender, "commands.export.invalid-format", "format" to format))
+            return
+        }
+        support.resolvePlayer(playerName, sender) { uuid, resolvedName ->
+            sender.sendMessage(Messages.msgFor(sender, "commands.export.start", "player" to resolvedName, "format" to format))
+            support.launchReplying(sender) {
+                val entries = coc.getPlayerHistory(uuid, limit = 10_000, offset = 0)
+                val balances = coc.getAllBalances(uuid).filterKeys { it != Material.AIR }
+                val exportsDir = java.io.File(support.plugin.dataFolder, "exports").apply { mkdirs() }
+                val safeName = resolvedName.replace(Regex("[^A-Za-z0-9_-]"), "_").ifEmpty { uuid.toString().take(8) }
+                val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+                val fileName = "ledger-$safeName-$stamp.$format"
+                val target = java.io.File(exportsDir, fileName)
+                if (!target.canonicalFile.toPath().startsWith(exportsDir.canonicalFile.toPath())) {
+                    support.scheduler.runMain(Runnable {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.export.failed", "error" to "invalid export path"))
+                    })
+                    return@launchReplying
+                }
+                val content = if (format == "csv") {
+                    buildString {
+                        appendLine("id,timestamp,action,material,quantity,world,x,y,z,container_type,container_location,witness_count,notes,prev_hash,hash")
+                        for (e in entries) {
+                            val m = e.metadata
+                            appendLine(
+                                listOf(
+                                    e.id.toString(),
+                                    e.timestamp.toString(),
+                                    e.action.name,
+                                    e.material.name,
+                                    e.quantity.toString(),
+                                    m.worldName.orEmpty(),
+                                    m.x?.toString().orEmpty(),
+                                    m.y?.toString().orEmpty(),
+                                    m.z?.toString().orEmpty(),
+                                    m.containerType.orEmpty(),
+                                    m.containerLocation.orEmpty(),
+                                    m.witnessCount?.toString().orEmpty(),
+                                    m.notes.orEmpty(),
+                                    e.prevHash.orEmpty(),
+                                    e.hash
+                                ).joinToString(",") { sanitizeCsvCell(it) }
+                            )
+                        }
+                    }
+                } else {
+                    val root = org.json.JSONObject()
+                    root.put("playerUuid", uuid.toString())
+                    root.put("playerName", resolvedName)
+                    root.put("exportedAt", System.currentTimeMillis())
+                    val balObj = org.json.JSONObject()
+                    balances.forEach { (mat, qty) -> balObj.put(mat.name, qty) }
+                    root.put("balances", balObj)
+                    val arr = org.json.JSONArray()
+                    for (e in entries) {
+                        val m = e.metadata
+                        arr.put(
+                            org.json.JSONObject()
+                                .put("id", e.id.toString())
+                                .put("timestamp", e.timestamp)
+                                .put("action", e.action.name)
+                                .put("material", e.material.name)
+                                .put("quantity", e.quantity)
+                                .put("world", m.worldName)
+                                .put("x", m.x)
+                                .put("y", m.y)
+                                .put("z", m.z)
+                                .put("containerType", m.containerType)
+                                .put("containerLocation", m.containerLocation)
+                                .put("witnessCount", m.witnessCount)
+                                .put("notes", m.notes)
+                                .put("prevHash", e.prevHash)
+                                .put("hash", e.hash)
+                        )
+                    }
+                    root.put("entries", arr)
+                    root.toString(2)
+                }
+                try {
+                    target.writeText(content, Charsets.UTF_8)
+                    support.scheduler.runMain(Runnable {
+                        sender.sendMessage(
+                            Messages.msgFor(
+                                sender, "commands.export.done",
+                                "count" to entries.size, "file" to "exports/$fileName"
+                            )
+                        )
+                    })
+                } catch (e: Exception) {
+                    support.scheduler.runMain(Runnable {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.export.failed", "error" to (e.message ?: "io error")))
+                    })
+                }
             }
         }
     }

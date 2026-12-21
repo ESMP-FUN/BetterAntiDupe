@@ -18,9 +18,15 @@ import org.bukkit.entity.Player
 object ApiEvents {
 
     /** True when another plugin asked the protection to step aside this once. */
-    fun stepAside(protection: Protection, player: Player?, location: Location): Boolean {
+    fun stepAside(
+        protection: Protection,
+        player: Player?,
+        location: Location,
+        material: Material? = null,
+        detail: String? = null
+    ): Boolean {
         if (DupeBlockedEvent.getHandlerList().registeredListeners.isEmpty()) return false
-        val event = DupeBlockedEvent(protection, player, location)
+        val event = DupeBlockedEvent(protection, player, location, material, detail)
         Bukkit.getPluginManager().callEvent(event)
         return event.isCancelled
     }
@@ -42,12 +48,21 @@ object ApiEvents {
         }
     }
 
-    /** Runs on the player's thread. Returns false when another plugin cancelled the removal. */
-    fun removalAllowed(player: Player, material: Material, amount: Int, severity: Severity): Boolean {
-        if (DupeRemovalEvent.getHandlerList().registeredListeners.isEmpty()) return true
+    /** Runs on the player's thread. Returns false when another plugin cancelled the removal or set amount to 0. */
+    fun removalAllowed(player: Player, material: Material, amount: Int, severity: Severity): Boolean =
+        resolveRemovalAmount(player, material, amount, severity) > 0
+
+    /**
+     * Runs on the player's thread. Returns how many items may be removed after listeners run
+     * (0 if cancelled or lowered to 0, clamped to 0..[amount]).
+     */
+    fun resolveRemovalAmount(player: Player, material: Material, amount: Int, severity: Severity): Int {
+        if (amount <= 0) return 0
+        if (DupeRemovalEvent.getHandlerList().registeredListeners.isEmpty()) return amount
         val event = DupeRemovalEvent(player, material, amount, severity.toApi())
         Bukkit.getPluginManager().callEvent(event)
-        return !event.isCancelled
+        if (event.isCancelled) return 0
+        return event.amount.coerceIn(0, amount)
     }
 
     fun kindOf(alert: DupeAlert): AlertKind = when (alert.messageKey) {

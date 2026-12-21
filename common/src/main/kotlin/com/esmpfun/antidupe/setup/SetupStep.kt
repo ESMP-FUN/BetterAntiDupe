@@ -9,6 +9,9 @@ import org.bukkit.command.CommandSender
 sealed class SetupStep {
     abstract val id: String
     abstract val configPath: String
+    open val restartRequired: Boolean = false
+    open val skipWhen: ((SetupController) -> Boolean)? = null
+    open val redactInAuditLog: Boolean = false
 
     val titleKey: String get() = "setup.steps.$id.title"
     val descKey: String get() = "setup.steps.$id.desc"
@@ -18,6 +21,8 @@ sealed class SetupStep {
         override val id: String,
         override val configPath: String,
         val default: Boolean,
+        override val restartRequired: Boolean = false,
+        override val skipWhen: ((SetupController) -> Boolean)? = null,
     ) : SetupStep()
 
     /** A pick-one setting. Skip keeps the current value. */
@@ -28,6 +33,27 @@ sealed class SetupStep {
         val options: List<ChoiceOption>,
         /** Turns the stored value into the "Currently: ..." text. */
         val formatCurrent: ((CommandSender?, Any?) -> String)? = null,
+        override val restartRequired: Boolean = false,
+        override val skipWhen: ((SetupController) -> Boolean)? = null,
+    ) : SetupStep()
+
+    /**
+     * Optional Discord webhook configuration. On Paper Dialogs this renders a text input field so
+     * webhook URLs never appear in chat or command logs; in chat mode it stays read-only.
+     */
+    class DiscordWebhook(
+        override val id: String,
+        override val configPath: String,
+        val enabledPath: String,
+    ) : SetupStep() {
+        override val redactInAuditLog: Boolean = true
+    }
+
+    /** A read-only informational step (for example storage backend and tracked item summary). */
+    class Info(
+        override val id: String,
+        override val configPath: String,
+        val formatCurrent: (CommandSender?, SetupController) -> String,
     ) : SetupStep()
 }
 

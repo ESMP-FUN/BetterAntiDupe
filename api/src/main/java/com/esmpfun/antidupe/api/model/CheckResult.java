@@ -12,6 +12,7 @@ import org.jspecify.annotations.Nullable;
  * @param skipped    true when the check could not run right now, see {@code skipReason}
  * @param skipReason why it was skipped, in English, or null when it ran
  * @param extra      every kind of item the player held more of than the record explains
+ * @since API level 1
  */
 public record CheckResult(
     UUID player,

@@ -1,4 +1,11 @@
+blank_issues_enabled: false
 contact_links:
   - name: Report a dupe or security problem privately
     url: https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new
     about: For dupes the plugin misses or ways around its protections. Kept private until a fix is out.
+  - name: Troubleshooting guide
+    url: https://esmp-fun.gitbook.io/plugins/better-anti-dupe/help/troubleshooting
+    about: Fixes for common startup, alert, command, and plugin-compatibility questions.
+  - name: FAQ and documentation
+    url: https://esmp-fun.gitbook.io/plugins/better-anti-dupe
+    about: Full setup guide, settings reference, commands, and developer API docs.

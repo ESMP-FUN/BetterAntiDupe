@@ -196,7 +196,7 @@ class DuperPreventionListener(
         for (dx in -1..1) for (dy in -1..1) for (dz in -1..1) {
             val until = dropSuppressUntil[keyOf(block.world.name, block.x + dx, block.y + dy, block.z + dz)]
             if (until == null || until < now) continue
-            if (ApiEvents.stepAside(vector.protection, null, event.location)) return
+            if (ApiEvents.stepAside(vector.protection, null, event.location, type, "duplicated-drop")) return
             event.isCancelled = true
             logBlocked(vector, block, "Removed duplicated drop")
             return
@@ -207,7 +207,7 @@ class DuperPreventionListener(
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onPistonExtend(event: BlockPistonExtendEvent) {
         val (vector, tnt) = dupeVector(event.blocks) ?: return
-        if (ApiEvents.stepAside(vector.protection, null, tnt.location)) return
+        if (ApiEvents.stepAside(vector.protection, null, tnt.location, tnt.type, "piston-extend")) return
         event.isCancelled = true
         logBlocked(vector, tnt)
     }
@@ -215,7 +215,7 @@ class DuperPreventionListener(
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onPistonRetract(event: BlockPistonRetractEvent) {
         val (vector, tnt) = dupeVector(event.blocks) ?: return
-        if (ApiEvents.stepAside(vector.protection, null, tnt.location)) return
+        if (ApiEvents.stepAside(vector.protection, null, tnt.location, tnt.type, "piston-retract")) return
         event.isCancelled = true
         logBlocked(vector, tnt)
     }
@@ -241,7 +241,7 @@ class DuperPreventionListener(
         if (!preventString) return
         val to = event.toBlock
         if (!isStringDuperTarget(to)) return
-        if (ApiEvents.stepAside(BlockVector.STRING.protection, null, to.location)) return
+        if (ApiEvents.stepAside(BlockVector.STRING.protection, null, to.location, to.type, "liquid-flow")) return
         event.isCancelled = true
         logBlocked(BlockVector.STRING, to, "Cancelled liquid flow into disarmed tripwire")
     }
@@ -451,7 +451,7 @@ class DuperPreventionListener(
         val containerLoc = openContainerLocation(event.player.openInventory.topInventory) ?: return
         val sameWorld = containerLoc.world != null && containerLoc.world == to.world
         if (sameWorld && containerLoc.distanceSquared(to) <= 256.0) return
-        if (ApiEvents.stepAside(Protection.CONTAINER_DESYNC, event.player, containerLoc)) return
+        if (ApiEvents.stepAside(Protection.CONTAINER_DESYNC, event.player, containerLoc, null, "container=${event.player.openInventory.topInventory.type.name},reason=${DesyncReason.TELEPORT.key}")) return
         closeViewer(event.player)
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("container_desync", DesyncReason.TELEPORT.key)
         if (logThrottle.allow("desync|tp|${event.player.uniqueId}")) {
@@ -465,7 +465,7 @@ class DuperPreventionListener(
         if (!preventContainerDesync) return
         val containerLoc = openContainerLocation(event.player.openInventory.topInventory) ?: return
         if (containerLoc.world == event.player.world) return
-        if (ApiEvents.stepAside(Protection.CONTAINER_DESYNC, event.player, containerLoc)) return
+        if (ApiEvents.stepAside(Protection.CONTAINER_DESYNC, event.player, containerLoc, null, "container=${event.player.openInventory.topInventory.type.name},reason=${DesyncReason.WORLD_CHANGE.key}")) return
         closeViewer(event.player)
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("container_desync", DesyncReason.WORLD_CHANGE.key)
         if (logThrottle.allow("desync|world|${event.player.uniqueId}")) {
@@ -503,7 +503,7 @@ class DuperPreventionListener(
         for (viewer in viewers) {
             if (scheduler.isFolia && !scheduler.isOwnedByCurrentRegion(viewer)) {
                 scheduler.runForEntity(viewer, Runnable {
-                    if (ApiEvents.stepAside(Protection.CONTAINER_DESYNC, viewer as? Player, loc)) return@Runnable
+                    if (ApiEvents.stepAside(Protection.CONTAINER_DESYNC, viewer as? Player, loc, null, "reason=${reason.key}")) return@Runnable
                     viewer.closeInventory()
                     untrackViewer(viewer.uniqueId)
                     com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("container_desync", reason.key)
@@ -512,7 +512,7 @@ class DuperPreventionListener(
                     }
                 })
             } else {
-                if (ApiEvents.stepAside(Protection.CONTAINER_DESYNC, viewer as? Player, loc)) continue
+                if (ApiEvents.stepAside(Protection.CONTAINER_DESYNC, viewer as? Player, loc, null, "reason=${reason.key}")) continue
                 viewer.closeInventory()
                 untrackViewer(viewer.uniqueId)
                 closedNow++
@@ -587,7 +587,7 @@ class DuperPreventionListener(
     fun onEntityPortal(event: EntityPortalEvent) {
         if (!preventGravity) return
         if (event.entity !is FallingBlock) return
-        if (ApiEvents.stepAside(Protection.GRAVITY_DUPER, null, event.from)) return
+        if (ApiEvents.stepAside(Protection.GRAVITY_DUPER, null, event.from, (event.entity as FallingBlock).blockData.material, "portal")) return
         event.isCancelled = true
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("gravity", "portal")
         val loc = event.entity.location

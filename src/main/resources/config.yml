@@ -328,7 +328,7 @@ prevent-shutdown-dupers: true
 
 
 # =============================================================================
-# [Detection] - How hard it looks [restart needed]
+# [Detection] - How hard it looks [reloads live]
 # =============================================================================
 # A "balance check" counts what a player is carrying and compares it to what
 # the plugin recorded them earning. Carrying more than they earned is the
@@ -506,7 +506,7 @@ ownership:
 # Sensible defaults. Most servers never touch this part.
 
 ledger:
-  # Witnesses. When a player mines, crafts or picks something up, the plugin
+  # Witnesses. [reloads live] When a player mines, crafts or picks something up, the plugin
   # notes who else was close enough to have seen it. Someone whose actions are
   # never seen by anyone on a busy server is worth a second look, because that
   # is the pattern duping produces.
@@ -524,21 +524,21 @@ ledger:
     # pattern. 0.8 means more than four in five.
     suspicious_solo_ratio: 0.8
 
-  # When to run a balance check on someone.
+  # When to run a balance check on someone. (interval_minutes and stagger_ms need a restart.)
   reconciliation:
-    # Shortest gap between two checks on the same player, in milliseconds
+    # Shortest gap between two checks on the same player, in milliseconds [reloads live]
     # (1000 = one second). Stops a busy player being counted over and over.
     cooldown_ms: 5000
 
-    # Check a player when they pick something up off the ground.
+    # Check a player when they pick something up off the ground. [reloads live]
     on_pickup: true
 
-    # Check a player when they close a chest, shulker or other container.
+    # Check a player when they close a chest, shulker or other container. [reloads live]
     # This is the one that catches players who never pick anything up and
     # move everything through storage instead.
     on_inventory_close: true
 
-    # Check a player a few seconds after they join (not on their very first
+    # Check a player a few seconds after they join (not on their very first [reloads live]
     # join, which only records what they carry). Catches dupes where the
     # server lost the player's last few minutes, for example after a crash or
     # a lag machine, so they log back in holding items they had already put

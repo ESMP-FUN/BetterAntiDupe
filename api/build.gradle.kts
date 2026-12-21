@@ -31,6 +31,8 @@ tasks.withType<JavaCompile>().configureEach {
     // The 1.21 jar runs on Java 21, and it carries these classes too.
     options.release.set(21)
     options.encoding = "UTF-8"
+    // Retain MethodParameters so reflection-based callers see real API parameter names.
+    options.compilerArgs.add("-parameters")
 }
 
 tasks.javadoc {

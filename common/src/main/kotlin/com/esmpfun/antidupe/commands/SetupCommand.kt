@@ -7,6 +7,8 @@ import com.esmpfun.antidupe.setup.SetupReminderService
 import com.esmpfun.antidupe.setup.SetupStep
 import com.esmpfun.antidupe.setup.SetupTour
 import com.esmpfun.antidupe.setup.SetupTourChat
+import com.esmpfun.antidupe.util.Chat
+import com.esmpfun.antidupe.util.Chat.sendChat
 import com.esmpfun.antidupe.util.Messages
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
@@ -55,8 +57,13 @@ class SetupCommand(
             "disable" -> applyToggle(player, args, enabled = false)
             "skip" -> indexArg(player, args)?.let { renderNext(player, it) }
             "set" -> applyChoice(player, args)
-            "prev" -> indexArg(player, args)?.let { chatTour.render(player, (it - 1).coerceAtLeast(0), intro = false) }
+            "prev" -> indexArg(player, args)?.let { chatTour.render(player, controller.prevVisibleIndex(it), intro = false) }
             "pause" -> pauseTour(player, args)
+            "dismiss" -> {
+                forcedChat.remove(player.uniqueId)
+                controller.dismissReminders(player)
+                player.sendMessage(Messages.msgFor(player, "setup.dismissed"))
+            }
             "stop" -> {
                 forcedChat.remove(player.uniqueId)
                 controller.stop(player.uniqueId)
@@ -105,7 +112,16 @@ class SetupCommand(
         }
         controller.jumpTo(player.uniqueId, index)
         controller.pause(player.uniqueId)
-        player.sendMessage(Messages.msgFor(player, "setup.paused"))
+        player.sendChat(
+            Chat.line()
+                .text(Messages.msgFor(player, "setup.paused") + " ")
+                .clickRunCommand(
+                    "§a[" + Messages.msgFor(player, "setup.ui.resume-button") + "]",
+                    "/adp setup continue",
+                    Messages.msgFor(player, "setup.ui.reminder-hover")
+                )
+                .build()
+        )
     }
 
     private fun applyToggle(player: Player, args: List<String>, enabled: Boolean) {
@@ -115,7 +131,8 @@ class SetupCommand(
             return
         }
         controller.applyToggle(
-            toggle.configPath,
+            player,
+            toggle,
             enabled,
             onError = { controller.runForPlayer(player) { player.sendMessage(Messages.msgFor(player, "setup.save-failed")) } }
         ) {
@@ -138,8 +155,9 @@ class SetupCommand(
             return
         }
         controller.applyChoice(
-            choice.configPath,
-            opt.value,
+            player,
+            choice,
+            opt,
             onError = { controller.runForPlayer(player) { player.sendMessage(Messages.msgFor(player, "setup.save-failed")) } }
         ) {
             controller.runForPlayer(player) { renderNext(player, index) }
@@ -157,8 +175,8 @@ class SetupCommand(
 
     /** The chat buttons carry on in chat. */
     private fun renderNext(player: Player, index: Int) {
-        val next = index + 1
-        if (next >= controller.stepCount) chatTour.complete(player) else chatTour.render(player, next, intro = false)
+        val next = controller.nextVisibleIndex(index)
+        if (next == null) chatTour.complete(player) else chatTour.render(player, next, intro = false)
     }
 
     private fun render(player: Player, index: Int, intro: Boolean) {
@@ -194,7 +212,7 @@ class SetupCommand(
     }
 
     companion object {
-        val SUBCOMMANDS = listOf("start", "continue", "chat", "pause", "stop")
+        val SUBCOMMANDS = listOf("start", "continue", "chat", "pause", "stop", "dismiss")
 
         private val REQUIRED_DIALOG_CLASSES = listOf(
             "io.papermc.paper.dialog.Dialog",
@@ -202,6 +220,7 @@ class SetupCommand(
             "io.papermc.paper.registry.data.dialog.DialogBase",
             "io.papermc.paper.registry.data.dialog.action.DialogAction",
             "io.papermc.paper.registry.data.dialog.body.DialogBody",
+            "io.papermc.paper.registry.data.dialog.input.DialogInput",
             "io.papermc.paper.registry.data.dialog.type.DialogType"
         )
 

@@ -68,6 +68,12 @@ class SetupReminderService(
         Chat.line()
             .text(Messages.msgFor(player, textKey) + " ")
             .clickRunCommand(Messages.msgFor(player, buttonKey), command, Messages.msgFor(player, "setup.ui.reminder-hover"))
+            .text(" ")
+            .clickRunCommand(
+                Messages.msgFor(player, "setup.reminder-dismiss-button"),
+                "/adp setup dismiss",
+                Messages.msgFor(player, "setup.ui.dismiss-hover")
+            )
             .build()
 
     /** A second later, once the join has settled, on the player's own region thread. */

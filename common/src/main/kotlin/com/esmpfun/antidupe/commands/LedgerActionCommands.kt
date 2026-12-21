@@ -5,16 +5,19 @@ import com.esmpfun.antidupe.ledger.ChainOfCustody
 import com.esmpfun.antidupe.util.Chat
 import com.esmpfun.antidupe.util.Chat.sendChat
 import com.esmpfun.antidupe.util.Messages
+import kotlinx.coroutines.delay
 import org.bukkit.Material
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal class LedgerActionCommands(private val support: CommandSupport) {
 
     companion object {
         private const val MAX_ACCEPT_AMOUNT = 100_000
+        private const val AUDIT_STAGGER_MS = 50L
         private val AMOUNT_PRESETS = listOf("1", "8", "16", "64")
     }
 
@@ -24,6 +27,8 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
     /** Quarantine case IDs currently being restored, so a second click cannot restore twice. */
     private val restoring: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    private val auditRunning = AtomicBoolean(false)
+
     fun subcommands(): List<LedgerSubcommand> = listOf(
         LedgerSubcommand(
             name = "confirm",
@@ -31,8 +36,19 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
             execute = { sender, coc, args ->
                 if (args.size < 2) support.usage(sender, "/adp ledger confirm <player> [reason]")
                 else {
-                    val reason = if (args.size > 2) args.drop(2).joinToString(" ").trim().take(120) else null
-                    ledgerVerdict(sender, coc, args[1], confirm = true, reason = reason)
+                    val rest = args.drop(2)
+                    val flag = rest.firstOrNull()?.lowercase()
+                    when (flag) {
+                        "--cancel" -> sender.sendMessage(Messages.msgFor(sender, "commands.verdict.cancelled", "player" to args[1]))
+                        "--confirm" -> {
+                            val reason = rest.drop(1).joinToString(" ").trim().take(120).takeIf { it.isNotEmpty() }
+                            ledgerVerdict(sender, coc, args[1], confirm = true, reason = reason, confirmedFlag = true)
+                        }
+                        else -> {
+                            val reason = rest.joinToString(" ").trim().take(120).takeIf { it.isNotEmpty() }
+                            ledgerVerdict(sender, coc, args[1], confirm = true, reason = reason, confirmedFlag = false)
+                        }
+                    }
                 }
             },
             tabComplete = { sender, _, args ->
@@ -98,26 +114,75 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
             }
         ),
         LedgerSubcommand(
+            name = "audit",
+            permission = "antidupe.ledger.manage",
+            execute = { sender, coc, _ -> ledgerAudit(sender, coc) }
+        ),
+        LedgerSubcommand(
             name = "restore",
             permission = "antidupe.ledger.remove",
             execute = { sender, coc, args ->
                 if (args.size < 2) support.usage(sender, "/adp ledger restore <caseId>")
                 else ledgerRestore(sender, coc, args[1])
+            },
+            tabComplete = { _, _, args ->
+                if (args.size == 3) {
+                    val prefix = args[2].lowercase()
+                    support.enforcement()?.quarantineVault?.listRecent(limit = 20)
+                        ?.filter { !it.isRestored }
+                        ?.map { it.caseId }
+                        ?.filter { it.lowercase().startsWith(prefix) }
+                        .orEmpty()
+                } else emptyList()
             }
         )
     )
 
-    private fun ledgerVerdict(sender: CommandSender, coc: ChainOfCustody, playerName: String, confirm: Boolean, reason: String? = null) {
+    private fun configuredConfirmCommand(): String =
+        (support.plugin.config.getString("on_confirm_command", null)?.takeIf { it.isNotBlank() }
+            ?: support.plugin.config.getString("detection.on_confirm_command", ""))
+            ?.trim()
+            ?.removePrefix("/")
+            .orEmpty()
+
+    private fun ledgerVerdict(
+        sender: CommandSender,
+        coc: ChainOfCustody,
+        playerName: String,
+        confirm: Boolean,
+        reason: String? = null,
+        confirmedFlag: Boolean = false
+    ) {
         support.resolvePlayer(playerName, sender) { uuid, resolvedName ->
             if (confirm) {
+                val cmd = configuredConfirmCommand()
+                if (cmd.isNotEmpty() && !confirmedFlag) {
+                    val resolved = cmd.replace("{player}", resolvedName)
+                    val reasonSuffix = if (!reason.isNullOrEmpty()) " $reason" else ""
+                    if (sender is Player) {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.verdict.confirm-prompt", "player" to resolvedName, "command" to resolved))
+                        sender.sendChat(
+                            Chat.line()
+                                .clickRunCommand(
+                                    Messages.msgFor(sender, "commands.verdict.confirm-button"),
+                                    "/adp ledger confirm $resolvedName --confirm$reasonSuffix",
+                                    Messages.msgFor(sender, "commands.verdict.confirm-hover")
+                                )
+                                .text(" ")
+                                .clickRunCommand(
+                                    Messages.msgFor(sender, "commands.verdict.cancel-button"),
+                                    "/adp ledger confirm $resolvedName --cancel",
+                                    Messages.msgFor(sender, "commands.verdict.cancel-hover")
+                                )
+                                .build()
+                        )
+                    } else {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.verdict.confirm-prompt-console", "player" to resolvedName, "command" to resolved))
+                    }
+                    return@resolvePlayer
+                }
                 coc.confirmSuspect(uuid, confirmedBy = sender.name, reason = reason)
                 sender.sendMessage(Messages.msgFor(sender, "commands.verdict.confirmed", "player" to resolvedName))
-                // The detection. prefix is where this key used to live; old configs still work.
-                val cmd = (support.plugin.config.getString("on_confirm_command", null)?.takeIf { it.isNotBlank() }
-                    ?: support.plugin.config.getString("detection.on_confirm_command", ""))
-                    ?.trim()
-                    ?.removePrefix("/")
-                    .orEmpty()
                 if (cmd.isNotEmpty()) {
                     val resolved = cmd.replace("{player}", resolvedName)
                     support.scheduler.runMain(Runnable {
@@ -128,6 +193,84 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
             } else {
                 coc.clearVerdict(uuid)
                 sender.sendMessage(Messages.msgFor(sender, "commands.verdict.cleared", "player" to resolvedName))
+            }
+        }
+    }
+
+    private fun ledgerAudit(sender: CommandSender, coc: ChainOfCustody) {
+        if (!auditRunning.compareAndSet(false, true)) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.audit.busy"))
+            return
+        }
+        if (!support.allowExpensiveAction(sender, "audit")) {
+            auditRunning.set(false)
+            return
+        }
+        sender.sendMessage(Messages.msgFor(sender, "commands.audit.start"))
+        support.launchReplying(sender) {
+            try {
+                val players = coc.onlinePlayersSnapshot()
+                var checked = 0
+                var skipped = 0
+                val flagged = ArrayList<Pair<String, List<com.esmpfun.antidupe.ledger.Discrepancy>>>()
+                for (p in players) {
+                    if (!p.isOnline) {
+                        skipped++
+                        continue
+                    }
+                    val res = coc.reconciliationEngine.reconcile(p, ignoreCooldown = true, quiet = true)
+                    if (res.skipped) {
+                        skipped++
+                    } else {
+                        checked++
+                        val surplus = res.discrepancies.filter { it.excess > 0 }
+                        if (surplus.isNotEmpty()) flagged.add(p.name to surplus)
+                    }
+                    delay(AUDIT_STAGGER_MS)
+                }
+                support.scheduler.runMain(Runnable {
+                    sender.sendMessage(
+                        Messages.msgFor(
+                            sender, "commands.audit.summary",
+                            "checked" to checked, "skipped" to skipped, "flagged" to flagged.size
+                        )
+                    )
+                    if (flagged.isEmpty()) {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.audit.clean"))
+                        return@Runnable
+                    }
+                    val canRemove = sender.hasPermission("antidupe.ledger.remove")
+                    for ((name, surplus) in flagged) {
+                        val items = surplus.joinToString(", ") { "${humanizeEnumName(it.material.name)} +${it.excess}" }
+                        val base = Messages.msgFor(sender, "commands.audit.entry", "player" to name, "items" to items)
+                        if (sender is Player) {
+                            val row = Chat.line().text(base).text(" ")
+                                .clickRunCommand(
+                                    Messages.msgFor(sender, "alerts.buttons.history"),
+                                    "/adp ledger history $name",
+                                    Messages.msgFor(sender, "alerts.buttons.history-hover", "player" to name)
+                                )
+                                .text(" ")
+                                .clickRunCommand(
+                                    Messages.msgFor(sender, "alerts.buttons.stash"),
+                                    "/adp ledger stash $name",
+                                    Messages.msgFor(sender, "alerts.buttons.stash-hover", "player" to name)
+                                )
+                            if (canRemove) {
+                                row.text(" ").clickRunCommand(
+                                    Messages.msgFor(sender, "commands.remove.confirm-button"),
+                                    "/adp ledger remove $name",
+                                    Messages.msgFor(sender, "commands.buttons.remove-preview-hover", "player" to name)
+                                )
+                            }
+                            sender.sendChat(row.build())
+                        } else {
+                            sender.sendMessage(base)
+                        }
+                    }
+                })
+            } finally {
+                auditRunning.set(false)
             }
         }
     }
@@ -208,6 +351,39 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                     }
                     else -> sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.clean"))
                 }
+                if (sender is Player && result.discrepancies.any { it.excess > 0 }) {
+                    val row = Chat.line()
+                    if (sender.hasPermission("antidupe.ledger.remove")) {
+                        row.clickRunCommand(
+                            Messages.msgFor(sender, "commands.remove.confirm-button"),
+                            "/adp ledger remove ${target.name}",
+                            Messages.msgFor(sender, "commands.buttons.remove-preview-hover", "player" to target.name)
+                        ).text(" ")
+                    }
+                    if (sender.hasPermission("antidupe.ledger.manage")) {
+                        row.clickRunCommand(
+                            Messages.msgFor(sender, "commands.buttons.confirm"),
+                            "/adp ledger confirm ${target.name}",
+                            Messages.msgFor(sender, "commands.buttons.confirm-hover", "player" to target.name)
+                        ).text(" ").clickRunCommand(
+                            Messages.msgFor(sender, "commands.buttons.clear"),
+                            "/adp ledger clear ${target.name}",
+                            Messages.msgFor(sender, "commands.buttons.clear-hover", "player" to target.name)
+                        ).text(" ")
+                    }
+                    if (sender.hasPermission("antidupe.ledger.view")) {
+                        row.clickRunCommand(
+                            Messages.msgFor(sender, "alerts.buttons.history"),
+                            "/adp ledger history ${target.name}",
+                            Messages.msgFor(sender, "alerts.buttons.history-hover", "player" to target.name)
+                        ).text(" ").clickRunCommand(
+                            Messages.msgFor(sender, "alerts.buttons.stash"),
+                            "/adp ledger stash ${target.name}",
+                            Messages.msgFor(sender, "alerts.buttons.stash-hover", "player" to target.name)
+                        )
+                    }
+                    sender.sendChat(row.build())
+                }
             })
         }
     }
@@ -272,13 +448,13 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
             support.scheduler.runForEntity(target, Runnable {
                 val outcome = try {
                     if (!target.isOnline) emptyList() else surplus.map { d ->
-                        val removed = try {
-                            service.removeSurplusNow(target, d.material, d.excess, sender.name)
+                        val res = try {
+                            service.removeSurplusWithCase(target, d.material, d.excess, sender.name)
                         } catch (e: Exception) {
                             support.plugin.logger.warning("[Enforce] Manual removal failed for ${target.name}: ${e.message}")
-                            0
+                            com.esmpfun.antidupe.enforce.EnforcementService.ManualRemovalResult(0, null)
                         }
-                        d to removed
+                        d to res
                     }
                 } finally {
                     done()
@@ -290,9 +466,29 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                     return@Runnable
                 }
                 support.scheduler.runMain(Runnable {
-                    for ((d, removed) in outcome) {
-                        if (removed > 0) sender.sendMessage(Messages.msgFor(sender, "commands.remove.removed",
-                            "removed" to removed, "material" to d.material.name))
+                    for ((d, res) in outcome) {
+                        val removed = res.removed
+                        if (removed > 0) {
+                            val base = Messages.msgFor(sender, "commands.remove.removed",
+                                "removed" to removed, "material" to d.material.name)
+                            val caseId = res.caseId
+                            if (caseId != null && sender is Player) {
+                                sender.sendChat(
+                                    Chat.line()
+                                        .text(base + " " + Messages.msgFor(sender, "commands.remove.case-saved", "id" to caseId) + " ")
+                                        .clickRunCommand(
+                                            Messages.msgFor(sender, "commands.buttons.restore"),
+                                            "/adp ledger restore $caseId",
+                                            Messages.msgFor(sender, "commands.buttons.restore-hover", "id" to caseId)
+                                        )
+                                        .build()
+                                )
+                            } else if (caseId != null) {
+                                sender.sendMessage(base + " " + Messages.msgFor(sender, "commands.remove.case-saved", "id" to caseId))
+                            } else {
+                                sender.sendMessage(base)
+                            }
+                        }
                         if (removed < d.excess) sender.sendMessage(Messages.msgFor(sender, "commands.remove.unreachable",
                             "amount" to (d.excess - removed), "material" to d.material.name))
                     }

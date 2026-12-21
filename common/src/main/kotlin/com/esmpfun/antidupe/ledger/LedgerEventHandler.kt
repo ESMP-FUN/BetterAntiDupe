@@ -73,6 +73,8 @@ class LedgerEventHandler(
     internal val paperListeners = PaperLedgerListeners(core)
 
     private val registeredListeners = mutableListOf<Listener>()
+    private var hopperModeListener: Listener? = null
+    private var collectBlockerListener: Listener? = null
 
     /** Set while the server stops: every menu is closed then, and nobody is left to check. */
     var shuttingDown: Boolean
@@ -96,15 +98,50 @@ class LedgerEventHandler(
     }
 
     fun registerCollectBlocker() {
-        if (!blockCollectToCursor) return
-        registerSub(containerStation.createCollectBlocker())
+        collectBlockerListener?.let {
+            HandlerList.unregisterAll(it)
+            registeredListeners.remove(it)
+            collectBlockerListener = null
+        }
+        if (!core.blockCollectToCursor) return
+        val listener = containerStation.createCollectBlocker()
+        collectBlockerListener = listener
+        registerSub(listener)
         logger.info("[Ledger] Double-click gather is blocked for watched items in containers")
     }
 
     fun registerHopperListener() {
+        hopperModeListener?.let {
+            HandlerList.unregisterAll(it)
+            registeredListeners.remove(it)
+            hopperModeListener = null
+        }
         val listener = hopperAutomation.createModeListener() ?: return
+        hopperModeListener = listener
         registerSub(listener)
-        logger.info("[Ledger] Automated-transfer tracking: ${hopperMode.name}")
+        logger.info("[Ledger] Automated-transfer tracking: ${core.hopperMode.name}")
+    }
+
+    fun reloadRuntimeSettings(
+        reconcileOnPickup: Boolean,
+        reconcileOnInventoryClose: Boolean,
+        flagSuspiciousPatterns: Boolean,
+        hopperMode: HopperMode,
+        blockCollectToCursor: Boolean,
+        hopperLogWindowMs: Long,
+        maxHopperTrailEntries: Int
+    ) {
+        val hopperChanged = core.hopperMode != hopperMode
+        val collectChanged = core.blockCollectToCursor != blockCollectToCursor
+        core.reconcileOnPickup = reconcileOnPickup
+        core.reconcileOnInventoryClose = reconcileOnInventoryClose
+        core.flagSuspiciousPatterns = flagSuspiciousPatterns
+        core.hopperMode = hopperMode
+        core.blockCollectToCursor = blockCollectToCursor
+        core.hopperLogWindowMs = hopperLogWindowMs
+        core.maxHopperTrailEntries = maxHopperTrailEntries
+        if (hopperChanged) registerHopperListener()
+        if (collectChanged) registerCollectBlocker()
     }
 
     fun registerPaperOnlyListeners() {
@@ -119,6 +156,8 @@ class LedgerEventHandler(
         HandlerList.unregisterAll(this)
         registeredListeners.forEach { HandlerList.unregisterAll(it) }
         registeredListeners.clear()
+        hopperModeListener = null
+        collectBlockerListener = null
     }
 
     fun pruneHopperTrail() {

@@ -1,22 +1,25 @@
 [CENTER][IMG]https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/brand/bad-banner-1280x420.png[/IMG]
 
+
 [SIZE=5][B]Stops item duplication on your Minecraft server, and tells you who tried.[/B][/SIZE]
 
-Better Anti-Dupe watches the items themselves.
+BetterAntiDupe watches the items themselves.
 It keeps a record of every valuable item a player gains and loses.
 
 When something's up, you are notified with a list of where
 they put the items, and a [B][click to teleport][/B] there.
 
-Install it and you are protected.
-The defaults are sensible, and nothing is ever taken from a player until you decide it should be.
+Install it and you are protected.The defaults are sensible, and nothing is ever taken from a player until you decide it should be.
 [SIZE=3][COLOR=#808080]
+------------------------------
+[/COLOR][/SIZE][/CENTER]
+[CENTER][SIZE=3][COLOR=#808080]
 ------------------------------
 [/COLOR][/SIZE][/CENTER]
 [SIZE=6][COLOR=#3b82f6][B]At a glance[/B][/COLOR][/SIZE]
 [LIST]
 [*][B]Blocks dupe machines and catches item exploits.[/B] Not a combat or movement anti-cheat: it focuses purely on keeping duped items out of your economy.
-[*][B]Safe watch-only default (shadow_mode: true).[/B] Watches high-value items out of the box (diamond blocks, netherite, shulker boxes and shells, elytra, beacons, nether stars, enchanted golden apples, dragon eggs, heavy cores, maces, totems and tridents, configurable in [ICODE]materials.yml[/ICODE]). Nothing is removed until you turn it on.
+[*][B]Safe watch-only default ([ICODE]shadow_mode: true[/ICODE]).[/B] Watches high-value items out of the box (diamond blocks, netherite, shulker boxes and shells, elytra, beacons, nether stars, enchanted golden apples, dragon eggs, heavy cores, maces, totems and tridents, configurable in [ICODE]materials.yml[/ICODE]). Nothing is removed until you turn it on.
 [*][B]Negligible TPS impact.[/B] Database writes run asynchronously in the background, and periodic balance checks are staggered across ticks.
 [/LIST]
 [CENTER][SIZE=3][COLOR=#808080]
@@ -26,7 +29,7 @@ The defaults are sensible, and nothing is ever taken from a player until you dec
 [LIST]
 [*][B]Server software:[/B] Paper, Folia, Spigot, or a Paper fork
 [*][B]Minecraft:[/B] 1.21.x and 26.x (up to 26.4 preview builds), all with the same download
-[*][B]Java:[/B] 21+ for 1.21.x or 25+ for 26.x
+[*][B]Java:[/B] 21+ for [ICODE]1.21.x[/ICODE] or 25+ for [ICODE]26.x[/ICODE]
 [*][B]Anything else:[/B] Nothing. Uses the server's built-in SQLite; Redis is optional.
 [/LIST]
 [SPOILER="Which download do I need?"]
@@ -78,7 +81,7 @@ More info? [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/using-it/w
 [IMG]https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/docs/.gitbook/assets/alert-chat.png[/IMG]
 [/CENTER]
 [LIST]
-[*][B]Guided in-game setup (/adp setup):[/B] Walk through the main settings one question at a time using native Paper Dialogs (1.21.7+) or clickable chat buttons (Spigot and older builds).
+[*][B]Guided in-game setup ([ICODE]/adp setup[/ICODE]):[/B] Walk through the main settings one question at a time using native Paper Dialogs (1.21.7+) or clickable chat buttons (Spigot and older builds).
 [*][B]Find the stash:[/B] One command lists where a suspect put tracked items; click the coordinates to teleport there, even across worlds.
 [*][B]Decide in five minutes:[/B] Every alert includes [B][History][/B] and [B][Stash][/B] buttons. Confirm a duper, accept a fair item, clear a false alarm, or take extras back.
 [*][B]Alerts on your phone:[/B] Discord, Telegram, Slack, or your own webhook, with severity filtering and repeat cooldowns.
@@ -112,23 +115,30 @@ More info? [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/getting-st
 [SIZE=6][COLOR=#3b82f6][B]Commands[/B][/COLOR][/SIZE]
 Every command starts with [ICODE]/adp[/ICODE].
 [LIST]
-[*][ICODE]/adp setup[/ICODE] - guided tour of the main settings ([ICODE]/adp setup continue[/ICODE] resumes, [ICODE]chat[/ICODE] uses chat buttons)
-[*][ICODE]/adp ledger status[/ICODE] - mode, storage, tracked item count, chain tip, suspects and session block counts
-[*][ICODE]/adp ledger balance <player>[/ICODE] - how many of each tracked item their record says they should have
-[*][ICODE]/adp ledger suspects[/ICODE] - everyone currently suspected, worst first
-[*][ICODE]/adp ledger reconcile <player>[/ICODE] - check what an online player carries right now
-[*][ICODE]/adp ledger history <player>[/ICODE] - their last 15 records
-[*][ICODE]/adp ledger stash <player>[/ICODE] - where they put the items, with click-to-teleport
-[*][ICODE]/adp ledger remove <player> [confirm][/ICODE] - preview and take back only the extras
-[*][ICODE]/adp ledger accept <player> <item> [amount][/ICODE] - record an item they earned fairly and clear its alert
-[*][ICODE]/adp ledger confirm <player>[/ICODE] - mark a real duper
-[*][ICODE]/adp ledger clear <player>[/ICODE] - mark a false alarm
-[*][ICODE]/adp ledger verify [player][/ICODE] - check nobody has edited the records
-[*][ICODE]/adp fixstacks [player][/ICODE] - re-mark items so identical stacks merge again
-[*][ICODE]/adp marks[/ICODE] - check owner mark signing status
-[*][ICODE]/adp reload[/ICODE] - reload messages, alerts, removal settings and blocking switches
-[*][ICODE]/adp test alert[/ICODE] - send a test alert to chat and enabled channels
-[*][ICODE]/adp update check[/ICODE] / [ICODE]download[/ICODE] - check for updates and stage the next version
+[*][ICODE]/adp setup[/ICODE] - Guided tour of the main settings ([ICODE]/adp setup continue[/ICODE] resumes, [ICODE]chat[/ICODE] uses chat buttons)
+[*][ICODE]/adp ledger status[/ICODE] - Mode, storage, tracked item count, chain tip, suspects and session block counts
+[*][ICODE]/adp ledger balance <player>[/ICODE] - How many of each tracked item their record says they should have
+[*][ICODE]/adp ledger suspects [page][/ICODE] - Everyone currently suspected, worst first (paginated with action buttons)
+[*][ICODE]/adp ledger reconcile <player>[/ICODE] - Check what an online player carries right now
+[*][ICODE]/adp ledger audit[/ICODE] - Quietly sweep online players for surplus items
+[*][ICODE]/adp ledger history <player> [filter] [page][/ICODE] - Paginated ledger entries with optional filter
+[*][ICODE]/adp ledger stash <player> [page][/ICODE] - Paginated stash locations with click-to-teleport
+[*][ICODE]/adp ledger export <player> [csv or json][/ICODE] - Export a player's ledger history to file
+[*][ICODE]/adp ledger quarantine [player][/ICODE] - List saved quarantine cases
+[*][ICODE]/adp ledger restore <caseId>[/ICODE] - Return a quarantined false positive to its owner
+[*][ICODE]/adp ledger remove <player> [confirm][/ICODE] - Preview and take back only the extras
+[*][ICODE]/adp ledger accept <player> <item> [amount][/ICODE] - Record an item they earned fairly and clear its alert
+[*][ICODE]/adp ledger confirm <player>[/ICODE] - Mark a real duper
+[*][ICODE]/adp ledger clear <player>[/ICODE] - Mark a false alarm
+[*][ICODE]/adp ledger verify [player][/ICODE] - Check nobody has edited the records
+[*][ICODE]/adp inspect[/ICODE] - Inspect the held item's tracking state and owner mark
+[*][ICODE]/adp pause [minutes][/ICODE] - Temporarily pause automatic removal
+[*][ICODE]/adp resume[/ICODE] - Resume automatic removal
+[*][ICODE]/adp fixstacks [player][/ICODE] - Re-mark items so identical stacks merge again
+[*][ICODE]/adp marks[/ICODE] - Check owner mark signing status
+[*][ICODE]/adp reload[/ICODE] - Reload messages, alerts, removal, detection, hopper, witness and threshold settings
+[*][ICODE]/adp test alert[/ICODE] - Send a test alert to chat and enabled channels
+[*][ICODE]/adp update check[/ICODE] / [ICODE]download[/ICODE] - Check for updates and stage the next version
 [/LIST]
 [ICODE]antidupe.alerts[/ICODE] only sees alerts.
 [ICODE]antidupe.ledger.view[/ICODE] gives read-only ledger access; [ICODE]antidupe.ledger[/ICODE] grants all five ledger permissions ([ICODE]view[/ICODE], [ICODE]manage[/ICODE], [ICODE]remove[/ICODE], [ICODE]verify[/ICODE], [ICODE]tp[/ICODE]).
@@ -142,9 +152,9 @@ More info? [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/reference/
 [SIZE=6][COLOR=#3b82f6][B]Free and source available[/B][/COLOR][/SIZE]
 This release is free, with no licence key required.
 The source is on [URL='https://github.com/ESMP-FUN/BetterAntiDupe']GitHub[/URL], and issues and pull requests are welcome.
-
 [SPOILER="Anonymous statistics"]
 Almost nobody opens a ticket, so I cannot tell which Minecraft versions run it.
+
 Knowing that helps me fight dupes on those versions first.
 [LIST]
 [*][B]Sent:[/B] your settings, versions, and counts of dupes caught, removed and blocked.
@@ -153,24 +163,25 @@ Knowing that helps me fight dupes on those versions first.
 [*][B]Error reports[/B] are cleaned of passwords, tokens and ids before they leave your server.
 [/LIST]
 Turn statistics off with [ICODE]metrics.enabled: false[/ICODE].
+
 Turn error reporting off separately with [ICODE]metrics.error_reporting: false[/ICODE].
+
 Nothing is ever shared, sold, or made public.
 
 More info? [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/reference/settings']Read about it in the docs[/URL]
 [/SPOILER]
-
 [QUOTE]I take your privacy very seriously. Read the [URL='https://esmp.fun/plugins/privacy.php']company privacy policy[/URL].[/QUOTE]
 [CENTER][SIZE=3][COLOR=#808080]
 ------------------------------
 [/COLOR][/SIZE][/CENTER]
 [SIZE=6][COLOR=#3b82f6][B]Links[/B][/COLOR][/SIZE]
 [LIST]
-[*][B]Guide:[/B] [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe']esmp-fun.gitbook.io/plugins/better-anti-dupe[/URL]
-[*][B]Troubleshooting:[/B] [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/help/troubleshooting']common problems[/URL]
-[*][B]Developer API:[/B] [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/developers/api']API docs[/URL]
-[*][B]Source and issues:[/B] [URL='https://github.com/ESMP-FUN/BetterAntiDupe']github.com/ESMP-FUN/BetterAntiDupe[/URL]
-[*][B]Security / dupe bypass reports:[/B] [URL='https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new']report privately[/URL]
-[*][B]Changelog:[/B] [URL='https://github.com/ESMP-FUN/BetterAntiDupe/blob/master/CHANGELOG.md']CHANGELOG.md[/URL]
+[*][B]Guide[/B]: [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe']esmp-fun.gitbook.io/plugins/better-anti-dupe[/URL]
+[*][B]Troubleshooting[/B]: [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/help/troubleshooting']common problems[/URL]
+[*][B]Developer API[/B]: [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/developers/api']API docs[/URL]
+[*][B]Source and issues[/B]: [URL='https://github.com/ESMP-FUN/BetterAntiDupe']github.com/ESMP-FUN/BetterAntiDupe[/URL]
+[*][B]Security / dupe bypass reports[/B]: [URL='https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new']report privately[/URL]
+[*][B]Changelog[/B]: [URL='https://github.com/ESMP-FUN/BetterAntiDupe/blob/master/CHANGELOG.md']CHANGELOG.md[/URL]
 [/LIST]
 [CENTER][SIZE=3][I]If BetterAntiDupe saved you from cleaning up a dupe wave, a positive review[/I]
 [I]on this page is the best way to support development.[/I][/SIZE][/CENTER]

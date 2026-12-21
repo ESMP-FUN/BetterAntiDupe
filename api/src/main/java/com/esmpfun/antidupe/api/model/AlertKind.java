@@ -1,6 +1,10 @@
 package com.esmpfun.antidupe.api.model;
 
-/** What an alert is about. New kinds may be added in later versions, so keep a default branch. */
+/**
+ * What an alert is about. New kinds may be added in later versions, so keep a default branch.
+ *
+ * @since API level 1
+ */
 public enum AlertKind {
     /** Carrying more than the record explains. */
     CARRYING_EXTRA,

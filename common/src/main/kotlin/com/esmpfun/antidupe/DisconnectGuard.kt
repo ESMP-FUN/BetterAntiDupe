@@ -155,7 +155,14 @@ class DisconnectGuard(
     private fun gone(player: Player, event: Cancellable, action: String): Boolean {
         // isOnline is still true during the quit event itself, so only later actions count.
         if (left[player.uniqueId]?.get() !== player || player.isOnline) return false
-        if (ApiEvents.stepAside(Protection.DISCONNECT, player, player.location)) return false
+        if (ApiEvents.stepAside(
+                Protection.DISCONNECT,
+                player,
+                player.location,
+                player.inventory.itemInMainHand.type.takeUnless { it.isAir },
+                "action=$action"
+            )
+        ) return false
         event.isCancelled = true
         val reason = action.replace('-', '_')
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("disconnect", reason)

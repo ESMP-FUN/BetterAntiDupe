@@ -74,10 +74,10 @@ Check these in `config.yml` under `redis:`:
 
 1. **Accept legitimate items** with `/adp ledger accept <player> <item> [amount]` if they came from an event, shop, crate or admin gift. This updates the balance and clears the alert so the same items are not flagged again.
 2. **Clear the player** with `/adp ledger clear <player>` if it was just a noisy alert with no balance gap to accept. Their suspicion resets.
-3. **Relax the whole server.** Lower `detection.sensitivity` in `config.yml` from `50` to `30`, and restart.
-4. **Relax one item.** Raise that item's number under `alert_thresholds` in `materials.yml`. See [Choosing what gets tracked](../using-it/what-gets-tracked.md).
+3. **Relax the whole server.** Lower `detection.sensitivity` in `config.yml` from `50` to `30`, and run `/adp reload`.
+4. **Relax one item.** Raise that item's number under `alert_thresholds` in `materials.yml`, and run `/adp reload`. See [Choosing what gets tracked](../using-it/what-gets-tracked.md).
 
-If `auto_delete_dupes` already removed legitimate items, check `plugins/BetterAntiDupe/removed-items/` for the saved YAML copy of the removed stacks (including shulker box contents).
+If `auto_delete_dupes` already removed legitimate items, check `/adp ledger quarantine [player]`, inspect the case with `/adp ledger inspect <caseId>`, and return it to the online player with `/adp ledger restore <caseId>` (cases are stored in `plugins/BetterAntiDupe/removed-items/`).
 
 Items from shop, kit or crate plugins do not cause alerts, and neither do items players owned before you installed the plugin. If you suspect either, [report it](https://github.com/ESMP-FUN/BetterAntiDupe/issues).
 
@@ -199,7 +199,7 @@ Servers that share a Redis database do this by themselves. For full rotation and
 
 <summary><strong>"Balance check skipped: Cooldown active"</strong></summary>
 
-That player was checked a few seconds ago. Wait five seconds and run it again.
+Manual `/adp ledger reconcile <player>` bypasses the automatic balance-check cooldown and runs right away. You only see `Cooldown active` from automatic checks triggered right after another check. (A separate short anti-spam wait on running the command itself prints `Please wait a few seconds before running that command again.`)
 
 </details>
 
@@ -264,7 +264,7 @@ See [Auction houses, shops and other plugins](../using-it/other-plugins.md).
 
 <summary><strong>I changed a setting and nothing happened</strong></summary>
 
-1. Run `/adp reload` after editing. If what you changed needs a restart, it tells you which settings. `materials.yml` always needs a restart.
+1. Run `/adp reload` after editing. If what you changed needs a restart, it tells you which settings. In `materials.yml`, `alert_thresholds` and `tmar_limits` reload live while `tracked_materials` needs a restart.
 2. Check the setting sits inside its section. `enforcement.min_severity` means `min_severity:` indented under `enforcement:`, not a line reading `enforcement.min_severity:`.
 3. For removal, both `shadow_mode: false` **and** `auto_delete_dupes: true` are needed. See [Watch only, or take dupes back](../getting-started/watch-or-remove.md).
 

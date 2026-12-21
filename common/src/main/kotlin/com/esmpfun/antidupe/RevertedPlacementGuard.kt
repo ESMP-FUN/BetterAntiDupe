@@ -141,7 +141,7 @@ class RevertedPlacementGuard(
         // Paper can fire BlockDestroyEvent before the actual spill. Observe only this
         // block during the rest of the tick, and still require a vanilla portal drop.
         if (candidates.isEmpty() && player != null) return
-        if (ApiEvents.stepAside(Protection.REVERTED_PLACEMENT, player, spot)) return
+        if (ApiEvents.stepAside(Protection.REVERTED_PLACEMENT, player, spot, expected, "reverted-placement")) return
         if (player == null) denied[origin] = tick
         guarded.addAll(candidates.keys)
         frozen[origin] = tick

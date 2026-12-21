@@ -29,7 +29,6 @@ class ConfigReloadHelperTest {
         val snap = restartOnlySnapshot(cfg)
         assertEquals(
             mapOf(
-                "detection.sensitivity" to "75",
                 "storage.backend" to "REDIS"
             ),
             snap
@@ -37,26 +36,34 @@ class ConfigReloadHelperTest {
     }
 
     @Test
-    fun `boot snapshot detects materials edits and retains drift across repeated reloads`() {
+    fun `boot snapshot detects tracked_materials edits, ignores live threshold edits, and retains drift`() {
         val boot = YamlConfiguration().apply {
             set("hopper_tracking", "LOG")
+            set("detection.sensitivity", 50)
+            set("storage.backend", "SQLITE")
             set("prevent-tnt-dupers", true)
             set("shadow_mode", true)
         }
-        val snapshot = BootConfigSnapshot(restartOnlySnapshot(boot), "tracked_materials:\n  - BEACON\n")
+        val snapshot = BootConfigSnapshot(
+            restartOnlySnapshot(boot),
+            "tracked_materials:\n  - BEACON\ntmar_limits:\n  BEACON: 5\n"
+        )
 
         val edited = YamlConfiguration().apply {
             set("hopper_tracking", "BLOCK")
+            set("detection.sensitivity", 80)
+            set("storage.backend", "REDIS")
             set("prevent-tnt-dupers", false)
             set("shadow_mode", false)
         }
-        val firstDiff = snapshot.diff(edited, "tracked_materials:\n  - ELYTRA\n")
-        assertEquals(listOf("hopper_tracking", "materials.yml"), firstDiff)
+        val firstDiff = snapshot.diff(edited, "tracked_materials:\n  - ELYTRA\ntmar_limits:\n  BEACON: 10\n")
+        assertEquals(listOf("storage.backend", "materials.yml (tracked_materials)"), firstDiff)
 
-        val secondDiff = snapshot.diff(edited, "tracked_materials:\n  - ELYTRA\n")
-        assertEquals(listOf("hopper_tracking", "materials.yml"), secondDiff)
+        // Changing only tmar_limits or alert_thresholds does not require a restart.
+        val limitsOnlyDiff = snapshot.diff(edited, "tracked_materials:\n  - BEACON\ntmar_limits:\n  BEACON: 99\nalert_thresholds:\n  BEACON: 2\n")
+        assertEquals(listOf("storage.backend"), limitsOnlyDiff)
 
-        val revertedDiff = snapshot.diff(boot, "tracked_materials:\n  - BEACON\n")
+        val revertedDiff = snapshot.diff(boot, "tracked_materials:\n  - BEACON\ntmar_limits:\n  BEACON: 99\n")
         assertEquals(emptyList(), revertedDiff)
     }
 

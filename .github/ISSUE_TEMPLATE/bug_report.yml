@@ -1,0 +1,96 @@
+name: Bug Report
+description: Report a bug or error in BetterAntiDupe.
+title: "[BUG] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Found an active dupe bypass or security issue?** Do NOT post it here.
+        > [Report it privately via GitHub Security Advisories](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new).
+        >
+        > **Before posting:** never paste `redis.password`, Discord/Telegram/Slack webhook URLs or tokens, or `plugins/BetterAntiDupe/mark-signing.key`. Remove secrets from any log or snippet first.
+
+  - type: dropdown
+    id: software
+    attributes:
+      label: Server software
+      description: Which server software are you running?
+      options:
+        - Paper
+        - Folia
+        - Purpur
+        - Spigot
+        - Other Paper fork
+    validations:
+      required: true
+
+  - type: input
+    id: mc_version
+    attributes:
+      label: Minecraft version
+      description: For example 1.21.11, 26.3, or 26.4.
+      placeholder: "1.21.11"
+    validations:
+      required: true
+
+  - type: input
+    id: plugin_version
+    attributes:
+      label: BetterAntiDupe version
+      description: Shown in your startup log or with /version BetterAntiDupe.
+      placeholder: "4.11.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: storage_backend
+    attributes:
+      label: Storage backend
+      description: Set under storage.backend in config.yml.
+      options:
+        - SQLITE (default)
+        - REDIS
+        - MEMORY (testing)
+    validations:
+      required: true
+
+  - type: input
+    id: java_version
+    attributes:
+      label: Java version (optional)
+      description: For example Java 21 or Java 25.
+      placeholder: "Java 21"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened and how to reproduce it
+      description: Describe what went wrong in plain words and list the steps to make it happen again.
+      placeholder: |
+        1. ...
+        2. ...
+        3. Expected ... but saw ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console logs or /adp status output (optional)
+      description: Paste only the relevant redacted lines. Do not paste secrets or full config.yml files.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: This is NOT an active dupe bypass or security exploit (those go to Private Security Advisories).
+          required: true
+        - label: I removed any passwords, webhook URLs, tokens, and mark-signing.key from everything pasted above.
+          required: true

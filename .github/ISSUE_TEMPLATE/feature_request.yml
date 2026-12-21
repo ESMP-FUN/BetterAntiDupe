@@ -1,0 +1,50 @@
+name: Feature Request
+description: Suggest a new idea, check, or improvement for BetterAntiDupe.
+title: "[FEATURE] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Found an active dupe bypass or security issue?** Do NOT post it here.
+        > [Report it privately via GitHub Security Advisories](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new).
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of BetterAntiDupe does this relate to?
+      options:
+        - Dupe protection / detection
+        - Commands / staff workflow
+        - Setup tour / config
+        - Storage / multi-server
+        - Plugin compatibility / API
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or goal
+      description: Explain what is missing or what you want to make easier for your server or staff.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Suggested behavior, command, or setting (optional)
+      description: Share an idea for how it should look or work from a server owner's perspective.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmation
+      options:
+        - label: This is NOT an active dupe bypass or security exploit (those go to Private Security Advisories).
+          required: true

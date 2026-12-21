@@ -11,14 +11,17 @@ import org.bukkit.Bukkit;
  * {@link #find()} when needed, or refresh your reference using Bukkit's
  * {@code ServiceRegisterEvent} and {@code ServiceUnregisterEvent}.
  *
- * <p>Before calling methods added in a newer API level, compare {@link BetterAntiDupeApi#apiLevel()}:
+ * <p>Before calling methods added in a newer API level, check {@link BetterAntiDupeApi#supports(int)}
+ * (or compare {@link BetterAntiDupeApi#apiLevel()}):
  * <pre>{@code
  * BetterAntiDupeProvider.find().ifPresent(api -> {
- *     if (api.apiLevel() >= 3) {
- *         api.ledger().inspect(player);
+ *     if (api.apiLevel() >= 4) {
+ *         api.ledger().recordGrant(player.getUniqueId(), stack, "MyShop");
  *     }
  * });
  * }</pre>
+ *
+ * @since API level 1
  */
 public final class BetterAntiDupeProvider {
 

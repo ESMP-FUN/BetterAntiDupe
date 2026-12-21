@@ -714,6 +714,30 @@ class RedisLedgerStorage internal constructor(
         return fetchEntriesBatched(ids)
     }
 
+    override suspend fun forEachPlayerChainEntry(
+        player: UUID,
+        afterResetOnly: Boolean,
+        consumer: suspend (LedgerEntry) -> Unit
+    ) {
+        val chainKey = "${keyPlayerEntries}$player:chain"
+        val ids = redis.lrange(chainKey, 0, -1).toList()
+        if (ids.isEmpty()) return
+        if (afterResetOnly) {
+            val entries = fetchEntriesBatched(ids)
+            val start = entries.indexOfLast { it.isChainReset() }.coerceAtLeast(0)
+            for (i in start until entries.size) consumer(entries[i])
+            return
+        }
+        for (chunk in ids.chunked(MGET_BATCH)) {
+            val keys = Array(chunk.size) { "$keyEntry${chunk[it]}" }
+            val values = redis.mget(*keys).toList()
+            for (kv in values) {
+                val json = kv.getValueOrElse(null) ?: continue
+                consumer(LedgerEntry.fromJson(json))
+            }
+        }
+    }
+
     override suspend fun readChainForVerification(player: UUID): ChainReadResult {
         val chainKey = "${keyPlayerEntries}$player:chain"
         val ids = redis.lrange(chainKey, 0, -1).toList()

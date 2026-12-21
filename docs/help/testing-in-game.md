@@ -26,7 +26,7 @@ Every way to see the plugin working with your own eyes. Each test takes a minute
 2. Run `/adp ledger reconcile <your name>`.
 3. It should say `No discrepancies found - player balances verified`.
 
-Says `Balance check skipped: Cooldown active`? You were checked a few seconds ago. Wait five seconds and run it again.
+Manual `/adp ledger reconcile <your name>` ignores the automatic balance-check cooldown and runs right away. If you run the command twice in a row very quickly, wait a couple of seconds for the short command cooldown.
 
 ## Is leaving creative mode recorded?
 
@@ -106,9 +106,19 @@ There is no safe way to fake a real dupe for this test. When a real one comes in
 
 ## Do your staff see the right things?
 
-1. Give a helper only `antidupe.alerts`.
+1. Use a **non-OP** helper account and give them only `antidupe.alerts`.
 2. Have them run `/adp ledger suspects`. They are told they do not have permission.
-3. They still receive `[DUPE]` alerts in chat when one fires, without the **[History]** and **[Stash]** buttons, because those need `antidupe.ledger`.
+3. Run `/adp test alert` (or trigger a real alert). They still receive `[DUPE]` alerts in chat without the **[History]** and **[Stash]** buttons, because those buttons require `antidupe.ledger.view`.
+
+## Quick checks for extra commands
+
+* **Inspect a held item (`/adp inspect`):** hold a tracked diamond block in survival and run `/adp inspect`. It shows whether the item is tracked, its signed owner mark status, owner UUID, and any nested tracked counts.
+* **Check owner mark signing (`/adp marks`):** run `/adp marks` to confirm the active signing key ID, unsigned/v1 policy, and check counters.
+* **Guided setup tour (`/adp setup`):** run `/adp setup` (or `/adp setup chat`), press `Escape` or click **Pause**, and confirm the chat prints a clickable **[Resume tour]** button.
+* **Tag hiding (non-OP account):** log in on a **non-OP** account without `antidupe.tag.view`, carry a tracked diamond block, and inspect it with an item-data viewer mod. The owner mark should be stripped from the client while `/adp inspect` still sees it on the server.
+* **Accept fair items (`/adp ledger accept`):** run `/adp ledger accept <your name> diamond_block 1` and confirm it credits your record and clears any alert.
+* **Merge non-stacking items (`/adp fixstacks [player]`):** run `/adp fixstacks <your name>` to re-mark unmarked items so matching stacks merge again.
+* **Pause, audit and export (`/adp pause`, `/adp resume`, `/adp ledger audit`, `/adp ledger export`):** run `/adp pause 1`, confirm `/adp status` reports paused, run `/adp resume`, run `/adp ledger audit` for a quiet online sweep, and run `/adp ledger export <your name> csv` to write a file under `plugins/BetterAntiDupe/exports/`.
 
 ## Are Discord, Telegram or Slack alerts arriving?
 

@@ -24,17 +24,16 @@ say which channels got it.
 A real alert has the same shape:
 
 ```
-[DUPE] Steve (BALANCE_DISCREPANCY) DIAMOND_BLOCK: Has 20 but ledger shows 12 (excess: 8)
+[DUPE] Steve (Item count mismatch) DIAMOND_BLOCK: Carrying 20, but only 12 are accounted for (8 extra) [CRITICAL]
 ```
 
 * **Steve** is the player.
-* **BALANCE_DISCREPANCY** is the kind of alert. This one means "carrying more
-  than their record can explain". [When an alert comes
+* **Item count mismatch** (`BALANCE_DISCREPANCY`) is the kind of alert. This one means "carrying more than their record can explain". [When an alert comes
   in](../using-it/when-an-alert-comes-in.md#other-alerts-you-may-see) lists the
   others.
 * **DIAMOND_BLOCK** is the item, in the name Minecraft uses in `/give`.
-* **Has 20 but ledger shows 12** is the reason: 8 diamond blocks nobody saw
-  them get.
+* **Carrying 20, but only 12 are accounted for (8 extra)** is the reason: 8 diamond blocks nobody saw them get.
+* **[CRITICAL]** only appears on `CRITICAL` alerts (the highest-certainty tier). There are no `[LOW]`, `[MEDIUM]` or `[HIGH]` chat badges. Behind the scenes every alert still has one of four severity levels (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`) used by `notifications.min_severity` and `enforcement.min_severity`.
 
 A real alert reaches every admin in game. For staff who can use the
 `/adp ledger` commands it ends with two buttons: **[History]** and **[Stash]**

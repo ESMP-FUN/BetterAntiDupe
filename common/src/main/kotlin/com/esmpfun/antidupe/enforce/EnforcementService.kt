@@ -46,9 +46,11 @@ class EnforcementService(
     private val playerLookup: (UUID) -> Player? = { Bukkit.getPlayer(it) },
     private val removalAllowedCheck: (Player, Material, Int, Severity) -> Boolean =
         com.esmpfun.antidupe.integration.ApiEvents::removalAllowed,
+    private val removalAmountResolver: ((Player, Material, Int, Severity) -> Int)? = null,
     private val commandDispatcher: (String) -> Unit = { cmd ->
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd)
-    }
+    },
+    private val clock: () -> Long = System::currentTimeMillis
 ) {
 
     enum class EscalationAction { ALERT, QUARANTINE, QUARANTINE_AND_COMMAND }
@@ -86,6 +88,7 @@ class EnforcementService(
     )
 
     private class RemovalOutcome(val removed: Int, val removedFilledContainer: Boolean)
+    data class ManualRemovalResult(val removed: Int, val caseId: String?)
     private data class AutoRemovalResult(val removed: Int, val caseId: String?)
 
     private class LooseCandidate(
@@ -98,10 +101,56 @@ class EnforcementService(
     )
 
     @Volatile private var chainOfCustody: ChainOfCustody? = null
+    @Volatile private var pausedUntilEpochMs: Long = 0L
+    @Volatile private var pausedBy: String? = null
     private val pendingOnJoin = ConcurrentHashMap<Pair<UUID, Material>, PendingRemoval>()
     private val joiningProtected = ConcurrentHashMap<UUID, Long>()
     private val escalationThrottle = KeyedThrottle(60_000L)
     val quarantineVault: QuarantineVault? = backupDir?.let { QuarantineVault(it, logger) }
+
+    /** True when automatic enforcement is temporarily paused via `/adp pause`. */
+    fun isPaused(now: Long = clock()): Boolean {
+        val until = pausedUntilEpochMs
+        if (until == 0L) return false
+        if (until == Long.MAX_VALUE || now < until) return true
+        pausedUntilEpochMs = 0L
+        pausedBy = null
+        return false
+    }
+
+    /** Remaining pause duration in ms, [Long.MAX_VALUE] if indefinite, or null when active. */
+    fun pauseRemainingMs(now: Long = clock()): Long? {
+        if (!isPaused(now)) return null
+        val until = pausedUntilEpochMs
+        return if (until == Long.MAX_VALUE) Long.MAX_VALUE else (until - now).coerceAtLeast(0L)
+    }
+
+    fun pausedActor(): String? = if (isPaused()) pausedBy else null
+
+    /** Temporarily pauses automatic enforcement in memory without modifying `config.yml`. */
+    fun pause(actor: String, durationMinutes: Int? = null) {
+        val now = clock()
+        pausedBy = actor
+        if (durationMinutes == null) {
+            pausedUntilEpochMs = Long.MAX_VALUE
+            logger.warning("[Enforce] Automatic enforcement paused indefinitely by $actor (use /adp resume to re-enable).")
+        } else {
+            val clamped = durationMinutes.coerceIn(1, 1440)
+            pausedUntilEpochMs = now + clamped.toLong() * 60_000L
+            logger.warning("[Enforce] Automatic enforcement paused for $clamped minute(s) by $actor (use /adp resume to re-enable early).")
+        }
+    }
+
+    /** Resumes automatic enforcement; returns false when it was not paused. */
+    fun resume(actor: String): Boolean {
+        val wasPaused = isPaused()
+        pausedUntilEpochMs = 0L
+        pausedBy = null
+        if (wasPaused) {
+            logger.info("[Enforce] Automatic enforcement resumed by $actor.")
+        }
+        return wasPaused
+    }
 
     fun setChainOfCustody(coc: ChainOfCustody) {
         chainOfCustody = coc
@@ -140,7 +189,7 @@ class EnforcementService(
 
     fun handle(alert: DupeAlert) {
         val currentSettings = settings
-        if (!currentSettings.active) return
+        if (!currentSettings.active || isPaused()) return
         if (alert.excess <= 0) return
         // World-origin alerts (such as Dragon respawn container restores) do not belong to a player.
         if (alert.player == UUID(0L, 0L)) return
@@ -201,7 +250,7 @@ class EnforcementService(
     /** Processes any surplus removals deferred because the player disconnected before enforcement ran. */
     fun onPlayerJoin(player: Player) {
         val currentSettings = settings
-        if (!currentSettings.active) return
+        if (!currentSettings.active || isPaused()) return
         val now = System.currentTimeMillis()
         val memEntries = pendingOnJoin.entries
             .filter { it.key.first == player.uniqueId }
@@ -332,16 +381,17 @@ class EnforcementService(
                             settle?.begin(playerId)
                             var result = AutoRemovalResult(0, null)
                             try {
-                                val effectiveWanted = if (latestBalance != null) {
+                                val initialWanted = if (latestBalance != null) {
                                     val liveOwned = ownershipManager.countOwnedInInventoryDeep(player, material)
                                     val liveSurplus = (liveOwned - latestBalance).coerceAtLeast(0)
                                     minOf(wanted, liveSurplus)
                                 } else wanted
-                                if (effectiveWanted <= 0) {
+                                if (initialWanted <= 0) {
                                     if (cont.isActive) cont.resume(result)
                                     return@Runnable
                                 }
-                                if (!removalAllowedCheck(player, material, effectiveWanted, severity)) {
+                                val effectiveWanted = resolveEffectiveRemovalAmount(player, material, initialWanted, severity)
+                                if (effectiveWanted <= 0) {
                                     logger.info("[Enforce] Another plugin kept ${player.name}'s ${material.name} from being removed")
                                     if (cont.isActive) cont.resume(result)
                                     return@Runnable
@@ -396,17 +446,30 @@ class EnforcementService(
         return executed
     }
 
+    private fun resolveEffectiveRemovalAmount(player: Player, material: Material, wanted: Int, severity: Severity): Int {
+        val resolver = removalAmountResolver
+        if (resolver != null) return resolver(player, material, wanted, severity).coerceIn(0, wanted)
+        if (removalAllowedCheck !== com.esmpfun.antidupe.integration.ApiEvents::removalAllowed) {
+            return if (removalAllowedCheck(player, material, wanted, severity)) wanted else 0
+        }
+        return com.esmpfun.antidupe.integration.ApiEvents.resolveRemovalAmount(player, material, wanted, severity)
+    }
+
     /**
      * Admin-ordered removal, deliberately not gated by shadow mode or the severity floor.
      * Must run on [player]'s own thread. Returns how many were actually taken.
      */
-    fun removeSurplusNow(player: Player, material: Material, amount: Int, admin: String): Int {
-        if (amount <= 0) return 0
+    fun removeSurplusNow(player: Player, material: Material, amount: Int, admin: String): Int =
+        removeSurplusWithCase(player, material, amount, admin).removed
+
+    /** Same as [removeSurplusNow], also returning the quarantine case ID when saved. */
+    fun removeSurplusWithCase(player: Player, material: Material, amount: Int, admin: String): ManualRemovalResult {
+        if (amount <= 0) return ManualRemovalResult(0, null)
         val taken = ArrayList<ItemStack>()
         val outcome = removeOwned(player, material, amount, taken)
         if (outcome.removed <= 0) {
             logUnreachable(player.name, material, amount)
-            return 0
+            return ManualRemovalResult(0, null)
         }
         val savedCase = saveCopy(player, material, outcome.removed, "by hand, $admin", taken)
         val containerNote = if (outcome.removedFilledContainer) {
@@ -414,7 +477,7 @@ class EnforcementService(
         } else ""
         logger.warning("[Enforce] $admin removed ${outcome.removed} x ${material.name} from ${player.name} by hand" + containerNote + caseNote(savedCase))
         report(player, material, outcome.removed, amount, "MANUAL:$admin")
-        return outcome.removed
+        return ManualRemovalResult(outcome.removed, savedCase?.caseId)
     }
 
     private fun logUnreachable(playerName: String, material: Material, unreachable: Int) {

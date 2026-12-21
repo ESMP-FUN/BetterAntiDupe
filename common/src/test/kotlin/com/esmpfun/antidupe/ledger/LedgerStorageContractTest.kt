@@ -139,6 +139,40 @@ abstract class LedgerStorageContract {
         val page = s.getPlayerEntries(alice, limit = 5, offset = 0)
         assertEquals(ids.asReversed(), page.map { it.id })
     }
+
+    @Test
+    fun `closeAsync completes cleanly and LedgerStorageFactory supports decoupled configs`() = runBlocking {
+        val s = store()
+        s.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata())
+        s.closeAsync()
+
+        val tempDir = kotlin.io.path.createTempDirectory("adp-factory-test").toFile()
+        try {
+            val mem = LedgerStorageFactory.create(StorageConfig(backend = "MEMORY", dataFolder = tempDir), logger)
+            assertEquals("Memory", mem.backendName)
+            mem.closeAsync()
+
+            val sqlite = LedgerStorageFactory.create(
+                StorageConfig(backend = "SQLITE", dataFolder = tempDir, sqliteLedgerFile = "custom.db"),
+                logger
+            )
+            assertEquals("SQLite", sqlite.backendName)
+            assertTrue(File(tempDir, "custom.db").exists())
+            sqlite.closeAsync()
+
+            val badPort = runCatching {
+                LedgerStorageFactory.create(StorageConfig(backend = "REDIS", dataFolder = tempDir, redisPort = 99999), logger)
+            }.exceptionOrNull()
+            assertTrue(badPort is IllegalArgumentException)
+
+            val unknown = runCatching {
+                LedgerStorageFactory.create(StorageConfig(backend = "ORACLE", dataFolder = tempDir), logger)
+            }.exceptionOrNull()
+            assertTrue(unknown is IllegalArgumentException)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
 
 class MemoryLedgerStorageContractTest : LedgerStorageContract() {

@@ -1,6 +1,10 @@
 package com.esmpfun.antidupe.api.model;
 
-/** The protections that stop a dupe before it happens. New ones may be added later. */
+/**
+ * The protections that stop a dupe before it happens. New ones may be added later.
+ *
+ * @since API level 1
+ */
 public enum Protection {
     /** A piston moving a rail off its block. */
     RAIL_DUPER,

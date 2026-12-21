@@ -16,6 +16,8 @@ import org.bukkit.event.HandlerList;
  * <p>Always fired off the main thread. Listeners may run concurrently on background worker threads,
  * so hop back to the main thread (or the owning region thread on Folia) before calling Bukkit
  * world or inventory APIs.
+ *
+ * @since API level 1
  */
 public final class DupeAlertEvent extends Event implements Cancellable {
 

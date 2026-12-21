@@ -8,6 +8,7 @@ import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
 import java.io.InputStreamReader
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Display strings from `plugins/BetterAntiDupe/messages.yml` and bundled translations.
@@ -32,17 +33,47 @@ object Messages {
 
     @Volatile private var bundle = Bundle()
 
+    // Bundled jar resources are immutable for the lifetime of the plugin; cache parsed copies so
+    // /adp reload never re-parses unchanged language files from the jar.
+    @Volatile private var cachedPlugin: JavaPlugin? = null
+    private val bundledResourceCache = ConcurrentHashMap<String, FileConfiguration>()
+
+    private val paperLocaleMethod by lazy {
+        runCatching { Player::class.java.getMethod("locale") }.getOrNull()
+    }
+
     val isPerPlayer: Boolean get() = bundle.perPlayer
 
     fun init(plugin: JavaPlugin, language: String = "en") {
+        if (cachedPlugin !== plugin) {
+            bundledResourceCache.clear()
+            cachedPlugin = plugin
+        }
         val file = File(plugin.dataFolder, "messages.yml")
-        val defaultsText = plugin.getResource("messages.yml")
-            ?.bufferedReader(Charsets.UTF_8)
-            ?.use { it.readText() }
-            ?: ""
-        if (!file.exists()) {
+        val defaults = if (file.exists()) {
+            bundledResourceCache["messages.yml"] ?: run {
+                val defaultsText = plugin.getResource("messages.yml")
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+                    ?: ""
+                bundledResourceCache.computeIfAbsent("messages.yml") {
+                    YamlConfiguration().apply {
+                        if (defaultsText.isNotEmpty()) loadFromString(defaultsText)
+                    }
+                }
+            }
+        } else {
+            val defaultsText = plugin.getResource("messages.yml")
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText() }
+                ?: ""
             plugin.dataFolder.mkdirs()
             file.writeText(commentedOverrideTemplate(defaultsText), Charsets.UTF_8)
+            bundledResourceCache.computeIfAbsent("messages.yml") {
+                YamlConfiguration().apply {
+                    if (defaultsText.isNotEmpty()) loadFromString(defaultsText)
+                }
+            }
         }
         val custom = YamlConfiguration().apply {
             try {
@@ -53,12 +84,17 @@ object Messages {
                 )
             }
         }
-        val defaults = YamlConfiguration().apply {
-            if (defaultsText.isNotEmpty()) loadFromString(defaultsText)
+        val trimmed = language.trim().lowercase(Locale.ROOT)
+        val codesToLoad = when {
+            trimmed == "auto" -> BUNDLED_LANGUAGES.filter { it != "en" }
+            trimmed.isEmpty() -> emptyList()
+            else -> {
+                val resolved = normalizeCode(trimmed)
+                if (resolved != null && resolved != "en") listOf(resolved) else emptyList()
+            }
         }
-        val bundled = BUNDLED_LANGUAGES
-            .filter { it != "en" }
-            .mapNotNull { code -> loadResource(plugin, "messages_$code.yml")?.let { code to it } }
+        val bundled = codesToLoad
+            .mapNotNull { code -> loadResourceCached(plugin, "messages_$code.yml")?.let { code to it } }
             .toMap()
 
         val next = buildBundle(
@@ -134,6 +170,13 @@ object Messages {
     private fun hasScalarOverride(cfg: FileConfiguration, key: String): Boolean =
         cfg.contains(key, true) && !cfg.isConfigurationSection(key) && !cfg.isList(key) && cfg.get(key) != null
 
+    private fun loadResourceCached(plugin: JavaPlugin, name: String): FileConfiguration? {
+        bundledResourceCache[name]?.let { return it }
+        val loaded = loadResource(plugin, name) ?: return null
+        bundledResourceCache.putIfAbsent(name, loaded)
+        return bundledResourceCache[name] ?: loaded
+    }
+
     private fun loadResource(plugin: JavaPlugin, name: String): FileConfiguration? =
         plugin.getResource(name)?.use { stream ->
             InputStreamReader(stream, Charsets.UTF_8).use { reader ->
@@ -159,8 +202,13 @@ object Messages {
     fun localeOf(sender: CommandSender?): String {
         val b = bundle
         if (!b.perPlayer || sender !is Player) return b.defaultLang
-        @Suppress("DEPRECATION")
-        val raw = runCatching { sender.locale }.getOrNull()
+        val raw = runCatching {
+            val locale = paperLocaleMethod?.invoke(sender) as? Locale
+            locale?.toLanguageTag()
+        }.getOrNull() ?: run {
+            @Suppress("DEPRECATION")
+            runCatching { sender.locale }.getOrNull()
+        }
         return normalizeCode(raw) ?: b.defaultLang
     }
 

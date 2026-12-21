@@ -27,15 +27,15 @@ internal class LedgerFlowCore(
     val logger: Logger,
     val scope: CoroutineScope,
     val scheduler: PlatformScheduler,
-    val reconcileOnPickup: Boolean,
-    val reconcileOnInventoryClose: Boolean,
-    val flagSuspiciousPatterns: Boolean,
-    val hopperMode: LedgerEventHandler.HopperMode,
-    val blockCollectToCursor: Boolean,
+    @Volatile var reconcileOnPickup: Boolean,
+    @Volatile var reconcileOnInventoryClose: Boolean,
+    @Volatile var flagSuspiciousPatterns: Boolean,
+    @Volatile var hopperMode: LedgerEventHandler.HopperMode,
+    @Volatile var blockCollectToCursor: Boolean,
     val settle: SettleTracker,
     val worldStock: WorldStock?,
-    val hopperLogWindowMs: Long = 60_000L,
-    val maxHopperTrailEntries: Int = 10_000,
+    @Volatile var hopperLogWindowMs: Long = 60_000L,
+    @Volatile var maxHopperTrailEntries: Int = 10_000,
 ) {
     val dropRegistry = ExpectedDropRegistry()
     val stockQueue = SerialQueue(scope)

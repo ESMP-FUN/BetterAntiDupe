@@ -9,15 +9,7 @@ says so.
 
 ## Ban or punish when you confirm a duper
 
-When you run `/adp ledger confirm <player>`, this console command runs too.
-`{player}` becomes their name:
-
-```yaml
-on_confirm_command: "tempban {player} 7d Item duplication"
-```
-
-It only runs when **you** confirm someone. The plugin never punishes anyone on
-its own.
+Set `on_confirm_command` in `config.yml` to run a console command when staff confirm a duper with `/adp ledger confirm <player>`. Because it runs with full console privileges, review the safety warning and setup steps in [Watch only, or take dupes back](watch-or-remove.md).
 
 ## Watch other items
 

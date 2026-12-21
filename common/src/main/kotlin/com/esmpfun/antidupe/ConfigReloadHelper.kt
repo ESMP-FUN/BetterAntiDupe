@@ -16,11 +16,15 @@ internal val DEFAULT_TRACKED_MATERIALS = listOf(
 /** Settings `/adp reload` applies on the spot; any other changed key needs a restart. */
 val LIVE_KEYS = listOf(
     "language", "notifications", "shadow_mode", "auto_delete_dupes", "enforcement",
-    "on_confirm_command", "detection.on_confirm_command", "console_log_level", "leaving_creative_mode",
+    "on_confirm_command", "detection", "console_log_level", "leaving_creative_mode",
     "prevent-rail-dupers", "prevent-carpet-dupers", "prevent-string-dupers",
     "prevent-gravity-dupers", "prevent-tnt-dupers", "prevent-container-desync-dupers",
     "prevent-hidden-menu-dupers", "prevent-reverted-placement-dupers", "prevent-disconnect-dupers",
-    "prevent-shutdown-dupers", "hidden_menu", "observability", "setup"
+    "prevent-shutdown-dupers", "hidden_menu", "observability", "setup",
+    "hopper_tracking", "hopper_log_window_seconds", "hopper_trail_max_entries",
+    "block_collect_to_cursor", "ledger.witness", "ledger.reconciliation.cooldown_ms",
+    "ledger.reconciliation.on_pickup", "ledger.reconciliation.on_inventory_close",
+    "ledger.reconciliation.on_join"
 )
 
 private val VALID_BACKENDS = setOf("SQLITE", "REDIS", "MEMORY")
@@ -57,9 +61,11 @@ internal fun restartOnlySnapshot(config: ConfigurationSection): Map<String, Stri
         .filterKeys { key -> LIVE_KEYS.none { key == it || key.startsWith("$it.") } }
         .mapValues { it.value.toString() }
 
-internal fun readMaterialsText(dataFolder: File): String? {
+internal fun readTrackedMaterialsList(dataFolder: File): List<String>? {
     val file = File(dataFolder, "materials.yml")
-    return if (file.exists()) file.readText() else null
+    if (!file.exists()) return null
+    val cfg = YamlConfiguration.loadConfiguration(file)
+    return cfg.getStringList("tracked_materials").map { it.trim().uppercase() }
 }
 
 /**
@@ -73,15 +79,37 @@ internal fun validateYamlFile(file: File) {
 
 internal class BootConfigSnapshot(
     private val bootConfig: Map<String, String>,
-    private val bootMaterialsText: String?
+    private val bootTrackedMaterials: List<String>?
 ) {
+    constructor(bootConfig: Map<String, String>, bootMaterialsText: String?) : this(
+        bootConfig = bootConfig,
+        bootTrackedMaterials = bootMaterialsText?.let { raw ->
+            runCatching {
+                YamlConfiguration().apply { loadFromString(raw) }
+                    .getStringList("tracked_materials")
+                    .map { it.trim().uppercase() }
+            }.getOrNull()
+        }
+    )
+
     fun diff(currentConfig: ConfigurationSection, currentMaterialsText: String?): List<String> {
+        val currentTracked = currentMaterialsText?.let { raw ->
+            runCatching {
+                YamlConfiguration().apply { loadFromString(raw) }
+                    .getStringList("tracked_materials")
+                    .map { it.trim().uppercase() }
+            }.getOrNull()
+        }
+        return diffTracked(currentConfig, currentTracked)
+    }
+
+    fun diffTracked(currentConfig: ConfigurationSection, currentTrackedMaterials: List<String>?): List<String> {
         val current = restartOnlySnapshot(currentConfig)
         val changed = (bootConfig.keys + current.keys)
             .filter { bootConfig[it] != current[it] }
             .sorted()
             .toMutableList()
-        if (currentMaterialsText != bootMaterialsText) changed += "materials.yml"
+        if (currentTrackedMaterials != bootTrackedMaterials) changed += "materials.yml (tracked_materials)"
         return changed
     }
 }
@@ -91,7 +119,10 @@ internal data class ValidationReport(
     val shadowOverridesDelete: Boolean
 )
 
-internal fun validateLiveConfig(config: FileConfiguration): ValidationReport {
+internal fun validateLiveConfig(
+    config: FileConfiguration,
+    materialsConfig: FileConfiguration? = null
+): ValidationReport {
     val warnings = mutableListOf<String>()
 
     val rateLimit = config.getLong("notifications.rate_limit_seconds", 30L)
@@ -160,6 +191,76 @@ internal fun validateLiveConfig(config: FileConfiguration): ValidationReport {
         }
     }
 
+    val sensitivity = config.getInt("detection.sensitivity", 50)
+    if (sensitivity !in 1..100) {
+        warnings += "detection.sensitivity ($sensitivity) is outside 1..100; clamping to ${sensitivity.coerceIn(1, 100)}."
+    }
+
+    val witnessRadius = config.getDouble("ledger.witness.radius", 48.0)
+    if (witnessRadius <= 0.0 || !witnessRadius.isFinite()) {
+        warnings += "ledger.witness.radius ($witnessRadius) must be positive; using 48.0."
+    }
+
+    val verifiedThreshold = config.getInt("ledger.witness.verified_threshold", 3)
+    if (verifiedThreshold < 1) {
+        warnings += "ledger.witness.verified_threshold ($verifiedThreshold) must be at least 1; using 1."
+    }
+
+    val soloRatio = config.getDouble("ledger.witness.suspicious_solo_ratio", 0.8)
+    if (soloRatio !in 0.0..1.0 || !soloRatio.isFinite()) {
+        warnings += "ledger.witness.suspicious_solo_ratio ($soloRatio) must be between 0.0 and 1.0; clamping."
+    }
+
+    val cooldownMs = config.getLong("ledger.reconciliation.cooldown_ms", 5000L)
+    if (cooldownMs < 0L) {
+        warnings += "ledger.reconciliation.cooldown_ms ($cooldownMs) cannot be negative; using 0."
+    }
+
+    val hopperWindowSec = config.getLong("hopper_log_window_seconds", 60L)
+    if (hopperWindowSec < 1L || hopperWindowSec > 3600L) {
+        warnings += "hopper_log_window_seconds ($hopperWindowSec) must be between 1 and 3600; clamping."
+    }
+
+    val hopperTrailCap = config.getInt("hopper_trail_max_entries", 10_000)
+    if (hopperTrailCap < 100 || hopperTrailCap > 100_000) {
+        warnings += "hopper_trail_max_entries ($hopperTrailCap) must be between 100 and 100000; clamping."
+    }
+
+    val verdictTtlDays = config.getInt("detection.verdict_ttl_days", 0)
+    if (verdictTtlDays < 0) {
+        warnings += "detection.verdict_ttl_days ($verdictTtlDays) cannot be negative; using 0 (verdicts do not expire)."
+    }
+
+    if (materialsConfig != null) {
+        materialsConfig.getConfigurationSection("tmar_limits")?.let { section ->
+            section.getKeys(false).forEach { key ->
+                val parsed = parseConfiguredMaterial(key)
+                if (parsed.warningReason != null) {
+                    warnings += "Invalid material in tmar_limits: ${parsed.warningReason}; skipping."
+                }
+                val value = section.getInt(key)
+                if (value <= 0) {
+                    warnings += "tmar_limits.$key ($value) must be positive; ignoring this limit."
+                }
+            }
+        }
+
+        materialsConfig.getConfigurationSection("alert_thresholds")?.let { section ->
+            section.getKeys(false).forEach { key ->
+                if (!key.equals("default", ignoreCase = true)) {
+                    val parsed = parseConfiguredMaterial(key)
+                    if (parsed.warningReason != null) {
+                        warnings += "Invalid material in alert_thresholds: ${parsed.warningReason}; skipping."
+                    }
+                }
+                val value = section.getInt(key, 5)
+                if (value <= 0) {
+                    warnings += "alert_thresholds.$key ($value) must be at least 1; using 1."
+                }
+            }
+        }
+    }
+
     val shadow = config.getBoolean("shadow_mode", true)
     val autoDelete = config.getBoolean("auto_delete_dupes", false)
     return ValidationReport(warnings, shadow && autoDelete)
@@ -169,7 +270,7 @@ internal fun validateStartupConfig(
     config: FileConfiguration,
     materialsConfig: FileConfiguration
 ): ValidationReport {
-    val live = validateLiveConfig(config)
+    val live = validateLiveConfig(config, materialsConfig)
     val warnings = live.warnings.toMutableList()
 
     val backend = (config.getString("storage.backend", "SQLITE") ?: "SQLITE").uppercase()
@@ -203,31 +304,6 @@ internal fun validateStartupConfig(
         }
     }
 
-    val sensitivity = config.getInt("detection.sensitivity", 50)
-    if (sensitivity !in 1..100) {
-        warnings += "detection.sensitivity ($sensitivity) is outside 1..100; clamping to ${sensitivity.coerceIn(1, 100)}."
-    }
-
-    val witnessRadius = config.getDouble("ledger.witness.radius", 48.0)
-    if (witnessRadius <= 0.0 || !witnessRadius.isFinite()) {
-        warnings += "ledger.witness.radius ($witnessRadius) must be positive; using 48.0."
-    }
-
-    val verifiedThreshold = config.getInt("ledger.witness.verified_threshold", 3)
-    if (verifiedThreshold < 1) {
-        warnings += "ledger.witness.verified_threshold ($verifiedThreshold) must be at least 1; using 1."
-    }
-
-    val soloRatio = config.getDouble("ledger.witness.suspicious_solo_ratio", 0.8)
-    if (soloRatio !in 0.0..1.0 || !soloRatio.isFinite()) {
-        warnings += "ledger.witness.suspicious_solo_ratio ($soloRatio) must be between 0.0 and 1.0; clamping."
-    }
-
-    val cooldownMs = config.getLong("ledger.reconciliation.cooldown_ms", 5000L)
-    if (cooldownMs < 0L) {
-        warnings += "ledger.reconciliation.cooldown_ms ($cooldownMs) cannot be negative; using 0."
-    }
-
     val intervalMinutes = config.getInt("ledger.reconciliation.interval_minutes", 15)
     if (intervalMinutes < 0) {
         warnings += "ledger.reconciliation.interval_minutes ($intervalMinutes) cannot be negative; disabling sweep."
@@ -258,21 +334,6 @@ internal fun validateStartupConfig(
         warnings += "Unknown ownership.plugin_deliveries.command_mode '$deliveryCmdMode'; using DENYLIST. Valid values: ALLOWLIST, DENYLIST, ALL."
     }
 
-    val hopperWindowSec = config.getLong("hopper_log_window_seconds", 60L)
-    if (hopperWindowSec < 1L || hopperWindowSec > 3600L) {
-        warnings += "hopper_log_window_seconds ($hopperWindowSec) must be between 1 and 3600; clamping."
-    }
-
-    val hopperTrailCap = config.getInt("hopper_trail_max_entries", 10_000)
-    if (hopperTrailCap < 100 || hopperTrailCap > 100_000) {
-        warnings += "hopper_trail_max_entries ($hopperTrailCap) must be between 100 and 100000; clamping."
-    }
-
-    val verdictTtlDays = config.getInt("detection.verdict_ttl_days", 0)
-    if (verdictTtlDays < 0) {
-        warnings += "detection.verdict_ttl_days ($verdictTtlDays) cannot be negative; using 0 (verdicts do not expire)."
-    }
-
     val retentionDays = config.getInt("storage.retention_days", 0)
     if (retentionDays < 0) {
         warnings += "storage.retention_days ($retentionDays) cannot be negative; using 0 (keep forever)."
@@ -296,34 +357,6 @@ internal fun validateStartupConfig(
         for (raw in trackedList) {
             parseConfiguredMaterial(raw).warningReason?.let { reason ->
                 warnings += "Invalid material in tracked_materials: $reason; skipping."
-            }
-        }
-    }
-
-    materialsConfig.getConfigurationSection("tmar_limits")?.let { section ->
-        section.getKeys(false).forEach { key ->
-            val parsed = parseConfiguredMaterial(key)
-            if (parsed.warningReason != null) {
-                warnings += "Invalid material in tmar_limits: ${parsed.warningReason}; skipping."
-            }
-            val value = section.getInt(key)
-            if (value <= 0) {
-                warnings += "tmar_limits.$key ($value) must be positive; ignoring this limit."
-            }
-        }
-    }
-
-    materialsConfig.getConfigurationSection("alert_thresholds")?.let { section ->
-        section.getKeys(false).forEach { key ->
-            if (!key.equals("default", ignoreCase = true)) {
-                val parsed = parseConfiguredMaterial(key)
-                if (parsed.warningReason != null) {
-                    warnings += "Invalid material in alert_thresholds: ${parsed.warningReason}; skipping."
-                }
-            }
-            val value = section.getInt(key, 5)
-            if (value <= 0) {
-                warnings += "alert_thresholds.$key ($value) must be at least 1; using 1."
             }
         }
     }

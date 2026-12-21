@@ -14,7 +14,7 @@ folia-supported: true
 commands:
   antidupe:
     description: Better Anti Dupe base command
-    usage: /<command> <ledger|status|stats|diag|backup|setup|marks|fixstacks|reload|test|update|help>
+    usage: /<command> <ledger|status|stats|diag|backup|inspect|pause|resume|setup|marks|fixstacks|reload|test|update|help>
     aliases: [adp, betterantidupe]
 
 permissions:

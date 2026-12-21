@@ -140,6 +140,22 @@ object Chat {
             return this
         }
 
+        fun clickSuggestCommand(
+            display: String,
+            command: String,
+            hover: String = ""
+        ): Builder {
+            val parts = TextComponent.fromLegacyText(display)
+            for (part in parts) {
+                part.clickEvent = ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, command)
+                if (hover.isNotEmpty()) {
+                    part.hoverEvent = HoverEvent(HoverEvent.Action.SHOW_TEXT, Text(TextComponent.fromLegacyText(hover)))
+                }
+            }
+            cb.append(parts, ComponentBuilder.FormatRetention.NONE)
+            return this
+        }
+
         fun build(): Array<BaseComponent> = cb.create()
     }
 }

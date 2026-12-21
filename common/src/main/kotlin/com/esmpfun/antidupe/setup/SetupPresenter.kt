@@ -7,7 +7,8 @@ internal enum class ValueColor { GREEN, RED, WHITE }
 
 internal data class SetupStepView(
     val index: Int,
-    val total: Int,
+    val displayStep: Int,
+    val displayTotal: Int,
     val step: SetupStep,
     val introLines: List<String>,
     val title: String,
@@ -38,10 +39,27 @@ internal class SetupPresenter(private val controller: SetupController) {
                     ?: Messages.msgFor(player, "setup.ui.not-set")
                 text to ValueColor.WHITE
             }
+            is SetupStep.DiscordWebhook -> {
+                val channels = controller.activeChannelNames()
+                val enabled = controller.isEnabled(step.enabledPath, false)
+                val hasUrl = !(controller.currentValue(step.configPath) as? String).isNullOrBlank()
+                if (enabled && hasUrl) {
+                    Messages.msgFor(player, "setup.ui.channels-active", "channels" to channels.joinToString(", ")) to ValueColor.GREEN
+                } else if (channels.isNotEmpty()) {
+                    Messages.msgFor(player, "setup.ui.channels-active", "channels" to channels.joinToString(", ")) to ValueColor.WHITE
+                } else {
+                    Messages.msgFor(player, "setup.ui.channels-none") to ValueColor.RED
+                }
+            }
+            is SetupStep.Info -> {
+                step.formatCurrent(player, controller) to ValueColor.WHITE
+            }
         }
+        val (displayStep, displayTotal) = controller.visiblePosition(index)
         return SetupStepView(
             index = index,
-            total = controller.stepCount,
+            displayStep = displayStep,
+            displayTotal = displayTotal,
             step = step,
             introLines = if (intro) Messages.listFor(player, "setup.intro").filter { it.isNotBlank() } else emptyList(),
             title = Messages.msgFor(player, step.titleKey),

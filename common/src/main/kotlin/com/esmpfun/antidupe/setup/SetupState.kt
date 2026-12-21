@@ -84,6 +84,14 @@ class SetupState(
             scheduleSave()
         }
 
+    var dismissed: Boolean
+        get() = synchronized(lock) { cfg.getBoolean("dismissed", false) }
+        set(v) = synchronized(lock) {
+            if (cfg.getBoolean("dismissed", false) == v) return
+            cfg.set("dismissed", v)
+            scheduleSave()
+        }
+
     /** When set (epoch ms), one "you started but didn't finish" nudge is due after it. 0 = none. */
     var followUpEpoch: Long
         get() = synchronized(lock) { cfg.getLong("follow-up-epoch", 0L) }
@@ -123,6 +131,7 @@ class SetupState(
 
     fun canSendFollowUp(now: Long): Boolean = synchronized(lock) {
         !cfg.getBoolean("completed", false) &&
+            !cfg.getBoolean("dismissed", false) &&
             cfg.getBoolean("touched", false) &&
             !cfg.getBoolean("follow-up-shown", false) &&
             cfg.getLong("follow-up-epoch", 0L).let { it != 0L && now >= it }
@@ -130,6 +139,7 @@ class SetupState(
 
     fun canSendWeeklyReminder(now: Long, weekMs: Long, maxReminders: Int): Boolean = synchronized(lock) {
         !cfg.getBoolean("completed", false) &&
+            !cfg.getBoolean("dismissed", false) &&
             !cfg.getBoolean("touched", false) &&
             cfg.getInt("reminder.count", 0) < maxReminders &&
             now - cfg.getLong("reminder.last-epoch", 0L) >= weekMs
@@ -137,6 +147,7 @@ class SetupState(
 
     fun tryClaimFollowUp(now: Long): Boolean = synchronized(lock) {
         if (cfg.getBoolean("completed", false) ||
+            cfg.getBoolean("dismissed", false) ||
             !cfg.getBoolean("touched", false) ||
             cfg.getBoolean("follow-up-shown", false)
         ) return false
@@ -148,7 +159,7 @@ class SetupState(
     }
 
     fun tryClaimWeeklyReminder(now: Long, weekMs: Long, maxReminders: Int): Boolean = synchronized(lock) {
-        if (cfg.getBoolean("completed", false) || cfg.getBoolean("touched", false)) return false
+        if (cfg.getBoolean("completed", false) || cfg.getBoolean("dismissed", false) || cfg.getBoolean("touched", false)) return false
         val count = cfg.getInt("reminder.count", 0)
         if (count >= maxReminders) return false
         if (now - cfg.getLong("reminder.last-epoch", 0L) < weekMs) return false
@@ -156,6 +167,23 @@ class SetupState(
         cfg.set("reminder.last-epoch", now)
         scheduleSave()
         true
+    }
+
+    fun dismissAll(uuid: UUID) = synchronized(lock) {
+        var changed = false
+        if (!cfg.getBoolean("dismissed", false)) {
+            cfg.set("dismissed", true)
+            changed = true
+        }
+        if (cfg.contains("paused.$uuid")) {
+            cfg.set("paused.$uuid", null)
+            changed = true
+        }
+        if (cfg.getLong("follow-up-epoch", 0L) != 0L) {
+            cfg.set("follow-up-epoch", 0L)
+            changed = true
+        }
+        if (changed) scheduleSave()
     }
 
     fun clearPausedAndMarkTouched(uuid: UUID) = synchronized(lock) {

@@ -4,7 +4,7 @@
 
 **Stops item duplication on your Minecraft server, and tells you who tried.**
 
-Better Anti-Dupe watches the items themselves. <br>
+BetterAntiDupe watches the items themselves. <br>
 It keeps a record of every valuable item a player gains and loses.
 
 When something's up, you are notified with a list of where <br>
@@ -132,18 +132,25 @@ Every command starts with `/adp`.
 | `/adp setup` | Guided tour of the main settings (`/adp setup continue` resumes, `chat` uses chat buttons) |
 | `/adp ledger status` | Mode, storage, tracked item count, chain tip, suspects and session block counts |
 | `/adp ledger balance <player>` | How many of each tracked item their record says they should have |
-| `/adp ledger suspects` | Everyone currently suspected, worst first |
+| `/adp ledger suspects [page]` | Everyone currently suspected, worst first (paginated with action buttons) |
 | `/adp ledger reconcile <player>` | Check what an online player carries right now |
-| `/adp ledger history <player>` | Their last 15 records |
-| `/adp ledger stash <player>` | Where they put the items, with click-to-teleport |
+| `/adp ledger audit` | Quietly sweep online players for surplus items |
+| `/adp ledger history <player> [filter] [page]` | Paginated ledger entries with optional filter |
+| `/adp ledger stash <player> [page]` | Paginated stash locations with click-to-teleport |
+| `/adp ledger export <player> [csv or json]` | Export a player's ledger history to file |
+| `/adp ledger quarantine [player]` | List saved quarantine cases |
+| `/adp ledger restore <caseId>` | Return a quarantined false positive to its owner |
 | `/adp ledger remove <player> [confirm]` | Preview and take back only the extras |
 | `/adp ledger accept <player> <item> [amount]` | Record an item they earned fairly and clear its alert |
 | `/adp ledger confirm <player>` | Mark a real duper |
 | `/adp ledger clear <player>` | Mark a false alarm |
 | `/adp ledger verify [player]` | Check nobody has edited the records |
+| `/adp inspect` | Inspect the held item's tracking state and owner mark |
+| `/adp pause [minutes]` | Temporarily pause automatic removal |
+| `/adp resume` | Resume automatic removal |
 | `/adp fixstacks [player]` | Re-mark items so identical stacks merge again |
 | `/adp marks` | Check owner mark signing status |
-| `/adp reload` | Reload messages, alerts, removal settings and blocking switches |
+| `/adp reload` | Reload messages, alerts, removal, detection, hopper, witness and threshold settings |
 | `/adp test alert` | Send a test alert to chat and enabled channels |
 | `/adp update check` / `download` | Check for updates and stage the next version |
 
