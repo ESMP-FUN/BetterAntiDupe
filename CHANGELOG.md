@@ -2,11 +2,45 @@
 
 All notable changes to BetterAntiDupe will be documented in this file.
 
-## [Unreleased]
+## [Unreleased] - 5.0.0
+
+### Added
+- **Blocks the string duper from Minecraft 1.21 and 1.21.1.** Water or lava can no longer break a disarmed tripwire to copy string. The new setting `prevent-string-dupers` is on by default and does nothing on 1.21.2 and newer, where the game already fixed it.
+- **More things a player can do after leaving the server are blocked:** firing bows, crossbows and tridents, hitting mobs, enchanting, eating and drinking, and editing signs. Staff get an alert that names what was tried.
+- **Smaller permissions for helpers.** `antidupe.ledger` is split into `antidupe.ledger.view` (look things up), `antidupe.ledger.manage` (reconcile, remove, confirm, clear and accept) and `antidupe.ledger.tp` (the clickable stash teleports). `/adp update` has its own `antidupe.admin.update`. Anyone who already has `antidupe.ledger` or `antidupe.admin` keeps everything they had.
+- **Two settings for owner marks.** `ownership.accept_v1_marks` decides whether marks in the older, shorter format still count. `ownership.flag_unknown_keys_as_forged` is for servers that share items with no other server: it reports marks signed with a key the server does not know as fakes.
+
+### Changed
+- **A clear warning when item tracking could not start.** The console used to say the plugin started fine anyway. It now shows a warning banner instead.
+- **`/adp reload` notices `materials.yml` changes and checks the files before loading them.** If you change something that only takes effect after a restart, the console and the player who ran the command are told to stop and restart the server.
+- **Mistakes in the config are caught at startup.** An unknown storage type or a broken Redis port stops the plugin from starting instead of quietly using something else. Numbers outside their allowed range are brought back into it.
+- **Plainer console messages.** They name the real server type (Paper, Folia or Spigot), explain problems in plain words and say what to do. Full error details only appear with `console_log_level: DEBUG`, which now works as described.
+- **The same warning can no longer flood the console or staff chat.** Each warning is limited per player and per area, so an unrelated problem still shows up.
+- **The hidden menu guard keeps working when a menu opens a new page,** and also closes the menu when a player places a block, uses a mob or uses storage like shelves, pots and lecterns too soon after opening it.
+- **Giving or taking away `antidupe.tag.view` takes effect within about 10 seconds,** with no relogging needed.
+- **Faster item checks.** Items without extra data are skipped straight away, and each item is read once instead of several times.
+- **Clearer settings and docs** about which settings need a restart, Creative mode, and other plugins that change items on their way to players.
 
 ### Fixed
-- **On Redis, a balance above about 2.1 billion would read as zero.**
+- **On Redis, a balance above about 2.1 billion read as zero.**
 - **Editing a book while a plugin menu was hidden from the screen was not caught.**
+- **Items inside other items were sometimes counted wrong.** Decorated pots, shelves, chiseled bookshelves, jukeboxes, lecterns, campfires and suspicious sand or gravel kept in an item were not looked inside. Stacks of more than one filled container counted their contents only once. A very deep or very large pile of packed items could slow the server down; there is now a limit on how much one check looks at.
+- **A fake mark on an item packed inside another item could pass as real** when that item changed hands. Such marks are now left as they are and still reported.
+- **Netherite horse armor and netherite nautilus armor** were reported as fakes after being upgraded at a smithing table.
+- **Leaving Creative mode** now also marks items on the cursor and in the crafting grid as the player's own, including filled containers that are not chests or shulker boxes.
+- **Picking up only part of a stack, or shift-crafting into a full inventory,** could add more to a player's record than they really received.
+- **Placing a filled container** could take items off the record that had not actually left the player's inventory.
+- **Dropping an item and picking it up again very quickly** could raise a false stored-items alert.
+- **Items waiting in a crafting grid or the cursor** were missed by `/adp fixstacks`.
+- **Double chests on Spigot** could be mixed up when a blocked placement was undone. Items spilled by water, pistons or wind charges are also found more reliably.
+- **Mobs that teleport, despawn or change into something else** while a player has their inventory open, villagers included, now close that menu so it cannot be used to copy items.
+- **On Folia, menus were closed too late during a server shutdown,** and some delayed tasks could run on the wrong thread.
+- **Stopping the server** now finishes every cleanup step even when one of them fails.
+- **A failed start no longer erases the note that the server crashed last time,** and a broken data folder is reported before anything else.
+- **Moving data over from the old plugin folder** no longer follows links out of that folder, and a half-finished move is started again cleanly.
+- **The mark-signing key file** is created readable by the server owner only, and broken lines in it are reported with their line number instead of being skipped.
+- **Hidden marks were missed in some packets on 26.3 and newer,** and sending items to players is safer on newer Java versions and during `/reload`.
+- **Sulfur cube problems on newer or unsupported server builds** are now reported once instead of silently turning the check off.
 
 ## [4.11.0] - 2026-12-21
 
