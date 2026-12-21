@@ -5,6 +5,7 @@ import com.esmpfun.antidupe.api.event.DupeAlertEvent
 import com.esmpfun.antidupe.api.event.DupeBlockedEvent
 import com.esmpfun.antidupe.api.event.DupeRemovalEvent
 import com.esmpfun.antidupe.api.model.AlertKind
+import com.esmpfun.antidupe.api.model.MarkState
 import com.esmpfun.antidupe.api.model.Protection
 import com.esmpfun.antidupe.api.model.Severity as ApiSeverity
 import com.esmpfun.antidupe.ledger.AlertType
@@ -13,6 +14,7 @@ import com.esmpfun.antidupe.ledger.DupeAlert
 import com.esmpfun.antidupe.ledger.LedgerAction
 import com.esmpfun.antidupe.ledger.LedgerMetadata
 import com.esmpfun.antidupe.ledger.MemoryLedgerStorage
+import com.esmpfun.antidupe.ledger.OwnershipManager
 import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.platform.PlatformScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +26,7 @@ import org.bukkit.Bukkit
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.NamespacedKey
 import org.bukkit.Server
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
@@ -35,6 +38,9 @@ import org.bukkit.inventory.Inventory
 import org.bukkit.inventory.InventoryView
 import org.bukkit.inventory.ItemStack
 import org.bukkit.inventory.PlayerInventory
+import org.bukkit.inventory.meta.ItemMeta
+import org.bukkit.persistence.PersistentDataContainer
+import org.bukkit.persistence.PersistentDataType
 import org.bukkit.plugin.EventExecutor
 import org.bukkit.plugin.Plugin
 import org.bukkit.plugin.PluginManager
@@ -300,5 +306,108 @@ class ApiContractTest {
             DupeAlertEvent.getHandlerList().unregister(dummyListener)
             serverField.set(null, prevServer)
         }
+    }
+
+    @Test
+    fun `degraded mode strips configured owner and signature keys while reporting no mark`() {
+        val primary = NamespacedKey("customns", "owner_tag")
+        val primarySig = NamespacedKey("customns", "owner_tag_sig")
+        val legacy = NamespacedKey("oldns", "adp_owner")
+        val legacySig = NamespacedKey("oldns", "adp_owner_sig")
+        val tags = mutableMapOf(
+            primary to UUID.randomUUID().toString(),
+            primarySig to "sig1",
+            legacy to UUID.randomUUID().toString(),
+            legacySig to "sig2"
+        )
+        val stack = object : ItemStack() {
+            override fun getType(): Material = Material.DIAMOND_BLOCK
+            override fun getAmount(): Int = 1
+            override fun hasItemMeta(): Boolean = tags.isNotEmpty()
+            override fun getItemMeta(): ItemMeta {
+                val snapshot = tags.toMutableMap()
+                val pdc = proxy<PersistentDataContainer> { m, a ->
+                    when (m) {
+                        "get" -> snapshot[a[0] as NamespacedKey]
+                        "set" -> { snapshot[a[0] as NamespacedKey] = a[2] as String; null }
+                        "remove" -> { snapshot.remove(a[0] as NamespacedKey); null }
+                        "getKeys" -> snapshot.keys
+                        "has" -> snapshot.containsKey(a[0] as NamespacedKey)
+                        else -> null
+                    }
+                }
+                return proxy { m, _ -> if (m == "getPersistentDataContainer") pdc else null }
+            }
+            override fun setItemMeta(meta: ItemMeta?): Boolean {
+                tags.clear()
+                meta?.persistentDataContainer?.let { pdc ->
+                    for (k in pdc.keys) pdc.get(k, PersistentDataType.STRING)?.let { tags[k] = it }
+                }
+                return true
+            }
+        }
+        val plugin = proxy<Plugin> { m, _ ->
+            when (m) {
+                "getLogger" -> Logger.getLogger("ApiContractTest")
+                "getName" -> "BetterAntiDupe"
+                else -> null
+            }
+        }
+        val fallback = OwnershipManager(plugin, primaryKey = primary, legacyKeys = listOf(legacy), signer = null, acceptUnsigned = false)
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        val api = ApiImplementation({ null }, { "5.0.0" }, scope, fallbackOwnershipProvider = { fallback })
+        try {
+            assertFalse(api.isTracking())
+            assertTrue(api.owner(stack).isEmpty)
+            assertEquals(MarkState.NONE, api.state(stack))
+
+            api.strip(stack)
+            assertTrue(tags.isEmpty(), "Expected all configured owner/sig keys to be removed, found $tags")
+
+            tags[primary] = UUID.randomUUID().toString()
+            api.close()
+            api.strip(stack)
+            assertEquals(1, tags.size, "Closed API should not mutate stacks")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `recordGrant and recordRemoval validate arguments, sanitize source, and accept nulls`() = withCoc { api, coc, player, _ ->
+        assertFailsWith<IllegalArgumentException> {
+            api.recordGrant(player.uniqueId, Material.DIAMOND_BLOCK, -1, "Shop")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            api.recordGrant(player.uniqueId, Material.DIAMOND_BLOCK, 1, "   ")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            api.recordGrant(player.uniqueId, Material.DIAMOND_BLOCK, 1, "§c§l\n\r")
+        }
+        assertFailsWith<IllegalArgumentException> {
+            api.recordRemoval(player.uniqueId, emptyList(), "\t\u0007")
+        }
+
+        // Zero grant is a no-op.
+        api.recordGrant(player.uniqueId, Material.DIAMOND_BLOCK, 0, "Shop").get()
+        assertEquals(5, api.balance(player.uniqueId, Material.DIAMOND_BLOCK).get())
+
+        val rawSource = "§x§f§f§0§0§0§0§lShop\nName_" + "A".repeat(80)
+        api.recordGrant(player.uniqueId, Material.DIAMOND_BLOCK, 2, rawSource).get()
+        val latest = coc.getPlayerHistory(player.uniqueId, limit = 1).single()
+        val note = latest.metadata.notes.orEmpty()
+        assertTrue(note.startsWith("SYSTEM_GRANT:"))
+        val storedSource = note.removePrefix("SYSTEM_GRANT:")
+        assertFalse(storedSource.contains('§'))
+        assertFalse(storedSource.contains('\n'))
+        assertTrue(storedSource.length <= ChainOfCustody.MAX_SOURCE_LABEL_LENGTH)
+        assertTrue(storedSource.startsWith("Shop Name_"))
+
+        val airStack = object : ItemStack() {
+            override fun getType(): Material = Material.AIR
+            override fun getAmount(): Int = 0
+            override fun hasItemMeta(): Boolean = false
+        }
+        api.recordRemoval(player.uniqueId, listOf(null, airStack), "SellShop").get()
     }
 }

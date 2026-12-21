@@ -65,5 +65,7 @@ alert_thresholds:
   ELYTRA: 1
   NETHERITE_INGOT: 2
   NETHERITE_BLOCK: 1
+  # Applies to every dyed shulker box colour unless overridden individually.
+  SHULKER_BOX: 1
   DIAMOND_BLOCK: 3
   default: 5

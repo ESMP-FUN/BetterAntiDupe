@@ -158,4 +158,32 @@ class ConfigReloadHelperTest {
         val report = validateStartupConfig(cfg, mats)
         assertTrue(report.warnings.any { it.contains("redis.key_prefix") })
     }
+
+    @Test
+    fun `update settings are restart-only and validated along with non-item and legacy materials`() {
+        val cfg = YamlConfiguration().apply {
+            set("update.mode", "magic")
+            set("update.check-interval-hours", 0)
+            set("shadow_mode", true)
+        }
+        val snap = restartOnlySnapshot(cfg)
+        assertEquals("magic", snap["update.mode"])
+        assertEquals("0", snap["update.check-interval-hours"])
+
+        val mats = YamlConfiguration().apply {
+            set("tracked_materials", listOf("BEACON", "WATER", "AIR", "LEGACY_DIAMOND_BLOCK", "NOT_A_MATERIAL"))
+            set("tmar_limits.WATER", 10)
+            set("alert_thresholds.LEGACY_BEACON", 2)
+            set("alert_thresholds.default", 5)
+        }
+        val report = validateStartupConfig(cfg, mats)
+        assertTrue(report.warnings.any { it.contains("update.mode") })
+        assertTrue(report.warnings.any { it.contains("update.check-interval-hours") })
+        assertTrue(report.warnings.any { it.contains("tracked_materials") && it.contains("WATER") })
+        assertTrue(report.warnings.any { it.contains("tracked_materials") && it.contains("AIR") })
+        assertTrue(report.warnings.any { it.contains("tracked_materials") && it.contains("LEGACY_DIAMOND_BLOCK") })
+        assertTrue(report.warnings.any { it.contains("tracked_materials") && it.contains("NOT_A_MATERIAL") })
+        assertTrue(report.warnings.any { it.contains("tmar_limits") && it.contains("WATER") })
+        assertTrue(report.warnings.any { it.contains("alert_thresholds") && it.contains("LEGACY_BEACON") })
+    }
 }

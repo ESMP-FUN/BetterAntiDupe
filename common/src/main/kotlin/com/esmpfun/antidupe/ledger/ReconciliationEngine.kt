@@ -302,7 +302,7 @@ class ReconciliationEngine(
             planned.add(PlannedMaterial(material, ledgerBalance, actualCount, expected, heal, disc, worthy))
 
             if (includeTmar) {
-                val tmarLimit = tmarLimits[material]
+                val tmarLimit = lookupMaterialSetting(tmarLimits, material)
                 if (tmarLimit != null) {
                     val recentAcquisitions = ledgerStorage.getRecentAcquisitions(playerId, material)
                     if (recentAcquisitions > tmarLimit) {
@@ -557,7 +557,7 @@ class ReconciliationEngine(
 
     suspend fun checkTmar(player: Player, material: Material, addingAmount: Int): TmarCheckResult {
         val playerId = player.uniqueId
-        val limit = tmarLimits[material] ?: return TmarCheckResult(allowed = true)
+        val limit = lookupMaterialSetting(tmarLimits, material) ?: return TmarCheckResult(allowed = true)
 
         val currentRate = ledgerStorage.getRecentAcquisitions(playerId, material)
         val projectedRate = currentRate + addingAmount
@@ -919,8 +919,13 @@ class ReconciliationEngine(
 
     fun alertThresholdFor(material: Material): Int = getAlertThreshold(material)
 
+    private fun <T> lookupMaterialSetting(map: Map<Material, T>, material: Material): T? =
+        map[material] ?: if (material != Material.SHULKER_BOX && material.name.endsWith("_SHULKER_BOX")) {
+            map[Material.SHULKER_BOX]
+        } else null
+
     private fun getAlertThreshold(material: Material): Int =
-        alertThresholds[material] ?: defaultAlertThreshold
+        lookupMaterialSetting(alertThresholds, material) ?: defaultAlertThreshold
 
     private fun calculateSeverity(material: Material, excess: Int): Severity {
         val threshold = getAlertThreshold(material).coerceAtLeast(1)

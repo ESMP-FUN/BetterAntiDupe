@@ -8,6 +8,7 @@ import com.esmpfun.antidupe.api.Suspects
 import com.esmpfun.antidupe.api.model.CheckResult
 import com.esmpfun.antidupe.api.model.Discrepancy
 import com.esmpfun.antidupe.api.model.MarkState
+import com.esmpfun.antidupe.ledger.ChainOfCustody
 import com.esmpfun.antidupe.ledger.OwnershipManager
 import com.esmpfun.antidupe.api.model.SuspectInfo
 import com.esmpfun.antidupe.ledger.ReconciliationResult
@@ -22,9 +23,10 @@ import java.util.concurrent.CompletableFuture
 
 /** The plugin's side of the public API. Reads Chain of Custody fresh on every call, since it can be missing. */
 class ApiImplementation internal constructor(
-    private val cocProvider: () -> com.esmpfun.antidupe.ledger.ChainOfCustody?,
+    private val cocProvider: () -> ChainOfCustody?,
     private val versionProvider: () -> String,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val fallbackOwnershipProvider: () -> OwnershipManager? = { null }
 ) : BetterAntiDupeApi, ItemLedger, OwnershipMarks, Suspects {
 
     constructor(plugin: BetterAntiDupe, scope: CoroutineScope) : this(
@@ -33,7 +35,8 @@ class ApiImplementation internal constructor(
             @Suppress("DEPRECATION")
             plugin.description.version
         },
-        scope = scope
+        scope = scope,
+        fallbackOwnershipProvider = { plugin.getFallbackOwnershipManager() }
     )
 
     @Volatile private var closed = false
@@ -62,12 +65,18 @@ class ApiImplementation internal constructor(
         coc?.trackedMaterials ?: java.util.Collections.emptySet()
 
     override fun recordGrant(player: UUID, material: Material, amount: Int, source: String): CompletableFuture<Void?> {
+        require(amount >= 0) { "amount must not be negative: $amount" }
+        val cleanSource = ChainOfCustody.sanitizeSourceLabel(source)
+        require(cleanSource.isNotEmpty()) { "source must not be blank" }
+        if (amount == 0) return done()
         val c = coc ?: return done()
-        if (amount <= 0 || material !in c.trackedMaterials) return done()
-        return scope.future { c.recordSystemGrant(player, material, amount, source); null }
+        if (material !in c.trackedMaterials) return done()
+        return scope.future { c.recordSystemGrant(player, material, amount, cleanSource); null }
     }
 
-    override fun recordRemoval(player: UUID, removed: Collection<ItemStack>, source: String): CompletableFuture<Void?> {
+    override fun recordRemoval(player: UUID, removed: Collection<ItemStack?>, source: String): CompletableFuture<Void?> {
+        val cleanSource = ChainOfCustody.sanitizeSourceLabel(source)
+        require(cleanSource.isNotEmpty()) { "source must not be blank" }
         val c = coc ?: return done()
         val tracked = c.trackedMaterials
         val owners = HashMap<Pair<UUID, Material>, Int>()
@@ -75,7 +84,7 @@ class ApiImplementation internal constructor(
         val mine = owners.filterKeys { it.first == player }.mapKeys { it.key.second }
         if (mine.isEmpty()) return done()
         return scope.future {
-            for ((material, amount) in mine) c.recordSystemRemoval(player, material, amount, source)
+            for ((material, amount) in mine) c.recordSystemRemoval(player, material, amount, cleanSource)
             null
         }
     }
@@ -122,7 +131,8 @@ class ApiImplementation internal constructor(
     }
 
     override fun strip(stack: ItemStack) {
-        coc?.ownershipManager?.clearOwnerDeep(stack)
+        if (closed) return
+        (cocProvider()?.ownershipManager ?: fallbackOwnershipProvider())?.clearOwnerDeep(stack)
     }
 
     override fun suspicion(player: UUID): Double = coc?.suspicionOf(player) ?: 0.0

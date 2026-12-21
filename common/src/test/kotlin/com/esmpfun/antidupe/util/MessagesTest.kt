@@ -158,4 +158,79 @@ class MessagesTest {
         assertFalse(absent.any { it is TranslatableComponent })
         assertTrue(absent.any { it is TextComponent })
     }
+
+    @Test
+    fun `normalizeCode returns null for null or blank and formatForLocale uses non-English default`() {
+        assertEquals(null, Messages.normalizeCode(null))
+        assertEquals(null, Messages.normalizeCode(""))
+        assertEquals(null, Messages.normalizeCode("   "))
+
+        val defaults = yaml("""
+            hello: "Hello"
+            setup:
+              ui:
+                not-set: "not set"
+        """.trimIndent())
+        val de = yaml("hello: \"Hallo\"")
+        Messages.loadForTest(YamlConfiguration(), defaults, mapOf("de" to de), language = "de")
+        assertEquals("Hallo", Messages.formatForLocale(null, "hello"))
+        assertEquals("not set", Messages.displayName(""))
+    }
+
+    @Test
+    fun `unquoted numeric and boolean overrides work and null args render empty`() {
+        val defaults = yaml("""
+            count: "default"
+            flag: "default"
+            msg: "A=[{a}]"
+        """.trimIndent())
+        val custom = yaml("""
+            count: 0
+            flag: true
+        """.trimIndent())
+        Messages.loadForTest(custom, defaults, emptyMap(), language = "en")
+        assertEquals("0", Messages.msg("count"))
+        assertEquals("true", Messages.msg("flag"))
+        assertEquals("A=[]", Messages.msg("msg", "a" to null))
+    }
+
+    @Test
+    fun `chat builder has no leading empty component, parses colored hovers, handles style codes and console fallback`() {
+        val built = Chat.line()
+            .text("hi ")
+            .clickRunCommand("[Go]", "/adp help", hover = "§cColored §x§f§f§5§5§0§0Hex")
+            .build()
+        assertFalse(built.first().toPlainText().isEmpty() && built.size > 1)
+        val clickComp = built.first { it.clickEvent != null }
+        val hoverContents = clickComp.hoverEvent.contents
+        assertTrue(hoverContents.isNotEmpty())
+        val hoverText = hoverContents.first() as net.md_5.bungee.api.chat.hover.content.Text
+        assertTrue(hoverText.value is Array<*>)
+
+        val emptyToken = Chat.withTranslatable("§cHello", "", "item.minecraft.elytra", "Elytra")
+        assertEquals("Hello", emptyToken.joinToString("") { it.toPlainText() })
+
+        val boldAfter = Chat.withTranslatable("§cRemoved {material}§l!", "{material}", "item.minecraft.elytra", "Elytra")
+        val bang = boldAfter.last { it is TextComponent } as TextComponent
+        assertEquals(ChatColor.RED, bang.color)
+        assertTrue(bang.isBold)
+
+        val hexBoldAfter = Chat.withTranslatable(
+            Messages.colorize("&#ff5500Got {material}§o!"),
+            "{material}",
+            "item.minecraft.elytra",
+            "Elytra"
+        )
+        val hexBang = hexBoldAfter.last { it is TextComponent } as TextComponent
+        assertEquals(ChatColor.of("#ff5500"), hexBang.color)
+        assertTrue(hexBang.isItalic)
+
+        val resetAfter = Chat.withTranslatable("§cRemoved {material}§r ok", "{material}", "item.minecraft.elytra", "Elytra")
+        val ok = resetAfter.last { it is TextComponent } as TextComponent
+        assertEquals(ChatColor.WHITE, ok.color)
+
+        val consoleText = Chat.toLegacyForConsole(boldAfter)
+        assertTrue(consoleText.contains("Elytra"), "Expected fallback name in console text: $consoleText")
+        assertFalse(consoleText.contains("item.minecraft.elytra"))
+    }
 }

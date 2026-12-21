@@ -15,9 +15,11 @@ import org.bukkit.command.CommandExecutor
 import org.bukkit.command.CommandSender
 import org.bukkit.command.TabCompleter
 import org.bukkit.plugin.java.JavaPlugin
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
+import kotlin.math.abs
 
 class AdpCommand(
     private val plugin: JavaPlugin,
@@ -25,7 +27,25 @@ class AdpCommand(
     private val scheduler: PlatformScheduler
 ) : CommandExecutor, TabCompleter {
 
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss")
+    companion object {
+        private const val MAX_ACCEPT_AMOUNT = 100_000
+        private const val MAX_WORLD_COORD = 30_000_000.0
+        private val DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        private val UUID_PATTERN = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+        private val cachedOfflinePlayerMethod by lazy {
+            runCatching {
+                Bukkit::class.java.getMethod("getOfflinePlayerIfCached", String::class.java)
+            }.getOrNull()
+        }
+
+        private fun formatTimestamp(epochMs: Long): String =
+            DATE_FORMATTER.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
+
+        private fun parseUuidOrNull(raw: String): UUID? =
+            if (UUID_PATTERN.matches(raw)) runCatching { UUID.fromString(raw) }.getOrNull() else null
+    }
+
     private var chainOfCustody: ChainOfCustody? = null
 
     private var enforcement: EnforcementService? = null
@@ -42,18 +62,50 @@ class AdpCommand(
         return false
     }
 
-    /** getOfflinePlayer can hit Mojang, so an unknown name is resolved off the calling thread. */
-    private fun resolvePlayer(name: String, sender: CommandSender, onResolved: (UUID) -> Unit) {
-        Bukkit.getPlayerExact(name)?.let { return onResolved(it.uniqueId) }
+    /**
+     * Resolves a player by UUID, online exact name, suspect cache, Paper cached offline profile,
+     * or async offline/Mojang lookup (falling back to ledger existence on multi-server Redis
+     * networks where a player may never have joined this backend).
+     */
+    private fun resolvePlayer(name: String, sender: CommandSender, onResolved: (UUID, String) -> Unit) {
+        val parsedUuid = parseUuidOrNull(name)
+        if (parsedUuid != null) {
+            Bukkit.getPlayer(parsedUuid)?.let { return onResolved(parsedUuid, it.name) }
+            chainOfCustody?.getSuspect(parsedUuid)?.let { return onResolved(parsedUuid, it.playerName) }
+            sender.sendMessage(Messages.msgFor(sender, "commands.player-lookup", "player" to name))
+            launchReplying(sender) {
+                val offline = Bukkit.getOfflinePlayer(parsedUuid)
+                val knownLocally = offline.isOnline || offline.hasPlayedBefore()
+                val canonicalName = offline.name ?: parsedUuid.toString()
+                val hasRecords = knownLocally || (chainOfCustody?.hasLedgerData(parsedUuid) == true)
+                scheduler.runMain(Runnable {
+                    if (hasRecords) onResolved(parsedUuid, canonicalName)
+                    else sender.sendMessage(Messages.msgFor(sender, "commands.unknown-player", "player" to name))
+                })
+            }
+            return
+        }
+
+        Bukkit.getPlayerExact(name)?.let { return onResolved(it.uniqueId, it.name) }
+        chainOfCustody?.getSuspects()
+            ?.firstOrNull { it.playerName.equals(name, ignoreCase = true) }
+            ?.let { return onResolved(it.playerId, it.playerName) }
+
         sender.sendMessage(Messages.msgFor(sender, "commands.player-lookup", "player" to name))
-        scheduler.runAsync(Runnable {
+        launchReplying(sender) {
+            val cached = cachedOfflinePlayerMethod?.let { method ->
+                runCatching { method.invoke(null, name) as? org.bukkit.OfflinePlayer }.getOrNull()
+            }
             @Suppress("DEPRECATION")
-            val offline = Bukkit.getOfflinePlayer(name)
+            val offline = cached ?: Bukkit.getOfflinePlayer(name)
+            val knownLocally = offline.isOnline || offline.hasPlayedBefore()
+            val canonicalName = offline.name ?: name
+            val hasRecords = knownLocally || (chainOfCustody?.hasLedgerData(offline.uniqueId) == true)
             scheduler.runMain(Runnable {
-                if (offline.hasPlayedBefore() || offline.isOnline) onResolved(offline.uniqueId)
+                if (hasRecords) onResolved(offline.uniqueId, canonicalName)
                 else sender.sendMessage(Messages.msgFor(sender, "commands.unknown-player", "player" to name))
             })
-        })
+        }
     }
 
     override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<out String>): Boolean {
@@ -76,8 +128,9 @@ class AdpCommand(
             "marks" -> if (requireAdmin(sender)) showMarks(sender)
             "fixstacks" -> if (requireAdmin(sender)) fixStacks(sender, args.getOrNull(1))
             "test" -> if (requireAdmin(sender)) {
-                if (args.size < 2 || args[1].equals("alert", ignoreCase = true)) onTestAlert?.invoke(sender)
-                else usage(sender, "/adp test alert")
+                if (args.size < 2 || args[1].equals("alert", ignoreCase = true)) {
+                    onTestAlert?.invoke(sender) ?: sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+                } else usage(sender, "/adp test alert")
             }
             "help", "?" -> showHelp(sender)
             else -> sender.sendMessage(Messages.msgFor(sender, "commands.unknown-subcommand"))
@@ -124,7 +177,7 @@ class AdpCommand(
                     // reconcile and remove need the player online; the rest accept offline names too.
                     "reconcile", "remove" -> if (canManage) onlineNames(args[2]) else emptyList()
                     "confirm", "clear", "accept" -> if (canManage) suspectAndOnlineNames(args[2]) else emptyList()
-                    "balance", "history", "witness", "trust", "stash" ->
+                    "balance", "history", "witness", "trust", "stash", "verify" ->
                         if (canView) suspectAndOnlineNames(args[2]) else emptyList()
                     else -> emptyList()
                 }
@@ -185,14 +238,35 @@ class AdpCommand(
     private fun fixStacks(sender: CommandSender, name: String?) {
         val coc = chainOfCustody ?: run { sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized")); return }
         val target = when {
-            name != null -> Bukkit.getPlayerExact(name)
-            else -> sender as? org.bukkit.entity.Player
+            name != null -> Bukkit.getPlayerExact(name) ?: run {
+                sender.sendMessage(Messages.msgFor(sender, "commands.fixstacks.must-be-online", "player" to name))
+                return
+            }
+            else -> sender as? org.bukkit.entity.Player ?: run {
+                usage(sender, "/adp fixstacks <player>")
+                return
+            }
         }
-        if (target == null) { usage(sender, "/adp fixstacks <player>"); return }
-        scheduler.runForEntity(target, Runnable {
-            val fixed = coc.fixStacks(target)
-            sender.sendMessage(Messages.msgFor(sender, "commands.fixstacks.done", "player" to target.name, "count" to fixed))
-        })
+        val senderLocale = Messages.localeOf(sender)
+        val targetName = target.name
+        scheduler.runForEntity(
+            target,
+            Runnable {
+                val fixed = coc.fixStacks(target)
+                scheduler.runMain(Runnable {
+                    sender.sendMessage(
+                        Messages.formatForLocale(senderLocale, "commands.fixstacks.done", "player" to targetName, "count" to fixed)
+                    )
+                })
+            },
+            Runnable {
+                scheduler.runMain(Runnable {
+                    sender.sendMessage(
+                        Messages.formatForLocale(senderLocale, "commands.fixstacks.must-be-online", "player" to targetName)
+                    )
+                })
+            }
+        )
     }
 
     private fun usage(sender: CommandSender, usage: String) {
@@ -264,18 +338,26 @@ class AdpCommand(
                 else ledgerReconcile(sender, coc, args[1])
             }
             "remove" -> if (requireLedgerPerm(sender, "antidupe.ledger.manage")) {
-                if (args.size < 2) usage(sender, "/adp ledger remove <player>")
-                else ledgerRemove(sender, coc, args[1], args.getOrNull(2).equals("confirm", ignoreCase = true))
+                when {
+                    args.size < 2 -> usage(sender, "/adp ledger remove <player>")
+                    args.size == 2 -> ledgerRemove(sender, coc, args[1], confirmed = false)
+                    args.size == 3 && args[2].equals("confirm", ignoreCase = true) ->
+                        ledgerRemove(sender, coc, args[1], confirmed = true)
+                    else -> usage(sender, "/adp ledger remove <player> [confirm]")
+                }
             }
             "trust" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) {
                 if (args.size < 2) usage(sender, "/adp ledger trust <player>")
                 else ledgerTrust(sender, coc, args[1])
             }
-            "verify" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) ledgerVerify(sender, coc)
+            "verify" -> if (requireLedgerPerm(sender, "antidupe.ledger.view")) ledgerVerify(sender, coc, args.getOrNull(1))
             // Internal target of the clickable stash coordinates; see Chat.clickRunCommand.
             "tp" -> if (requireLedgerPerm(sender, "antidupe.ledger.tp")) {
                 if (args.size < 5) usage(sender, "/adp ledger tp <world> <x> <y> <z>")
-                else ledgerTp(sender, args[1], args[2], args[3], args[4])
+                else {
+                    val worldName = args.slice(1 until args.size - 3).joinToString(" ")
+                    ledgerTp(sender, worldName, args[args.size - 3], args[args.size - 2], args[args.size - 1])
+                }
             }
             "help" -> showLedgerHelp(sender)
             else -> sender.sendMessage(Messages.msgFor(sender, "commands.unknown-ledger-subcommand"))
@@ -329,14 +411,14 @@ class AdpCommand(
     }
 
     private fun ledgerBalance(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
-        resolvePlayer(playerName, sender) { uuid ->
+        resolvePlayer(playerName, sender) { uuid, resolvedName ->
             launchReplying(sender) {
                 val balances = coc.getAllBalances(uuid).filterKeys { it != org.bukkit.Material.AIR }
                 scheduler.runMain(Runnable {
                     if (balances.isEmpty()) {
-                        sender.sendMessage(Messages.msgFor(sender, "commands.balance.none", "player" to playerName)); return@Runnable
+                        sender.sendMessage(Messages.msgFor(sender, "commands.balance.none", "player" to resolvedName)); return@Runnable
                     }
-                    sender.sendMessage(Messages.msgFor(sender, "commands.balance.header", "player" to playerName))
+                    sender.sendMessage(Messages.msgFor(sender, "commands.balance.header", "player" to resolvedName))
                     balances.entries.sortedByDescending { it.value }.forEach { (mat, count) ->
                         val key = if (count > 0) "commands.balance.line-positive" else "commands.balance.line-negative"
                         sender.sendMessage(Messages.msgFor(sender, key, "material" to mat.name, "count" to count))
@@ -347,16 +429,16 @@ class AdpCommand(
     }
 
     private fun ledgerHistory(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
-        resolvePlayer(playerName, sender) { uuid ->
+        resolvePlayer(playerName, sender) { uuid, resolvedName ->
             launchReplying(sender) {
                 val history = coc.getPlayerHistory(uuid, limit = 15)
                 scheduler.runMain(Runnable {
                     if (history.isEmpty()) {
-                        sender.sendMessage(Messages.msgFor(sender, "commands.history.none", "player" to playerName)); return@Runnable
+                        sender.sendMessage(Messages.msgFor(sender, "commands.history.none", "player" to resolvedName)); return@Runnable
                     }
-                    sender.sendMessage(Messages.msgFor(sender, "commands.history.header", "player" to playerName))
+                    sender.sendMessage(Messages.msgFor(sender, "commands.history.header", "player" to resolvedName))
                     history.forEach { entry ->
-                        val time = dateFormat.format(Date(entry.timestamp))
+                        val time = formatTimestamp(entry.timestamp)
                         val qty = if (entry.quantity >= 0)
                             Messages.msgFor(sender, "commands.history.qty-gain", "n" to entry.quantity)
                         else Messages.msgFor(sender, "commands.history.qty-loss", "n" to entry.quantity)
@@ -372,13 +454,13 @@ class AdpCommand(
     }
 
     private fun ledgerWitness(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
-        resolvePlayer(playerName, sender) { uuid ->
+        resolvePlayer(playerName, sender) { uuid, resolvedName ->
             val stats = coc.getWitnessStats(uuid)
             val reason = stats.suspicionReasonKey
                 ?.let { Messages.msgFor(sender, it, stats.suspicionReasonArgs) }
                 ?: stats.suspicionReason
             sender.sendMessage(buildString {
-                append(Messages.msgFor(sender, "commands.witness.header", "player" to playerName)).append("\n")
+                append(Messages.msgFor(sender, "commands.witness.header", "player" to resolvedName)).append("\n")
                 append(Messages.msgFor(sender, "commands.witness.total", "count" to stats.totalActions)).append("\n")
                 append(Messages.msgFor(sender, "commands.witness.witnessed",
                     "count" to stats.witnessedActions, "percent" to (stats.witnessRatio * 100).toInt())).append("\n")
@@ -410,17 +492,17 @@ class AdpCommand(
     }
 
     private fun ledgerStash(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
-        resolvePlayer(playerName, sender) { uuid ->
+        resolvePlayer(playerName, sender) { uuid, resolvedName ->
             launchReplying(sender) {
                 val stashes = coc.getPlayerStashes(uuid, limit = 20)
                 scheduler.runMain(Runnable {
                     if (stashes.isEmpty()) {
-                        sender.sendMessage(Messages.msgFor(sender, "commands.stash.none", "player" to playerName)); return@Runnable
+                        sender.sendMessage(Messages.msgFor(sender, "commands.stash.none", "player" to resolvedName)); return@Runnable
                     }
-                    sender.sendMessage(Messages.msgFor(sender, "commands.stash.header", "player" to playerName))
+                    sender.sendMessage(Messages.msgFor(sender, "commands.stash.header", "player" to resolvedName))
 
                     for (entry in stashes) {
-                        val time = dateFormat.format(Date(entry.timestamp))
+                        val time = formatTimestamp(entry.timestamp)
                         val container = entry.metadata.containerType ?: actionLabel(sender, entry.action)
                         val coords = parseContainerCoords(entry.metadata.containerLocation)
                             ?: parseEntryCoords(entry)
@@ -463,14 +545,41 @@ class AdpCommand(
         if (x == null || y == null || z == null) {
             usage(sender, "/adp ledger tp <world> <x> <y> <z>"); return
         }
-        val loc = org.bukkit.Location(world, x + 0.5, y, z + 0.5, player.location.yaw, player.location.pitch)
-        try {
-            player.teleportAsync(loc)  // Paper only, and safe from any thread
-        } catch (e: Throwable) {
-            player.teleport(loc)
+        val minY = world.minHeight - 64.0
+        val maxY = world.maxHeight + 256.0
+        if (!x.isFinite() || !y.isFinite() || !z.isFinite() ||
+            abs(x) > MAX_WORLD_COORD || abs(z) > MAX_WORLD_COORD || y !in minY..maxY
+        ) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.tp.invalid-coords")); return
         }
-        sender.sendMessage(Messages.msgFor(sender, "commands.tp.success",
-            "world" to worldName, "x" to xs, "y" to ys, "z" to zs))
+        val locale = Messages.localeOf(player)
+        fun reportResult(ok: Boolean) {
+            val message = if (ok) {
+                Messages.formatForLocale(locale, "commands.tp.success", "world" to worldName, "x" to xs, "y" to ys, "z" to zs)
+            } else {
+                Messages.formatForLocale(locale, "commands.tp.failed")
+            }
+            scheduler.runForEntity(player, Runnable {
+                if (player.isOnline) player.sendMessage(message)
+            })
+        }
+        scheduler.runForEntity(player, Runnable {
+            val loc = org.bukkit.Location(world, x + 0.5, y, z + 0.5, player.location.yaw, player.location.pitch)
+            try {
+                val future: java.util.concurrent.CompletableFuture<Boolean>? =
+                    player.teleportAsync(loc)  // Paper only, and safe from any thread
+                if (future != null) {
+                    future.whenComplete { ok, err -> reportResult(err == null && ok == true) }
+                } else {
+                    reportResult(false)
+                }
+            } catch (_: NoSuchMethodError) {
+                reportResult(runCatching { player.teleport(loc) }.getOrDefault(false))
+            } catch (e: Exception) {
+                plugin.logger.warning("[Ledger] Teleport failed for ${player.name}: ${e.message}")
+                reportResult(false)
+            }
+        })
     }
 
     private fun parseContainerCoords(loc: String?): Coords? {
@@ -493,17 +602,15 @@ class AdpCommand(
     private data class Coords(val world: String, val x: Int, val y: Int, val z: Int)
 
     private fun ledgerVerdict(sender: CommandSender, coc: ChainOfCustody, playerName: String, confirm: Boolean) {
-        resolvePlayer(playerName, sender) { uuid ->
+        resolvePlayer(playerName, sender) { uuid, resolvedName ->
             if (confirm) {
                 coc.confirmSuspect(uuid)
-                sender.sendMessage(Messages.msgFor(sender, "commands.verdict.confirmed", "player" to playerName))
+                sender.sendMessage(Messages.msgFor(sender, "commands.verdict.confirmed", "player" to resolvedName))
                 // The detection. prefix is where this key used to live; old configs still work.
                 val cmd = (plugin.config.getString("on_confirm_command", null)
                     ?: plugin.config.getString("detection.on_confirm_command", ""))?.trim().orEmpty()
                 if (cmd.isNotEmpty()) {
-                    // The stored name, not whatever was typed, goes into a console command.
-                    val name = Bukkit.getOfflinePlayer(uuid).name ?: playerName
-                    val resolved = cmd.replace("{player}", name)
+                    val resolved = cmd.replace("{player}", resolvedName)
                     scheduler.runMain(Runnable {
                         plugin.server.dispatchCommand(plugin.server.consoleSender, resolved)
                     })
@@ -511,7 +618,7 @@ class AdpCommand(
                 }
             } else {
                 coc.clearVerdict(uuid)
-                sender.sendMessage(Messages.msgFor(sender, "commands.verdict.cleared", "player" to playerName))
+                sender.sendMessage(Messages.msgFor(sender, "commands.verdict.cleared", "player" to resolvedName))
             }
         }
     }
@@ -522,14 +629,27 @@ class AdpCommand(
         if (material == null || !material.isItem) {
             sender.sendMessage(Messages.msgFor(sender, "commands.accept.unknown-item", "item" to itemName)); return
         }
-        val amount = amountText?.toIntOrNull()?.takeIf { it > 0 } ?: 1
-        resolvePlayer(playerName, sender) { uuid ->
+        if (material !in coc.trackedMaterials) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.accept.not-tracked", "item" to material.key.key)); return
+        }
+        val amount = if (amountText == null) {
+            1
+        } else {
+            val parsed = amountText.toIntOrNull()
+            if (parsed == null || parsed <= 0 || parsed > MAX_ACCEPT_AMOUNT) {
+                sender.sendMessage(Messages.msgFor(sender, "commands.accept.invalid-amount",
+                    "amount" to amountText, "max" to MAX_ACCEPT_AMOUNT))
+                return
+            }
+            parsed
+        }
+        resolvePlayer(playerName, sender) { uuid, resolvedName ->
             launchReplying(sender) {
                 coc.recordSystemGrant(uuid, material, amount, "accepted by ${sender.name}")
                 coc.clearVerdict(uuid)
                 scheduler.runMain(Runnable {
                     sender.sendMessage(Messages.msgFor(sender, "commands.accept.done",
-                        "player" to playerName, "amount" to amount, "item" to material.key.key))
+                        "player" to resolvedName, "amount" to amount, "item" to material.key.key))
                 })
             }
         }
@@ -562,7 +682,9 @@ class AdpCommand(
                         }
                     }
                     result.discrepancies.isNotEmpty() || result.tmarViolations.isNotEmpty() -> {
-                        sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.minor-surplus"))
+                        val headerKey = if (result.discrepancies.isEmpty()) "commands.reconcile.tmar-only"
+                            else "commands.reconcile.minor-surplus"
+                        sender.sendMessage(Messages.msgFor(sender, headerKey))
                         result.discrepancies.forEach { d ->
                             sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.discrepancy",
                                 "material" to humanizeEnumName(d.material.name), "actual" to d.actual,
@@ -581,8 +703,12 @@ class AdpCommand(
     }
 
     private fun reload(sender: CommandSender) {
+        val callback = onReload ?: run {
+            sender.sendMessage(Messages.msgFor(sender, "commands.not-initialized"))
+            return
+        }
         val changed = try {
-            onReload?.invoke() ?: return
+            callback()
         } catch (e: Exception) {
             plugin.logger.warning("Reload failed: ${e.message}")
             sender.sendMessage(Messages.msgFor(sender, "commands.reload.failed", "error" to (e.message ?: e.javaClass.simpleName)))
@@ -690,14 +816,14 @@ class AdpCommand(
     }
 
     private fun ledgerTrust(sender: CommandSender, coc: ChainOfCustody, playerName: String) {
-        resolvePlayer(playerName, sender) { uuid ->
+        resolvePlayer(playerName, sender) { uuid, resolvedName ->
             val trust = coc.getTrustScore(uuid)
             val scoreColor = when {
                 trust.score >= 80 -> "§a"; trust.score >= 50 -> "§e"
                 trust.score >= 20 -> "§6"; else -> "§c"
             }
             sender.sendMessage(buildString {
-                append(Messages.msgFor(sender, "commands.trust.header", "player" to playerName)).append("\n")
+                append(Messages.msgFor(sender, "commands.trust.header", "player" to resolvedName)).append("\n")
                 append(Messages.msgFor(sender, "commands.trust.score",
                     "color" to scoreColor, "score" to String.format(Messages.javaLocaleFor(sender), "%.1f", trust.score))).append("\n")
                 append(Messages.msgFor(sender, "commands.trust.verified", "count" to trust.verifiedCount)).append("\n")
@@ -708,27 +834,38 @@ class AdpCommand(
         }
     }
 
-    private fun ledgerVerify(sender: CommandSender, coc: ChainOfCustody) {
-        sender.sendMessage(Messages.msgFor(sender, "commands.verify.start"))
-        launchReplying(sender) {
-            val result = coc.verifyIntegrity()
-            scheduler.runMain(Runnable {
-                if (result.valid) {
-                    if (result.resetCount > 0) {
-                        sender.sendMessage(Messages.msgFor(sender, "commands.verify.ok-with-resets",
-                            "count" to result.entriesVerified, "resets" to result.resetCount))
-                    } else {
-                        sender.sendMessage(Messages.msgFor(sender, "commands.verify.ok", "count" to result.entriesVerified))
-                    }
+    private fun ledgerVerify(sender: CommandSender, coc: ChainOfCustody, playerName: String? = null) {
+        if (playerName == null) {
+            sender.sendMessage(Messages.msgFor(sender, "commands.verify.start"))
+            launchReplying(sender) {
+                val result = coc.verifyIntegrity(null)
+                scheduler.runMain(Runnable { sendVerifyResult(sender, result) })
+            }
+        } else {
+            resolvePlayer(playerName, sender) { uuid, resolvedName ->
+                sender.sendMessage(Messages.msgFor(sender, "commands.verify.start-player", "player" to resolvedName))
+                launchReplying(sender) {
+                    val result = coc.verifyIntegrity(uuid)
+                    scheduler.runMain(Runnable { sendVerifyResult(sender, result) })
                 }
-                else {
-                    val error = result.errorKey?.let { Messages.msgFor(sender, it, result.errorArgs) } ?: result.error ?: ""
-                    sender.sendMessage(Messages.msgFor(sender, "commands.verify.fail-header"))
-                    sender.sendMessage(Messages.msgFor(sender, "commands.verify.fail-error", "error" to error))
-                    sender.sendMessage(Messages.msgFor(sender, "commands.verify.fail-broken", "entry" to (result.brokenAt ?: "")))
-                    sender.sendMessage(Messages.msgFor(sender, "commands.verify.fail-last-valid", "entry" to (result.lastValidEntry ?: "")))
-                }
-            })
+            }
+        }
+    }
+
+    private fun sendVerifyResult(sender: CommandSender, result: com.esmpfun.antidupe.ledger.IntegrityResult) {
+        if (result.valid) {
+            if (result.resetCount > 0) {
+                sender.sendMessage(Messages.msgFor(sender, "commands.verify.ok-with-resets",
+                    "count" to result.entriesVerified, "resets" to result.resetCount))
+            } else {
+                sender.sendMessage(Messages.msgFor(sender, "commands.verify.ok", "count" to result.entriesVerified))
+            }
+        } else {
+            val error = result.errorKey?.let { Messages.msgFor(sender, it, result.errorArgs) } ?: result.error ?: ""
+            sender.sendMessage(Messages.msgFor(sender, "commands.verify.fail-header"))
+            sender.sendMessage(Messages.msgFor(sender, "commands.verify.fail-error", "error" to error))
+            sender.sendMessage(Messages.msgFor(sender, "commands.verify.fail-broken", "entry" to (result.brokenAt ?: "")))
+            sender.sendMessage(Messages.msgFor(sender, "commands.verify.fail-last-valid", "entry" to (result.lastValidEntry ?: "")))
         }
     }
 }

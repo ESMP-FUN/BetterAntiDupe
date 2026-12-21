@@ -22,18 +22,22 @@ public interface OwnershipMarks {
 
     /**
      * The player this item is marked as belonging to, if the mark is trusted.
+     * Returns empty when {@link BetterAntiDupeApi#isTracking()} is {@code false}.
      * Must be called on the stack's owning thread for live inventory items.
      */
     Optional<UUID> owner(ItemStack stack);
 
     /**
      * True when the item carries a trusted owner mark.
+     * Returns {@code false} when {@link BetterAntiDupeApi#isTracking()} is {@code false}.
      * Must be called on the stack's owning thread for live inventory items.
      */
     boolean isMarked(ItemStack stack);
 
     /**
      * What the item's mark looks like: signed, from before signing, faked, or signed elsewhere.
+     * Returns {@link MarkState#NONE} when {@link BetterAntiDupeApi#isTracking()} is {@code false}
+     * because the signing key is not loaded.
      * Must be called on the stack's owning thread for live inventory items.
      *
      * @since API level 2
@@ -41,7 +45,9 @@ public interface OwnershipMarks {
     MarkState state(ItemStack stack);
 
     /**
-     * Removes the owner mark from this stack in place, including marks under older names.
+     * Removes the owner mark from this stack in place, including marks under older names and
+     * nested containers. Still clears configured primary and legacy keys and their signatures
+     * when {@link BetterAntiDupeApi#isTracking()} is {@code false}.
      * Must be called on the stack's owning thread for live inventory items.
      */
     void strip(ItemStack stack);

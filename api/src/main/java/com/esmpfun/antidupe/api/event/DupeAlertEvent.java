@@ -13,7 +13,9 @@ import org.bukkit.event.HandlerList;
  * Fired before an alert reaches staff, webhooks and automatic removal. Cancel it to drop the
  * alert completely, for example when your plugin knows the items are legitimate.
  *
- * <p>Always fired off the main thread.
+ * <p>Always fired off the main thread. Listeners may run concurrently on background worker threads,
+ * so hop back to the main thread (or the owning region thread on Folia) before calling Bukkit
+ * world or inventory APIs.
  */
 public final class DupeAlertEvent extends Event implements Cancellable {
 

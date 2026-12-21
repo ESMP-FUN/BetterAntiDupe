@@ -6,7 +6,7 @@ modrinth: betterantidupe
 github: ESMP-FUN/BetterAntiDupe
 
 permission: antidupe.admin.update
-command-root: /antidupe
+command-root: /adp
 user-agent-contact: https://github.com/ESMP-FUN/BetterAntiDupe
 prefix: "<gold>[AntiDupe]</gold>"
 

@@ -1,5 +1,6 @@
 package com.esmpfun.antidupe
 
+import org.bukkit.Material
 import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.configuration.file.FileConfiguration
 import org.bukkit.configuration.file.YamlConfiguration
@@ -19,7 +20,29 @@ val LIVE_KEYS = listOf(
 
 private val VALID_BACKENDS = setOf("SQLITE", "REDIS", "MEMORY")
 private val VALID_UNSIGNED_POLICIES = setOf("AUTO", "ACCEPT", "IGNORE")
+private val VALID_UPDATE_MODES = setOf("off", "check-only", "notify", "download", "auto-stage")
 internal val VALID_ENFORCEMENT_SIGNALS = setOf("entity-dupe", "balance-discrepancy", "drop-excess")
+
+internal data class MaterialParseResult(
+    val material: Material?,
+    val warningReason: String? = null
+)
+
+internal fun parseConfiguredMaterial(raw: String): MaterialParseResult {
+    val trimmed = raw.trim()
+    val material = try {
+        Material.valueOf(trimmed.uppercase())
+    } catch (_: IllegalArgumentException) {
+        return MaterialParseResult(null, "unknown material '$raw'")
+    }
+    if (material.name.startsWith("LEGACY_")) {
+        return MaterialParseResult(null, "legacy material '$raw' is not supported")
+    }
+    if (material.isAir || !material.isItem) {
+        return MaterialParseResult(null, "'$raw' is not a carryable item")
+    }
+    return MaterialParseResult(material)
+}
 
 internal fun restartOnlySnapshot(config: ConfigurationSection): Map<String, String> =
     config.getValues(true)
@@ -175,12 +198,32 @@ internal fun validateStartupConfig(
         warnings += "Unknown ownership.accept_v1_marks '$acceptV1Marks'; using AUTO. Valid values: AUTO, ACCEPT, IGNORE."
     }
 
-    if (materialsConfig.getStringList("tracked_materials").isEmpty()) {
+    val updateMode = (config.getString("update.mode", "notify") ?: "notify").trim().lowercase()
+    if (updateMode !in VALID_UPDATE_MODES) {
+        warnings += "Unknown update.mode '$updateMode'; valid values: ${VALID_UPDATE_MODES.joinToString(", ")}."
+    }
+    val updateIntervalHours = config.getInt("update.check-interval-hours", 6)
+    if (updateIntervalHours < 1) {
+        warnings += "update.check-interval-hours ($updateIntervalHours) must be at least 1."
+    }
+
+    val trackedList = materialsConfig.getStringList("tracked_materials")
+    if (trackedList.isEmpty()) {
         warnings += "No tracked_materials configured in materials.yml; using defaults."
+    } else {
+        for (raw in trackedList) {
+            parseConfiguredMaterial(raw).warningReason?.let { reason ->
+                warnings += "Invalid material in tracked_materials: $reason; skipping."
+            }
+        }
     }
 
     materialsConfig.getConfigurationSection("tmar_limits")?.let { section ->
         section.getKeys(false).forEach { key ->
+            val parsed = parseConfiguredMaterial(key)
+            if (parsed.warningReason != null) {
+                warnings += "Invalid material in tmar_limits: ${parsed.warningReason}; skipping."
+            }
             val value = section.getInt(key)
             if (value <= 0) {
                 warnings += "tmar_limits.$key ($value) must be positive; ignoring this limit."
@@ -190,6 +233,12 @@ internal fun validateStartupConfig(
 
     materialsConfig.getConfigurationSection("alert_thresholds")?.let { section ->
         section.getKeys(false).forEach { key ->
+            if (!key.equals("default", ignoreCase = true)) {
+                val parsed = parseConfiguredMaterial(key)
+                if (parsed.warningReason != null) {
+                    warnings += "Invalid material in alert_thresholds: ${parsed.warningReason}; skipping."
+                }
+            }
             val value = section.getInt(key, 5)
             if (value <= 0) {
                 warnings += "alert_thresholds.$key ($value) must be at least 1; using 1."

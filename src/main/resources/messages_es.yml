@@ -105,7 +105,7 @@ commands:
       - "&e/adp ledger reconcile <jugador> &7- Forzar comprobación de saldo"
       - "&e/adp ledger remove <jugador> &7- Retirar lo que lleva de más"
       - "&e/adp ledger trust <jugador> &7- Puntuación de confianza"
-      - "&e/adp ledger verify &7- Verificar la integridad de la cadena"
+      - "&e/adp ledger verify [player] &7- Verificar la integridad de la cadena"
     admin-only-lines:
       - "&e/adp marks &7- Estado de las firmas de marcas de dueño"
       - "&e/adp fixstacks [jugador] &7- Hacer que objetos iguales que no se apilan vuelvan a apilarse"
@@ -128,7 +128,7 @@ commands:
     - "&e/adp ledger confirm <jugador> &7- Confirmar un duper real (fija la sospecha)"
     - "&e/adp ledger clear <jugador> &7- Marcar falso positivo (reinicia la sospecha)"
     - "&e/adp ledger accept <jugador> <objeto> [cantidad] &7- Consiguió este objeto de forma legítima (recompensa o tienda): registrarlo para que deje de alertar"
-    - "&e/adp ledger verify &7- Verificar la integridad de la cadena"
+    - "&e/adp ledger verify [player] &7- Verificar la integridad de la cadena"
 
   status:
     header: "&6&lEstado de Chain of Custody"
@@ -217,10 +217,14 @@ commands:
     players-only: "&cSolo los jugadores pueden teletransportarse."
     world-not-found: "&cMundo no encontrado: {world}"
     success: "&aTeletransportado a {world} {x}, {y}, {z}."
+    invalid-coords: "&cLas coordenadas deben ser números válidos dentro de los límites del mundo."
+    failed: "&cNo se pudo teletransportar a esa ubicación."
 
   accept:
     done: "&aSe registró &e{amount} {item}&a como propiedad legítima de &e{player}&a y se limpió su alerta."
     unknown-item: "&c'{item}' no es un objeto. Usa su nombre de Minecraft, como elytra o diamond_block."
+    not-tracked: "&c'{item}' no está en tracked_materials (materials.yml), así que no se rastrea."
+    invalid-amount: "&c'{amount}' no es una cantidad válida. Escribe un número entero de 1 a {max}."
   verdict:
     confirmed: "&e{player} &cconfirmado como duper. Sospecha fijada al máximo."
     cleared: "&e{player}&a marcado como falso positivo. Sospecha reiniciada."
@@ -238,6 +242,7 @@ commands:
     skip-failed: "La comprobación falló, mira la consola"
     dupe-detected: "&c&l¡DUPE DETECTADO!"
     minor-surplus: "&eObjetos menores sin registrar (por debajo del límite de alerta):"
+    tmar-only: "&eLímite de obtención superado (sin exceso en el inventario):"
     discrepancy: "  &c{material}: tiene {actual}, debería tener {expected} (exceso: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} en {window} min"
     clean: "&aSin discrepancias - saldos del jugador verificados"
@@ -262,6 +267,7 @@ commands:
 
   fixstacks:
     done: "&aSe revisó el inventario de {player}. &f{count} &aobjeto(s) arreglado(s) para que vuelvan a apilarse."
+    must-be-online: "&c{player} no está en línea."
   marks:
     "off": "&7Las marcas de dueño no están firmadas. Activa &fownership.signed_marks&7 en config.yml para firmarlas."
     header: "&6&lFirma de marcas de dueño"
@@ -290,6 +296,7 @@ commands:
 
   verify:
     start: "&7Verificando la integridad de la cadena..."
+    start-player: "&7Verificando la integridad de la cadena de &e{player}&7..."
     ok: "&a[OK] Integridad verificada: {count} entradas correctas"
     ok-with-resets: "&a[OK] Integridad verificada: {count} entradas correctas ({resets} marca(s) de reinicio de cadena)"
     fail-header: "&c&l[X] ¡FALLO DE INTEGRIDAD DE LA CADENA!"

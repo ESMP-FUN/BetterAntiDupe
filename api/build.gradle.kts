@@ -20,6 +20,9 @@ dependencies {
 }
 
 java {
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(21))
+    }
     withSourcesJar()
     withJavadocJar()
 }
@@ -47,6 +50,24 @@ publishing {
                 name.set("BetterAntiDupe API")
                 description.set("API for other plugins to work with BetterAntiDupe")
                 url.set("https://github.com/ESMP-FUN/BetterAntiDupe")
+                licenses {
+                    license {
+                        name.set("ESMP Source-Available License")
+                        url.set("https://github.com/ESMP-FUN/BetterAntiDupe/blob/master/LICENSE")
+                    }
+                }
+                developers {
+                    developer {
+                        id.set("darkstarworks")
+                        name.set("darkstarworks")
+                        url.set("https://github.com/darkstarworks")
+                    }
+                }
+                scm {
+                    url.set("https://github.com/ESMP-FUN/BetterAntiDupe")
+                    connection.set("scm:git:https://github.com/ESMP-FUN/BetterAntiDupe.git")
+                    developerConnection.set("scm:git:ssh://git@github.com/ESMP-FUN/BetterAntiDupe.git")
+                }
             }
         }
     }

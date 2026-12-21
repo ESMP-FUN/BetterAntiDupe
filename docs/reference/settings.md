@@ -71,7 +71,7 @@ With `true`, double-clicking an item inside an open chest or other container no 
 
 **Default:** `15`
 
-Check everyone online this often, in minutes. Set `0` to turn the timer off and rely only on the two checks below.
+Check everyone online this often, in minutes. Set `0` to turn the timer off and rely only on the three checks below.
 
 </details>
 
@@ -238,7 +238,25 @@ Restart the server after changing it. Two plugins need a setting of their own ch
 
 **Default:** `INFO`
 
-How much the plugin writes to your console: `CRITICAL`, `ERROR`, `WARNING`, `INFO` or `DEBUG`. Each also shows everything more serious than itself. Use `WARNING` for a quiet console, or `DEBUG` when asked for detail while getting help.
+How much the plugin writes to your console: `CRITICAL`, `ERROR`, `WARNING`, `INFO` or `DEBUG`. `CRITICAL` and `ERROR` map to the same severe-only level. Use `WARNING` for a quiet console, or `DEBUG` to show extra `[DEBUG]` lines while getting help.
+
+</details>
+
+<details>
+
+<summary><code>update.mode</code> and <code>update.check-interval-hours</code></summary>
+
+**Defaults:** `notify` and `6`
+
+Controls automatic update checks against Modrinth (falling back to GitHub Releases). Modes:
+
+* `notify`: tell admins in game and in the console when a newer release exists.
+* `check-only`: only check when an admin runs `/adp update check`.
+* `download`: notify and allow `/adp update download`.
+* `auto-stage`: download and stage new releases automatically for the next restart. Downloads are verified against the release hash provided by Modrinth or GitHub, not a separate pinned signature, so only enable this if you accept unattended updates under that trust model.
+* `off`: disable all update checks (for offline or air-gapped servers).
+
+Restart the server after changing either setting.
 
 </details>
 

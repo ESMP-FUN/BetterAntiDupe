@@ -105,7 +105,7 @@ commands:
       - "&e/adp ledger reconcile <gracz> &7- Wymuś kontrolę salda"
       - "&e/adp ledger remove <gracz> &7- Odbierz nadmiarowe przedmioty"
       - "&e/adp ledger trust <gracz> &7- Poziom zaufania"
-      - "&e/adp ledger verify &7- Sprawdź integralność łańcucha"
+      - "&e/adp ledger verify [player] &7- Sprawdź integralność łańcucha"
     admin-only-lines:
       - "&e/adp marks &7- Stan podpisywania oznaczeń właściciela"
       - "&e/adp fixstacks [gracz] &7- Napraw przedmioty, które wyglądają tak samo, ale się nie łączą"
@@ -128,7 +128,7 @@ commands:
     - "&e/adp ledger confirm <gracz> &7- Potwierdź prawdziwego dupera (utrwala podejrzenie)"
     - "&e/adp ledger clear <gracz> &7- Oznacz fałszywy alarm (zeruje podejrzenie)"
     - "&e/adp ledger accept <gracz> <przedmiot> [ilość] &7- Legalnie zdobyty przedmiot (nagroda lub sklep): zapisz go, aby nie wywoływał alertów"
-    - "&e/adp ledger verify &7- Sprawdź integralność łańcucha"
+    - "&e/adp ledger verify [player] &7- Sprawdź integralność łańcucha"
 
   status:
     header: "&6&lStan Chain of Custody"
@@ -217,10 +217,14 @@ commands:
     players-only: "&cTeleportować mogą się tylko gracze."
     world-not-found: "&cNie znaleziono świata: {world}"
     success: "&aPrzeteleportowano do {world} {x}, {y}, {z}."
+    invalid-coords: "&cWspółrzędne muszą być poprawnymi liczbami w granicach świata."
+    failed: "&cNie udało się przeteleportować w to miejsce."
 
   accept:
     done: "&aZapisano &e{amount} {item}&a jako legalnie zdobyte przez &e{player}&a i wyczyszczono alert."
     unknown-item: "&c'{item}' nie jest przedmiotem. Użyj nazwy z Minecrafta, np. elytra albo diamond_block."
+    not-tracked: "&c'{item}' nie znajduje się w tracked_materials (materials.yml), więc nie jest śledzony."
+    invalid-amount: "&c'{amount}' nie jest poprawną ilością. Wpisz liczbę całkowitą od 1 do {max}."
   verdict:
     confirmed: "&e{player} &cpotwierdzony jako duper. Podejrzenie utrwalone."
     cleared: "&e{player}&a oznaczony jako fałszywy alarm. Podejrzenie wyzerowane."
@@ -238,6 +242,7 @@ commands:
     skip-failed: "Sprawdzenie nie powiodło się, zajrzyj do konsoli"
     dupe-detected: "&c&lWYKRYTO DUPE!"
     minor-surplus: "&eNiewielkie niewyjaśnione przedmioty (poniżej progu alertu):"
+    tmar-only: "&ePrzekroczono limit tempa zdobywania (brak nadwyżki w ekwipunku):"
     discrepancy: "  &c{material}: posiada {actual}, powinien mieć {expected} (nadwyżka: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} w {window} min"
     clean: "&aBrak rozbieżności - salda gracza potwierdzone"
@@ -262,6 +267,7 @@ commands:
 
   fixstacks:
     done: "&aSprawdzono ekwipunek gracza {player}. Naprawiono szt.: &f{count}&a, aby znów się łączyły."
+    must-be-online: "&c{player} nie jest online."
   marks:
     "off": "&7Oznaczenia właściciela nie są podpisywane. Włącz &fownership.signed_marks&7 w config.yml."
     header: "&6&lPodpisywanie oznaczeń właściciela"
@@ -290,6 +296,7 @@ commands:
 
   verify:
     start: "&7Sprawdzam integralność łańcucha..."
+    start-player: "&7Sprawdzam integralność łańcucha gracza &e{player}&7..."
     ok: "&a[OK] Integralność potwierdzona: zweryfikowanych wpisów: {count}"
     ok-with-resets: "&a[OK] Integralność potwierdzona: zweryfikowanych wpisów: {count} (znaczniki resetu łańcucha: {resets})"
     fail-header: "&c&l[X] NARUSZONA INTEGRALNOŚĆ ŁAŃCUCHA!"

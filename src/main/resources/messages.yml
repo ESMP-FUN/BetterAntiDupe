@@ -134,7 +134,7 @@ commands:
       - "&e/adp ledger reconcile <player> &7- Force reconciliation"
       - "&e/adp ledger remove <player> &7- Take back what they carry extra"
       - "&e/adp ledger trust <player> &7- Trust score"
-      - "&e/adp ledger verify &7- Verify chain integrity"
+      - "&e/adp ledger verify [player] &7- Verify chain integrity"
     admin-only-lines:
       - "&e/adp marks &7- How owner mark signing is doing"
       - "&e/adp fixstacks [player] &7- Make items that look the same but will not stack, stack again"
@@ -157,7 +157,7 @@ commands:
     - "&e/adp ledger confirm <player> &7- Confirm a real duper (pins suspicion)"
     - "&e/adp ledger clear <player> &7- Mark a false positive (resets suspicion)"
     - "&e/adp ledger accept <player> <item> [amount] &7- They got this item legitimately (a reward or a shop): record it, so it stops being flagged"
-    - "&e/adp ledger verify &7- Verify chain integrity"
+    - "&e/adp ledger verify [player] &7- Verify chain integrity"
 
   status:
     header: "&6&lChain of Custody Status"
@@ -246,10 +246,14 @@ commands:
     players-only: "&cOnly players can teleport."
     world-not-found: "&cWorld not found: {world}"
     success: "&aTeleported to {world} {x}, {y}, {z}."
+    invalid-coords: "&cCoordinates must be valid numbers inside the world bounds."
+    failed: "&cCould not teleport to that location."
 
   accept:
     done: "&aRecorded &e{amount} {item}&a as legitimately owned by &e{player}&a and cleared their alert."
     unknown-item: "&c'{item}' isn't an item. Use its Minecraft name, like elytra or diamond_block."
+    not-tracked: "&c'{item}' is not in tracked_materials (materials.yml), so it is not tracked."
+    invalid-amount: "&c'{amount}' is not a valid amount. Enter a whole number from 1 to {max}."
   verdict:
     confirmed: "&cConfirmed &e{player} &cas a duper. Suspicion pinned high."
     cleared: "&aCleared &e{player}&a (false positive). Suspicion reset."
@@ -267,6 +271,7 @@ commands:
     skip-failed: "The check failed, see the console"
     dupe-detected: "&c&lDUPE DETECTED!"
     minor-surplus: "&eMinor unaccounted items (below alert threshold):"
+    tmar-only: "&eEarn-rate limit exceeded (no inventory surplus):"
     discrepancy: "  &c{material}: has {actual}, should have {expected} (excess: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} in {window}min"
     clean: "&aNo discrepancies found - player balances verified"
@@ -292,6 +297,7 @@ commands:
   fixstacks:
     # {count} is how many items needed fixing. Items that belong to someone else are left as they are.
     done: "&aChecked {player}'s inventory. &f{count} &aitem(s) fixed so they stack again."
+    must-be-online: "&c{player} is not online."
   marks:
     "off": "&7Owner marks are not signed. Turn on &fownership.signed_marks&7 in config.yml to sign them."
     header: "&6&lOwner mark signing"
@@ -320,6 +326,7 @@ commands:
 
   verify:
     start: "&7Verifying chain integrity..."
+    start-player: "&7Verifying chain integrity for &e{player}&7..."
     ok: "&a[OK] Chain integrity verified: {count} entries OK"
     ok-with-resets: "&a[OK] Chain integrity verified: {count} entries OK ({resets} chain reset marker(s) present)"
     fail-header: "&c&l[X] CHAIN INTEGRITY FAILURE!"

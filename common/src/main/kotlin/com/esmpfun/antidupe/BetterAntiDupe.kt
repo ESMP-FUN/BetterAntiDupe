@@ -99,6 +99,7 @@ class BetterAntiDupe : JavaPlugin() {
     @Volatile private var liveTagStripperStatus = "disabled"
     private var tagStripper: com.esmpfun.antidupe.net.TagStripAdapter? = null
     private var ownershipKeys: com.esmpfun.antidupe.ledger.OwnershipKeys? = null
+    @Volatile private var fallbackOwnershipManager: com.esmpfun.antidupe.ledger.OwnershipManager? = null
     private var bootConfigSnapshot: BootConfigSnapshot? = null
     private var shutdownTracker: UncleanShutdownTracker? = null
     private var shutdownInventories: ShutdownInventories? = null
@@ -171,6 +172,13 @@ class BetterAntiDupe : JavaPlugin() {
             // Resolved before item tracking so tag concealment always hides the configured keys
             // even if storage fails to open.
             ownershipKeys = com.esmpfun.antidupe.ledger.OwnershipKeys.resolve(this, logger).also { keys ->
+                fallbackOwnershipManager = com.esmpfun.antidupe.ledger.OwnershipManager(
+                    this,
+                    primaryKey = keys.primary,
+                    legacyKeys = keys.legacy,
+                    signer = null,
+                    acceptUnsigned = false
+                )
                 if (keys.primary.toString() != "${name.lowercase()}:adp_owner") {
                     logger.info(
                         "✓ Ownership tag key: ${keys.primary}" +
@@ -240,7 +248,10 @@ class BetterAntiDupe : JavaPlugin() {
             com.esmpfun.antidupe.api.BetterAntiDupeApi::class.java, impl, this,
             org.bukkit.plugin.ServicePriority.Normal
         )
+        logger.info("✓ Public API registered (API level ${com.esmpfun.antidupe.api.BetterAntiDupeApi.API_LEVEL})")
     }
+
+    internal fun getFallbackOwnershipManager(): com.esmpfun.antidupe.ledger.OwnershipManager? = fallbackOwnershipManager
 
     private fun runDisableStep(step: String, action: () -> Unit) {
         try {
@@ -263,6 +274,7 @@ class BetterAntiDupe : JavaPlugin() {
             api?.close()
             server.servicesManager.unregisterAll(this)
             api = null
+            fallbackOwnershipManager = null
         }
         runDisableStep("metrics shutdown") {
             metrics?.shutdown()
@@ -404,12 +416,7 @@ class BetterAntiDupe : JavaPlugin() {
         var createdCoc: ChainOfCustody? = null
         try {
             var configuredMaterials = materialsConfig.getStringList("tracked_materials")
-                .mapNotNull { name ->
-                    try { Material.valueOf(name.uppercase()) }
-                    catch (e: IllegalArgumentException) {
-                        logger.warning("Invalid material in tracked_materials: $name"); null
-                    }
-                }
+                .mapNotNull { name -> parseConfiguredMaterial(name).material }
             if (configuredMaterials.isEmpty()) {
                 logger.warning("No valid materials remained in tracked_materials; falling back to the default list.")
                 configuredMaterials = DEFAULT_TRACKED_MATERIALS.map { Material.valueOf(it) }
@@ -430,13 +437,9 @@ class BetterAntiDupe : JavaPlugin() {
             val tmarLimits = mutableMapOf<Material, Int>()
             materialsConfig.getConfigurationSection("tmar_limits")?.let { section ->
                 section.getKeys(false).forEach { key ->
-                    try {
-                        val material = Material.valueOf(key.uppercase())
-                        val limit = section.getInt(key)
-                        if (limit > 0) tmarLimits[material] = limit
-                    } catch (e: IllegalArgumentException) {
-                        logger.warning("Invalid material in tmar_limits: $key")
-                    }
+                    val material = parseConfiguredMaterial(key).material ?: return@forEach
+                    val limit = section.getInt(key)
+                    if (limit > 0) tmarLimits[material] = limit
                 }
             }
 
@@ -461,11 +464,8 @@ class BetterAntiDupe : JavaPlugin() {
                     if (key.equals("default", ignoreCase = true)) {
                         defaultAlertThreshold = section.getInt(key, 5).coerceAtLeast(1)
                     } else {
-                        try {
-                            alertThresholds[Material.valueOf(key.uppercase())] = section.getInt(key).coerceAtLeast(1)
-                        } catch (e: IllegalArgumentException) {
-                            logger.warning("Invalid material in alert_thresholds: $key")
-                        }
+                        val material = parseConfiguredMaterial(key).material ?: return@forEach
+                        alertThresholds[material] = section.getInt(key).coerceAtLeast(1)
                     }
                 }
             }

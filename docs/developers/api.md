@@ -155,7 +155,8 @@ With `auto_delete_dupes` on, `DupeRemovalEvent` fires on the player's thread jus
 * `recordRemoval(...)` and all `ownership()` methods read (and `strip` changes) item data right away on the calling thread. For live inventory items, call them on that player's owning thread (the main thread on Paper and Spigot, or the entity/region thread on Folia), or pass a clone.
 * `ledger().check(player)` runs a full check (it can heal negative records, sign older marks, raise alerts, update suspicion, and remove duped items when configured) and respects the per-player cooldown. `ledger().inspect(player)` (API level 3) is read-only: it ignores the cooldown and changes nothing.
 * `ledger().trackedMaterials()` and `ledger().balances(player)` return unmodifiable snapshots.
-* `api.isTracking()` is false when item tracking could not start. The protections still run, and the record methods do nothing.
+* `recordRemoval(...)` ignores `null` and air stacks, so `Arrays.asList(inventory.getContents())` works directly.
+* `api.isTracking()` is false when item tracking could not start. The protections still run, record methods do nothing, and `owner()` / `state()` report no mark, while `ownership().strip(stack)` still removes configured marks.
 * `owner()` only returns owners the server trusts. `ownership().state(stack)` (API level 2) tells a signed mark from an old unsigned one, a faked one, or one signed by another server.
 * Do not keep a cached `BetterAntiDupeApi` reference across reloads; call `BetterAntiDupeProvider.find()` when needed, or listen for `ServiceRegisterEvent` and `ServiceUnregisterEvent`.
 * `BetterAntiDupeApi.API_LEVEL` goes up whenever the API gains something. Compare it with `api.apiLevel()` before using anything newer than the version you built against.

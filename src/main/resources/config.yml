@@ -70,7 +70,7 @@ notifications:
   # Anything else (n8n, Zapier, your own bot). Sends an HTTP POST whose body
   # describes the alert:
   # { "plugin", "type", "severity", "player", "playerUuid", "material",
-  #   "details", "timestamp" }
+  #   "details", "timestamp", "afterUncleanShutdown", "suppressedRepeats" }
   generic:
     enabled: false
     url: ""
@@ -462,7 +462,7 @@ ledger:
 
     # Also check everyone online on a timer, in minutes, so nobody is missed
     # however they play. Set to 0 to turn the timer off and rely only on the
-    # two triggers above.
+    # three triggers above.
     interval_minutes: 15
 
     # When the timer runs, wait this many milliseconds between players
@@ -480,9 +480,25 @@ setup:
     enabled: true
 
 # How much the plugin writes to your console. One of:
-# CRITICAL, ERROR, WARNING, INFO, DEBUG. Each one also shows everything above
-# it, so WARNING also shows ERROR and CRITICAL.
+# CRITICAL, ERROR, WARNING, INFO, DEBUG. CRITICAL and ERROR both map to the
+# same severe-only level. DEBUG shows extra [DEBUG] detail lines.
 console_log_level: INFO
+
+# Automatic update checks (via Modrinth, with GitHub Releases as fallback).
+# Restart the server after changing these settings.
+update:
+  # What to do when a newer version is released:
+  #   notify     - tell admins in game and in the console (default)
+  #   check-only - only check when you run /adp update check
+  #   download   - notify and let admins run /adp update download
+  #   auto-stage - download and stage the new jar automatically for the next
+  #                restart. Only use this if you accept unattended updates
+  #                verified by the release hash from Modrinth or GitHub.
+  #   off        - never check for updates (for offline or air-gapped servers)
+  mode: notify
+
+  # How often to check for updates, in hours.
+  check-interval-hours: 6
 
 # Anonymous usage statistics, sent through FastStats.
 #

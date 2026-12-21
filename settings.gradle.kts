@@ -1,3 +1,7 @@
+plugins {
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+}
+
 rootProject.name = "BetterAntiDupe"
 
 // The public API other plugins compile against, the shared code, and one adapter per group of

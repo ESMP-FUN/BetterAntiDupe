@@ -44,7 +44,15 @@ object Messages {
             plugin.dataFolder.mkdirs()
             file.writeText(commentedOverrideTemplate(defaultsText), Charsets.UTF_8)
         }
-        val custom = YamlConfiguration.loadConfiguration(file)
+        val custom = YamlConfiguration().apply {
+            try {
+                load(file)
+            } catch (e: Exception) {
+                plugin.logger.warning(
+                    "[Messages] Could not parse messages.yml (${e.message}); ignoring custom overrides and using bundled defaults."
+                )
+            }
+        }
         val defaults = YamlConfiguration().apply {
             if (defaultsText.isNotEmpty()) loadFromString(defaultsText)
         }
@@ -53,12 +61,20 @@ object Messages {
             .mapNotNull { code -> loadResource(plugin, "messages_$code.yml")?.let { code to it } }
             .toMap()
 
-        val next = buildBundle(custom, defaults, bundled, language) {
-            plugin.logger.warning(
-                "[Messages] No bundled translation for '$language' - falling back to English. " +
-                    "Available: en, pt_BR, es, de, ru, pl, auto"
-            )
-        }
+        val next = buildBundle(
+            custom, defaults, bundled, language,
+            onUnknown = {
+                plugin.logger.warning(
+                    "[Messages] No bundled translation for '$language' - falling back to English. " +
+                        "Available: en, pt_BR, es, de, ru, pl, auto"
+                )
+            },
+            onMissingBundled = { code ->
+                plugin.logger.warning(
+                    "[Messages] Bundled translation 'messages_$code.yml' could not be loaded - falling back to English."
+                )
+            }
+        )
         bundle = next
         if (next.ignoreUnmodifiedDefaults && (next.perPlayer || next.defaultLang != "en")) {
             plugin.logger.info(
@@ -90,35 +106,50 @@ object Messages {
         bundled: Map<String, FileConfiguration>,
         language: String,
         onUnknown: () -> Unit = {},
+        onMissingBundled: (String) -> Unit = {},
     ): Bundle {
         val trimmed = language.trim().lowercase(Locale.ROOT)
         val perPlayer = trimmed == "auto"
-        val defaultLang = if (perPlayer) {
-            "en"
-        } else {
-            val resolved = normalizeCode(trimmed)
-            if (resolved == null || (resolved != "en" && resolved !in bundled)) {
-                if (resolved == null) onUnknown()
-                "en"
-            } else {
-                resolved
+        val defaultLang = when {
+            perPlayer -> "en"
+            trimmed.isEmpty() -> "en"
+            else -> {
+                val resolved = normalizeCode(trimmed)
+                when {
+                    resolved == null -> { onUnknown(); "en" }
+                    resolved != "en" && resolved !in bundled -> { onMissingBundled(resolved); "en" }
+                    else -> resolved
+                }
             }
         }
         val enKeys = defaults.getKeys(true).filter { !defaults.isConfigurationSection(it) }
         val matchingEn = enKeys.count { k ->
             if (defaults.isList(k)) custom.isList(k) && custom.getStringList(k) == defaults.getStringList(k)
-            else custom.isString(k) && custom.getString(k) == defaults.getString(k)
+            else hasScalarOverride(custom, k) && custom.getString(k) == defaults.getString(k)
         }
         val ignoreUnmodifiedDefaults = enKeys.isNotEmpty() && matchingEn * 2 >= enKeys.size
         return Bundle(custom, defaults, bundled, defaultLang, perPlayer, ignoreUnmodifiedDefaults)
     }
 
+    private fun hasScalarOverride(cfg: FileConfiguration, key: String): Boolean =
+        cfg.contains(key, true) && !cfg.isConfigurationSection(key) && !cfg.isList(key) && cfg.get(key) != null
+
     private fun loadResource(plugin: JavaPlugin, name: String): FileConfiguration? =
-        plugin.getResource(name)?.use { YamlConfiguration.loadConfiguration(InputStreamReader(it, Charsets.UTF_8)) }
+        plugin.getResource(name)?.use { stream ->
+            InputStreamReader(stream, Charsets.UTF_8).use { reader ->
+                try {
+                    YamlConfiguration().apply { load(reader) }
+                } catch (e: Exception) {
+                    plugin.logger.warning("[Messages] Could not parse bundled resource '$name': ${e.message}")
+                    null
+                }
+            }
+        }
 
     fun normalizeCode(raw: String?): String? {
-        val code = raw?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_') ?: return "en"
-        if (code.isEmpty() || code == "en" || code.startsWith("en_")) return "en"
+        val code = raw?.trim()?.lowercase(Locale.ROOT)?.replace('-', '_') ?: return null
+        if (code.isEmpty()) return null
+        if (code == "en" || code.startsWith("en_")) return "en"
         if (code in BUNDLED_LANGUAGES) return code
         if (code == "pt" || code.startsWith("pt_")) return "pt_br"
         val base = code.substringBefore('_')
@@ -145,7 +176,8 @@ object Messages {
     }
 
     fun displayName(value: Any?, recipient: CommandSender? = null): String {
-        val raw = value as? String ?: return msgFor(recipient, "setup.ui.not-set")
+        val raw = (value as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return msgFor(recipient, "setup.ui.not-set")
         if (raw.trim().lowercase(Locale.ROOT) == "auto") {
             return msgFor(recipient, "setup.steps.language.options.auto")
         }
@@ -207,7 +239,7 @@ object Messages {
 
     private fun rawOrNull(b: Bundle, key: String, lang: String): String? {
         val langConfig = if (lang == "en") null else b.bundled[lang]
-        if (b.custom.isString(key)) {
+        if (hasScalarOverride(b.custom, key)) {
             val customValue = b.custom.getString(key)!!
             val matchesDefault = b.ignoreUnmodifiedDefaults &&
                 langConfig != null &&
@@ -238,7 +270,7 @@ object Messages {
     private fun format(template: String, args: Iterable<Pair<String, Any?>>): String {
         val colored = colorize(template)
         val map = LinkedHashMap<String, String>()
-        for ((k, v) in args) map[k] = v.toString()
+        for ((k, v) in args) map[k] = v?.toString() ?: ""
         if (map.isEmpty()) return colored
         return PLACEHOLDER.replace(colored) { m -> map[m.groupValues[1]] ?: m.value }
     }

@@ -105,7 +105,7 @@ commands:
       - "&e/adp ledger reconcile <Spieler> &7- Bestandsprüfung erzwingen"
       - "&e/adp ledger remove <Spieler> &7- Überzählige Items zurücknehmen"
       - "&e/adp ledger trust <Spieler> &7- Vertrauenswert"
-      - "&e/adp ledger verify &7- Ketten-Integrität prüfen"
+      - "&e/adp ledger verify [player] &7- Ketten-Integrität prüfen"
     admin-only-lines:
       - "&e/adp marks &7- Status der Markierungssignaturen"
       - "&e/adp fixstacks [Spieler] &7- Gleich aussehende, nicht stapelbare Items wieder stapelbar machen"
@@ -128,7 +128,7 @@ commands:
     - "&e/adp ledger confirm <Spieler> &7- Echten Duper bestätigen (Verdacht wird fixiert)"
     - "&e/adp ledger clear <Spieler> &7- Fehlalarm markieren (Verdacht zurücksetzen)"
     - "&e/adp ledger accept <Spieler> <Item> [Menge] &7- Rechtmäßig erhaltenes Item (Belohnung/Shop) eintragen, damit es nicht mehr gemeldet wird"
-    - "&e/adp ledger verify &7- Ketten-Integrität prüfen"
+    - "&e/adp ledger verify [player] &7- Ketten-Integrität prüfen"
 
   status:
     header: "&6&lChain-of-Custody-Status"
@@ -217,10 +217,14 @@ commands:
     players-only: "&cNur Spieler können sich teleportieren."
     world-not-found: "&cWelt nicht gefunden: {world}"
     success: "&aTeleportiert nach {world} {x}, {y}, {z}."
+    invalid-coords: "&cKoordinaten müssen gültige Zahlen innerhalb der Weltgrenzen sein."
+    failed: "&cTeleportation zu diesem Ort fehlgeschlagen."
 
   accept:
     done: "&a&e{amount} {item}&a wurde für &e{player}&a als rechtmäßig eingetragen und die Warnung gelöscht."
     unknown-item: "&c'{item}' ist kein Item. Nutze den Minecraft-Namen, zum Beispiel elytra oder diamond_block."
+    not-tracked: "&c'{item}' steht nicht in tracked_materials (materials.yml) und wird nicht verfolgt."
+    invalid-amount: "&c'{amount}' ist keine gültige Menge. Gib eine ganze Zahl von 1 bis {max} an."
   verdict:
     confirmed: "&e{player} &cals Duper bestätigt. Verdacht dauerhaft fixiert."
     cleared: "&e{player}&a entlastet (Fehlalarm). Verdacht zurückgesetzt."
@@ -238,6 +242,7 @@ commands:
     skip-failed: "Die Prüfung ist fehlgeschlagen, siehe Konsole"
     dupe-detected: "&c&lDUPE ERKANNT!"
     minor-surplus: "&eKleine unerklärte Mengen (unter der Meldegrenze):"
+    tmar-only: "&eGewinnlimit überschritten (kein Inventar-Überschuss):"
     discrepancy: "  &c{material}: hat {actual}, sollte {expected} haben (Überschuss: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} in {window} Min."
     clean: "&aKeine Abweichungen - Bestände des Spielers bestätigt"
@@ -262,6 +267,7 @@ commands:
 
   fixstacks:
     done: "&aInventar von {player} geprüft. &f{count} &aItem(s) repariert, damit sie wieder stapeln."
+    must-be-online: "&c{player} ist nicht online."
   marks:
     "off": "&7Besitzermarkierungen sind nicht signiert. Aktiviere &fownership.signed_marks&7 in der config.yml."
     header: "&6&lSignatur für Besitzermarkierungen"
@@ -290,6 +296,7 @@ commands:
 
   verify:
     start: "&7Prüfe die Ketten-Integrität..."
+    start-player: "&7Prüfe die Ketten-Integrität für &e{player}&7..."
     ok: "&a[OK] Integrität bestätigt: {count} Einträge in Ordnung"
     ok-with-resets: "&a[OK] Integrität bestätigt: {count} Einträge in Ordnung ({resets} Ketten-Reset-Markierung(en) vorhanden)"
     fail-header: "&c&l[X] KETTEN-INTEGRITÄT VERLETZT!"

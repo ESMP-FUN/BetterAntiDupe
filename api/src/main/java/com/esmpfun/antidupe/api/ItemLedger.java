@@ -16,7 +16,13 @@ import org.jspecify.annotations.Nullable;
  * recorded automatically; only items your plugin hands out or takes away outside of that need
  * the two record methods below.
  *
- * <p>Futures complete off the main thread. Hop back before touching the world.
+ * <p>Futures complete off the main thread and complete exceptionally if the underlying storage
+ * backend fails. Hop back before touching the world.
+ *
+ * <p>When {@link BetterAntiDupeApi#isTracking()} is {@code false}, record methods complete
+ * immediately as no-ops (after validating arguments), {@link #balance(UUID, Material)} returns
+ * {@code 0}, {@link #balances(UUID)} returns an empty map, and {@link #check(Player)} and
+ * {@link #inspect(Player)} return a skipped {@link CheckResult}.
  */
 public interface ItemLedger {
 
@@ -28,23 +34,31 @@ public interface ItemLedger {
 
     /**
      * Declares items your plugin gave a player (a reward, a shop sale, a kit), so carrying them
-     * is never treated as a dupe. Call it once per handout. Untracked materials are ignored.
+     * is never treated as a dupe. Call it once per handout. Untracked materials and an
+     * {@code amount} of {@code 0} are ignored. Control and formatting codes are stripped from
+     * {@code source}, and it is trimmed and capped at 64 characters.
      *
      * @param source short label that shows in the player's history, for example {@code "MyShop"}
+     * @throws IllegalArgumentException if {@code amount} is negative or {@code source} is blank
+     *     after sanitization
      */
     CompletableFuture<@Nullable Void> recordGrant(UUID player, Material material, int amount, String source);
 
     /**
      * Declares items your plugin took out of a player's inventory (a sell shop, a custom recipe,
      * a tax). Pass the stacks exactly as they were removed: only items marked as this player's
-     * are counted, including ones inside shulker boxes and bundles. Reads the stacks synchronously
-     * on the calling thread, so live inventory stacks must be passed from their owning thread (the
-     * main thread on Paper/Spigot, or the owning entity/region thread on Folia) or cloned there
-     * first. Once this returns, the passed stacks may be changed.
+     * are counted, including ones inside shulker boxes and bundles. {@code null} and air entries
+     * are safely ignored, so {@code Arrays.asList(inventory.getContents())} can be passed
+     * directly. Reads the stacks synchronously on the calling thread, so live inventory stacks
+     * must be passed from their owning thread (the main thread on Paper/Spigot, or the owning
+     * entity/region thread on Folia) or cloned there first. Once this returns, the passed stacks
+     * may be changed. Control and formatting codes are stripped from {@code source}, and it is
+     * trimmed and capped at 64 characters.
      *
      * @param source short label that shows in the player's history
+     * @throws IllegalArgumentException if {@code source} is blank after sanitization
      */
-    CompletableFuture<@Nullable Void> recordRemoval(UUID player, Collection<ItemStack> removed, String source);
+    CompletableFuture<@Nullable Void> recordRemoval(UUID player, Collection<@Nullable ItemStack> removed, String source);
 
     /** What the record says the player should hold of one item. */
     CompletableFuture<Integer> balance(UUID player, Material material);

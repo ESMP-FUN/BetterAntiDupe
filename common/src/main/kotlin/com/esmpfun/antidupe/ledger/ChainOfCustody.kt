@@ -42,6 +42,24 @@ class ChainOfCustody private constructor(
     @Volatile internal var onClearVerdictHook: ((UUID) -> Unit)? = null
 
     companion object {
+        internal const val MAX_SOURCE_LABEL_LENGTH = 64
+        private val HEX_SECTION_CODE = Regex("§x(?:§[0-9a-fA-F]){6}")
+        private val LEGACY_SECTION_CODE = Regex("§[0-9a-fA-Fk-oK-OrRxX]")
+
+        internal fun sanitizeSourceLabel(source: String): String {
+            val stripped = source
+                .replace(HEX_SECTION_CODE, "")
+                .replace(LEGACY_SECTION_CODE, "")
+                .replace("§", "")
+            val cleaned = buildString(stripped.length) {
+                for (ch in stripped) {
+                    if (ch == '\r' || ch == '\n' || ch == '\t') append(' ')
+                    else if (!ch.isISOControl()) append(ch)
+                }
+            }
+            return cleaned.trim().take(MAX_SOURCE_LABEL_LENGTH).trim()
+        }
+
         suspend fun initialize(
             plugin: Plugin,
             scope: CoroutineScope,
@@ -255,6 +273,9 @@ class ChainOfCustody private constructor(
     suspend fun getEntry(id: UUID): LedgerEntry? = ledgerStorage.getEntry(id)
     suspend fun getBalance(player: UUID, material: Material): Int = ledgerStorage.getBalance(player, material)
     suspend fun getAllBalances(player: UUID): Map<Material, Int> = ledgerStorage.getAllBalances(player)
+    suspend fun hasLedgerData(player: UUID): Boolean =
+        ledgerStorage.getPlayerEntries(player, limit = 1).isNotEmpty() ||
+            ledgerStorage.getAllBalances(player).isNotEmpty()
     suspend fun getPlayerHistory(player: UUID, limit: Int = 50): List<LedgerEntry> =
         ledgerStorage.getPlayerEntries(player, limit = limit.toLong())
 
@@ -323,7 +344,7 @@ class ChainOfCustody private constructor(
                     logger.info("[CoC] Chain integrity verified: ${result.entriesVerified} entries OK$resetNote")
                 } else {
                     logger.warning("[CoC] Chain integrity check found a break: ${result.error}")
-                    logger.warning("[CoC] Broken at entry: ${result.brokenAt} - investigate with /adp ledger verify")
+                    logger.warning("[CoC] Broken at entry: ${result.brokenAt} - investigate with /adp ledger verify <player> or /adp ledger verify")
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -362,6 +383,7 @@ class ChainOfCustody private constructor(
      */
     suspend fun recordSystemGrant(player: UUID, material: Material, amount: Int, source: String) {
         if (amount <= 0) return
+        val cleanSource = sanitizeSourceLabel(source).ifEmpty { "api" }
         settleTracker.begin(player)
         try {
             ledgerStorage.appendBuilt(
@@ -369,7 +391,7 @@ class ChainOfCustody private constructor(
                 action = LedgerAction.ADMIN_GIVE,
                 material = material,
                 quantity = amount,
-                metadata = LedgerMetadata(notes = "SYSTEM_GRANT:$source")
+                metadata = LedgerMetadata(notes = "SYSTEM_GRANT:$cleanSource")
             )
         } finally {
             settleTracker.end(player)
@@ -388,6 +410,7 @@ class ChainOfCustody private constructor(
     /** Declare items another plugin took out of a player's inventory, so the record drops with them. */
     suspend fun recordSystemRemoval(player: UUID, material: Material, amount: Int, source: String) {
         if (amount <= 0) return
+        val cleanSource = sanitizeSourceLabel(source).ifEmpty { "api" }
         settleTracker.begin(player)
         try {
             ledgerStorage.appendBuilt(
@@ -395,7 +418,7 @@ class ChainOfCustody private constructor(
                 action = LedgerAction.CONSUME,
                 material = material,
                 quantity = -amount,
-                metadata = LedgerMetadata(notes = "SYSTEM_REMOVAL:$source")
+                metadata = LedgerMetadata(notes = "SYSTEM_REMOVAL:$cleanSource")
             )
         } finally {
             settleTracker.end(player)

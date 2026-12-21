@@ -124,6 +124,7 @@ class ReconciliationEngineTest {
         tracked: Set<Material> = setOf(Material.DIAMOND_BLOCK, Material.BEACON),
         tmar: Map<Material, Int> = emptyMap(),
         cooldownMs: Long = 0L,
+        thresholds: Map<Material, Int> = emptyMap(),
         defaultThreshold: Int = 5,
         signer: MarkSigner? = null,
         val backend: ImmediateBackend = ImmediateBackend()
@@ -167,6 +168,7 @@ class ReconciliationEngineTest {
             scheduler = scheduler,
             suspicion = suspicion,
             reconciliationCooldown = cooldownMs,
+            alertThresholds = thresholds,
             defaultAlertThreshold = defaultThreshold,
             settle = settle,
             onContested = { contested.add(it) },
@@ -426,6 +428,30 @@ class ReconciliationEngineTest {
                 }
             }.awaitAll()
             assertEquals(400, profile.violationCount)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `SHULKER_BOX threshold and tmar limit apply to dyed variants with explicit override precedence`() = runBlocking {
+        val h = Harness(
+            tracked = setOf(Material.SHULKER_BOX, Material.RED_SHULKER_BOX, Material.BLUE_SHULKER_BOX),
+            tmar = mapOf(Material.SHULKER_BOX to 2, Material.RED_SHULKER_BOX to 5),
+            thresholds = mapOf(Material.SHULKER_BOX to 1, Material.RED_SHULKER_BOX to 3),
+            defaultThreshold = 10
+        )
+        try {
+            assertEquals(1, h.engine.alertThresholdFor(Material.BLUE_SHULKER_BOX))
+            assertEquals(3, h.engine.alertThresholdFor(Material.RED_SHULKER_BOX))
+            assertEquals(1, h.engine.alertThresholdFor(Material.SHULKER_BOX))
+
+            val p = h.player(UUID.randomUUID(), "Builder", arrayOfNulls(36))
+            h.storage.appendBuilt(p.uniqueId, LedgerAction.PICKUP, Material.BLUE_SHULKER_BOX, 2, LedgerMetadata())
+            assertTrue(h.engine.checkTmar(p, Material.BLUE_SHULKER_BOX, 0).allowed)
+            assertFalse(h.engine.checkTmar(p, Material.BLUE_SHULKER_BOX, 1).allowed)
+            assertTrue(h.engine.checkTmar(p, Material.RED_SHULKER_BOX, 4).allowed)
+            assertFalse(h.engine.checkTmar(p, Material.RED_SHULKER_BOX, 6).allowed)
         } finally {
             h.close()
         }

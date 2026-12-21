@@ -1,3 +1,5 @@
+import java.io.DataInputStream
+import java.util.jar.JarFile
 import org.gradle.api.attributes.java.TargetJvmVersion
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
@@ -35,6 +37,9 @@ project(":api").version = version
 // that is the same everywhere and is held to the 1.21 API, so nothing newer
 // sneaks in. At startup ServerAdapters picks the newest adapter that fits.
 // ============================================================================
+// Paper APIs are compileOnly (and ProGuard library inputs), never shipped. paper121 is published
+// only as a SNAPSHOT. paper264 defaults to the latest tested build until a stable 26.4 release
+// is available and can be overridden via -Ppaper264Api=...
 val paper121 = "1.21.11-R0.1-SNAPSHOT"
 val paper262 = "26.2.build.129-stable"
 val paper264 = (findProperty("paper264Api") as String?) ?: "26.4.build.64-alpha"
@@ -79,8 +84,18 @@ kotlinProjects.forEach { p ->
         }
     }
     p.tasks.withType<JavaCompile>().configureEach { options.release.set(21) }
+    // Keep runtime and general resolution on Java 21 variants so a Java 22+ dependency variant
+    // cannot slip into the shipped jar; only Paper 26.x compile/ProGuard inputs request 25.
     p.configurations.matching { it.isCanBeResolved }.configureEach {
-        attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25) }
+        attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 21) }
+    }
+}
+
+listOf(":adapter-v26_2", ":adapter-v26_4").forEach { path ->
+    project(path).afterEvaluate {
+        configurations.matching { it.name in setOf("compileClasspath", "testCompileClasspath") }.configureEach {
+            attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25) }
+        }
     }
 }
 
@@ -129,6 +144,9 @@ project(":redis-libs") {
     apply(plugin = "java-library")
     apply(plugin = "com.gradleup.shadow")
     tasks.withType<JavaCompile>().configureEach { options.release.set(21) }
+    configurations.matching { it.isCanBeResolved }.configureEach {
+        attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 21) }
+    }
     dependencies {
         "implementation"("io.lettuce:lettuce-core:$lettuce")
         // Plain classes Netty's SSL code builds on; without them the jar cannot be shrunk.
@@ -164,7 +182,9 @@ listOf(rootProject, project(":common")).forEach { p ->
     p.tasks.withType<Test>().configureEach { useJUnitPlatform() }
 }
 
-val proguardLibraries: Configuration = configurations.create("proguardLibraries")
+val proguardLibraries: Configuration = configurations.create("proguardLibraries") {
+    attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25) }
+}
 // Read before the Paper API, so ProGuard sees Bukkit's classes as Spigot has them. Otherwise a stack
 // frame it works out can name a Paper-only type, and Spigot then refuses to load that class.
 val proguardSpigot: Configuration = configurations.create("proguardSpigot")
@@ -226,6 +246,8 @@ tasks.shadowJar {
     exclude("META-INF/proguard/**")
     exclude("META-INF/maven/**")
     exclude("META-INF/native-image/**")
+    // The plugin jar is ProGuard-shrunk as a single non-MRJAR archive targeting Java 21;
+    // verifyShippedJar enforces major version <= 65 across every shipped class file.
     exclude("META-INF/versions/**")
     exclude("module-info.class")
     exclude("META-INF/*.kotlin_module")
@@ -260,6 +282,176 @@ val proguardJar = tasks.register<ProGuardTask>("proguardJar") {
 }
 
 tasks.assemble { dependsOn(proguardJar) }
+
+val verifyShippedJar = tasks.register("verifyShippedJar") {
+    dependsOn(proguardJar, tasks.shadowJar)
+    val fullJarFile = tasks.shadowJar.flatMap { it.archiveFile }
+    val finalJarFile = shippedJar
+    val expectedVersion = version.toString()
+    inputs.file(fullJarFile)
+    inputs.file(finalJarFile)
+    inputs.property("version", expectedVersion)
+    doLast {
+        fun readClassInfo(bytes: ByteArray): Triple<Int, Boolean, Boolean> {
+            val dis = DataInputStream(bytes.inputStream())
+            val magic = dis.readInt()
+            check(magic == 0xCAFEBABE.toInt()) { "Invalid class magic: $magic" }
+            dis.readUnsignedShort() // minor
+            val major = dis.readUnsignedShort()
+            val cpCount = dis.readUnsignedShort()
+            var hasTranslatable = false
+            var hasEventHandler = false
+            var i = 1
+            while (i < cpCount) {
+                when (val tag = dis.readUnsignedByte()) {
+                    1 -> {
+                        val utf = dis.readUTF()
+                        if (utf.contains("net/kyori/adventure/translation/Translatable")) hasTranslatable = true
+                        if (utf == "Lorg/bukkit/event/EventHandler;") hasEventHandler = true
+                    }
+                    3, 4, 9, 10, 11, 12, 17, 18 -> dis.skipBytes(4)
+                    5, 6 -> { dis.skipBytes(8); i++ }
+                    7, 8, 16, 19, 20 -> dis.skipBytes(2)
+                    15 -> dis.skipBytes(3)
+                    else -> error("Unknown constant pool tag $tag")
+                }
+                i++
+            }
+            return Triple(major, hasTranslatable, hasEventHandler)
+        }
+
+        fun countEventHandlerMethods(bytes: ByteArray): Int {
+            val dis = DataInputStream(bytes.inputStream())
+            if (dis.readInt() != 0xCAFEBABE.toInt()) return 0
+            dis.skipBytes(4) // minor, major
+            val cpCount = dis.readUnsignedShort()
+            val utf8 = arrayOfNulls<String>(cpCount)
+            var i = 1
+            while (i < cpCount) {
+                when (val tag = dis.readUnsignedByte()) {
+                    1 -> utf8[i] = dis.readUTF()
+                    3, 4, 9, 10, 11, 12, 17, 18 -> dis.skipBytes(4)
+                    5, 6 -> { dis.skipBytes(8); i++ }
+                    7, 8, 16, 19, 20 -> dis.skipBytes(2)
+                    15 -> dis.skipBytes(3)
+                    else -> error("Unknown constant pool tag $tag")
+                }
+                i++
+            }
+            dis.skipBytes(6) // access, this, super
+            val ifCount = dis.readUnsignedShort()
+            dis.skipBytes(ifCount * 2)
+            fun skipAttributes(): Boolean {
+                var found = false
+                val attrCount = dis.readUnsignedShort()
+                repeat(attrCount) {
+                    val nameIdx = dis.readUnsignedShort()
+                    val len = dis.readInt()
+                    val name = utf8[nameIdx]
+                    if (name == "RuntimeVisibleAnnotations") {
+                        val data = ByteArray(len)
+                        dis.readFully(data)
+                        val adis = DataInputStream(data.inputStream())
+                        val numAnn = adis.readUnsignedShort()
+                        repeat(numAnn) {
+                            val typeIdx = adis.readUnsignedShort()
+                            if (utf8[typeIdx] == "Lorg/bukkit/event/EventHandler;") found = true
+                            fun skipValue() {
+                                when (adis.readUnsignedByte().toChar()) {
+                                    'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z', 's', 'c' -> adis.skipBytes(2)
+                                    'e' -> adis.skipBytes(4)
+                                    '@' -> {
+                                        adis.skipBytes(2)
+                                        val pairs = adis.readUnsignedShort()
+                                        repeat(pairs) { adis.skipBytes(2); skipValue() }
+                                    }
+                                    '[' -> repeat(adis.readUnsignedShort()) { skipValue() }
+                                    else -> error("Unknown annotation element tag")
+                                }
+                            }
+                            val pairs = adis.readUnsignedShort()
+                            repeat(pairs) { adis.skipBytes(2); skipValue() }
+                        }
+                    } else {
+                        dis.skipBytes(len)
+                    }
+                }
+                return found
+            }
+            val fieldCount = dis.readUnsignedShort()
+            repeat(fieldCount) {
+                dis.skipBytes(6)
+                skipAttributes()
+            }
+            var count = 0
+            val methodCount = dis.readUnsignedShort()
+            repeat(methodCount) {
+                dis.skipBytes(6)
+                if (skipAttributes()) count++
+            }
+            return count
+        }
+
+        val fullHandlers = JarFile(fullJarFile.get().asFile).use { jar ->
+            jar.entries().asSequence()
+                .filter { it.name.endsWith(".class") && it.name.startsWith("com/esmpfun/antidupe/") && !it.name.startsWith("com/esmpfun/antidupe/libs/") }
+                .sumOf { entry -> jar.getInputStream(entry).use { countEventHandlerMethods(it.readBytes()) } }
+        }
+
+        val requiredClasses = setOf(
+            "com/esmpfun/antidupe/BetterAntiDupe.class",
+            "com/esmpfun/antidupe/adapter/v1_21/Adapter1_21.class",
+            "com/esmpfun/antidupe/adapter/v26_2/Adapter26_2.class",
+            "com/esmpfun/antidupe/adapter/v26_4/Adapter26_4.class"
+        )
+        val seenClasses = mutableSetOf<String>()
+        var shippedHandlers = 0
+        var pluginYmlText: String? = null
+
+        JarFile(finalJarFile.get().asFile).use { jar ->
+            jar.entries().asSequence().forEach { entry ->
+                val name = entry.name
+                if (name == "plugin.yml") {
+                    pluginYmlText = jar.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }
+                if (!name.endsWith(".class")) return@forEach
+                seenClasses.add(name)
+                if (!name.startsWith("com/esmpfun/antidupe/") && !name.startsWith("io/github/darkstarworks/adp/pluginpulse/")) {
+                    throw GradleException("Unrelocated third-party class in shipped jar: $name")
+                }
+                val bytes = jar.getInputStream(entry).use { it.readBytes() }
+                val (major, hasTranslatable, hasEventHandler) = readClassInfo(bytes)
+                if (major > 65) {
+                    throw GradleException("Class $name has bytecode major version $major (> 65 / Java 21)")
+                }
+                val isPaperOnlyAdapter = name.startsWith("com/esmpfun/antidupe/adapter/v26_2/") ||
+                    name.startsWith("com/esmpfun/antidupe/adapter/v26_4/")
+                if (hasTranslatable && !isPaperOnlyAdapter) {
+                    throw GradleException("Paper-only Translatable reference found in Spigot-loaded class: $name")
+                }
+                if (hasEventHandler && name.startsWith("com/esmpfun/antidupe/") && !name.startsWith("com/esmpfun/antidupe/libs/")) {
+                    shippedHandlers += countEventHandlerMethods(bytes)
+                }
+            }
+        }
+
+        val missing = requiredClasses - seenClasses
+        if (missing.isNotEmpty()) {
+            throw GradleException("Missing required classes in shipped jar: $missing")
+        }
+        val yml = pluginYmlText ?: throw GradleException("plugin.yml missing from shipped jar")
+        val versionLine = yml.lines().firstOrNull { it.trim().startsWith("version:") }?.trim()
+        if (versionLine != "version: '$expectedVersion'" && versionLine != "version: $expectedVersion" && versionLine != "version: \"$expectedVersion\"") {
+            throw GradleException("plugin.yml version mismatch in shipped jar: found '$versionLine', expected '$expectedVersion'")
+        }
+        if (shippedHandlers != fullHandlers) {
+            throw GradleException("@EventHandler count mismatch after ProGuard: shipped=$shippedHandlers, full=$fullHandlers")
+        }
+        logger.lifecycle("verifyShippedJar passed: bytecode <= Java 21, $shippedHandlers/@EventHandler methods preserved, no unrelocated classes or Translatable leaks.")
+    }
+}
+
+tasks.check { dependsOn(verifyShippedJar) }
 
 runPaper {
     disablePluginJarDetection()

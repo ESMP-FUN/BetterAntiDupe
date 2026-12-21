@@ -25,7 +25,7 @@ Names of players who have logged off work as well, except for `reconcile` and `r
 | `/adp ledger confirm <player>`   | Mark them as a real duper. Runs your punishment command if you set one. |
 | `/adp ledger clear <player>`     | Mark a false alarm. Resets their suspicion. |
 | `/adp ledger status`             | How many suspects there are right now, and their names |
-| `/adp ledger verify`             | Check nobody has edited the records by hand |
+| `/adp ledger verify [player]`    | Check nobody has edited the records by hand (for one player or everyone) |
 
 Not sure how these fit together? [When an alert comes in](../using-it/when-an-alert-comes-in.md) walks through them in order.
 

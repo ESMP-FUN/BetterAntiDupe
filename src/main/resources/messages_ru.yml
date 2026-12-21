@@ -105,7 +105,7 @@ commands:
       - "&e/adp ledger reconcile <игрок> &7- Принудительная сверка баланса"
       - "&e/adp ledger remove <игрок> &7- Забрать лишние предметы"
       - "&e/adp ledger trust <игрок> &7- Рейтинг доверия"
-      - "&e/adp ledger verify &7- Проверка целостности цепочки"
+      - "&e/adp ledger verify [player] &7- Проверка целостности цепочки"
     admin-only-lines:
       - "&e/adp marks &7- Состояние подписи меток владельца"
       - "&e/adp fixstacks [игрок] &7- Починить одинаковые предметы, которые не складываются в стак"
@@ -128,7 +128,7 @@ commands:
     - "&e/adp ledger confirm <игрок> &7- Подтвердить дюпера (фиксирует подозрение)"
     - "&e/adp ledger clear <игрок> &7- Ложное срабатывание (сброс подозрения)"
     - "&e/adp ledger accept <игрок> <предмет> [количество] &7- Предмет получен честно (награда или магазин): записать, чтобы не срабатывали оповещения"
-    - "&e/adp ledger verify &7- Проверка целостности цепочки"
+    - "&e/adp ledger verify [player] &7- Проверка целостности цепочки"
 
   status:
     header: "&6&lСостояние Chain of Custody"
@@ -217,10 +217,14 @@ commands:
     players-only: "&cТелепортироваться могут только игроки."
     world-not-found: "&cМир не найден: {world}"
     success: "&aТелепортация: {world} {x}, {y}, {z}."
+    invalid-coords: "&cКоординаты должны быть корректными числами в пределах мира."
+    failed: "&cНе удалось телепортироваться в это место."
 
   accept:
     done: "&aЗаписано &e{amount} {item}&a как честно полученные игроком &e{player}&a, оповещение снято."
     unknown-item: "&c'{item}' не является предметом. Укажите название из Minecraft, например elytra или diamond_block."
+    not-tracked: "&c'{item}' отсутствует в tracked_materials (materials.yml) и не отслеживается."
+    invalid-amount: "&c'{amount}' не является корректным количеством. Укажите целое число от 1 до {max}."
   verdict:
     confirmed: "&e{player} &cподтверждён как дюпер. Подозрение зафиксировано."
     cleared: "&aПодозрение с &e{player}&a снято (ложное срабатывание)."
@@ -238,6 +242,7 @@ commands:
     skip-failed: "Проверка не удалась, смотрите консоль"
     dupe-detected: "&c&lОБНАРУЖЕН ДЮП!"
     minor-surplus: "&eНебольшой неучтённый остаток (ниже порога оповещения):"
+    tmar-only: "&eПревышен лимит скорости получения (излишков в инвентаре нет):"
     discrepancy: "  &c{material}: в наличии {actual}, должно быть {expected} (излишек: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} за {window} мин"
     clean: "&aРасхождений нет - балансы игрока подтверждены"
@@ -262,6 +267,7 @@ commands:
 
   fixstacks:
     done: "&aПроверен инвентарь {player}. Исправлено предметов: &f{count}&a, чтобы снова складывались в стак."
+    must-be-online: "&cИгрок {player} не в сети."
   marks:
     "off": "&7Метки владельца не подписываются. Включите &fownership.signed_marks&7 в config.yml."
     header: "&6&lПодпись меток владельца"
@@ -290,6 +296,7 @@ commands:
 
   verify:
     start: "&7Проверяем целостность цепочки..."
+    start-player: "&7Проверяем целостность цепочки для &e{player}&7..."
     ok: "&a[OK] Целостность подтверждена: записей в порядке: {count}"
     ok-with-resets: "&a[OK] Целостность подтверждена: записей в порядке: {count} (меток сброса цепочки: {resets})"
     fail-header: "&c&l[X] НАРУШЕНА ЦЕЛОСТНОСТЬ ЦЕПОЧКИ!"

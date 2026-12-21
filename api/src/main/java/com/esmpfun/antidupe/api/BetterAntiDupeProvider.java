@@ -10,6 +10,15 @@ import org.bukkit.Bukkit;
  * <p>Do not keep a cached {@link BetterAntiDupeApi} reference across plugin reloads. Call
  * {@link #find()} when needed, or refresh your reference using Bukkit's
  * {@code ServiceRegisterEvent} and {@code ServiceUnregisterEvent}.
+ *
+ * <p>Before calling methods added in a newer API level, compare {@link BetterAntiDupeApi#apiLevel()}:
+ * <pre>{@code
+ * BetterAntiDupeProvider.find().ifPresent(api -> {
+ *     if (api.apiLevel() >= 3) {
+ *         api.ledger().inspect(player);
+ *     }
+ * });
+ * }</pre>
  */
 public final class BetterAntiDupeProvider {
 

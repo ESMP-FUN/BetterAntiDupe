@@ -11,15 +11,55 @@ import net.md_5.bungee.api.chat.TextComponent
 import net.md_5.bungee.api.chat.TranslatableComponent
 import net.md_5.bungee.api.chat.hover.content.Text
 import org.bukkit.command.CommandSender
+import org.bukkit.command.ConsoleCommandSender
 
 object Chat {
 
     fun line(): Builder = Builder()
 
-    /** The console receives these as plain text. */
+    /** The console receives these as plain text, with translatable fallbacks expanded. */
     fun CommandSender.sendChat(components: Array<BaseComponent>) {
+        if (this is ConsoleCommandSender) {
+            sendMessage(toLegacyForConsole(components))
+            return
+        }
         @Suppress("DEPRECATION")
         spigot().sendMessage(*components)
+    }
+
+    internal fun toLegacyForConsole(components: Array<BaseComponent>): String {
+        val expanded = components.map { expandTranslatable(it) }.toTypedArray()
+        return TextComponent.toLegacyText(*expanded)
+    }
+
+    private fun expandTranslatable(component: BaseComponent): BaseComponent {
+        val copy: BaseComponent = if (component is TranslatableComponent) {
+            TextComponent(component.fallback ?: component.translate).also {
+                it.copyFormatting(component, ComponentBuilder.FormatRetention.ALL, true)
+            }
+        } else {
+            component.duplicate()
+        }
+        val extra = copy.extra
+        if (!extra.isNullOrEmpty()) {
+            copy.extra = extra.map { expandTranslatable(it) }.toMutableList()
+        }
+        return copy
+    }
+
+    private fun startsWithColorOrReset(s: String): Boolean {
+        if (s.length < 2 || s[0] != '§') return false
+        val ch = s[1].lowercaseChar()
+        return ch in '0'..'9' || ch in 'a'..'f' || ch == 'x' || ch == 'r'
+    }
+
+    private fun legacyFormattingOf(comp: BaseComponent): String = buildString {
+        comp.colorRaw?.let { append(it.toString()) }
+        if (comp.isBoldRaw == true) append("§l")
+        if (comp.isItalicRaw == true) append("§o")
+        if (comp.isUnderlinedRaw == true) append("§n")
+        if (comp.isStrikethroughRaw == true) append("§m")
+        if (comp.isObfuscatedRaw == true) append("§k")
     }
 
     /**
@@ -33,6 +73,7 @@ object Chat {
         translationKey: String,
         fallback: String
     ): Array<BaseComponent> {
+        if (token.isEmpty()) return TextComponent.fromLegacyText(formattedMessage)
         val segments = formattedMessage.split(token)
         if (segments.size == 1) return TextComponent.fromLegacyText(formattedMessage)
 
@@ -54,10 +95,10 @@ object Chat {
 
             val next = segments[i]
             if (next.isNotEmpty()) {
-                val parts = TextComponent.fromLegacyText(next)
-                if (!next.startsWith('§') && lastStyle != null && parts.isNotEmpty()) {
-                    parts[0].copyFormatting(lastStyle, ComponentBuilder.FormatRetention.FORMATTING, false)
-                }
+                val input = if (lastStyle != null && !startsWithColorOrReset(next)) {
+                    legacyFormattingOf(lastStyle) + next
+                } else next
+                val parts = TextComponent.fromLegacyText(input)
                 out.addAll(parts)
                 lastStyle = parts.lastOrNull() ?: lastStyle
             }
@@ -66,7 +107,7 @@ object Chat {
     }
 
     class Builder {
-        private val cb = ComponentBuilder("")
+        private val cb = ComponentBuilder()
 
         fun text(legacy: String): Builder {
             val parts = TextComponent.fromLegacyText(legacy)
@@ -92,7 +133,7 @@ object Chat {
             for (part in parts) {
                 part.clickEvent = ClickEvent(ClickEvent.Action.RUN_COMMAND, command)
                 if (hover.isNotEmpty()) {
-                    part.hoverEvent = HoverEvent(HoverEvent.Action.SHOW_TEXT, Text(hover))
+                    part.hoverEvent = HoverEvent(HoverEvent.Action.SHOW_TEXT, Text(TextComponent.fromLegacyText(hover)))
                 }
             }
             cb.append(parts, ComponentBuilder.FormatRetention.NONE)

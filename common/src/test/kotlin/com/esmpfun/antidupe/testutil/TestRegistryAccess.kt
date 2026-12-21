@@ -6,6 +6,7 @@ import org.bukkit.Keyed
 import org.bukkit.NamespacedKey
 import org.bukkit.Registry
 import org.bukkit.block.BlockType
+import org.bukkit.inventory.ItemType
 import org.bukkit.inventory.MenuType
 import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
@@ -31,7 +32,13 @@ class TestRegistryAccess : RegistryAccess {
     private fun emptyRegistry(registryKey: RegistryKey<*>?): Registry<*> {
         val values = ConcurrentHashMap<NamespacedKey, Keyed>()
         val isBlock = registryKey == RegistryKey.BLOCK
+        val isItem = registryKey == RegistryKey.ITEM
         val isMenu = registryKey == RegistryKey.MENU
+        val nonItems = setOf(
+            "air", "cave_air", "void_air", "water", "lava", "fire", "soul_fire",
+            "nether_portal", "end_portal", "end_gateway", "bubble_column",
+            "moving_piston", "piston_head"
+        )
         return Proxy.newProxyInstance(
             Registry::class.java.classLoader,
             arrayOf(Registry::class.java)
@@ -39,7 +46,8 @@ class TestRegistryAccess : RegistryAccess {
             when (method.name) {
                 "get", "getOrThrow" -> {
                     val key = args?.firstOrNull() as? NamespacedKey ?: return@newProxyInstance null
-                    values.computeIfAbsent(key) { stubKeyed(it, isBlock, isMenu) }
+                    if (isItem && key.key in nonItems) return@newProxyInstance null
+                    values.computeIfAbsent(key) { stubKeyed(it, isBlock, isItem, isMenu) }
                 }
                 "getKey" -> (args?.firstOrNull() as? Keyed)?.key
                 "stream" -> values.values.stream()
@@ -56,9 +64,10 @@ class TestRegistryAccess : RegistryAccess {
         } as Registry<*>
     }
 
-    private fun stubKeyed(key: NamespacedKey, isBlock: Boolean, isMenu: Boolean): Keyed {
+    private fun stubKeyed(key: NamespacedKey, isBlock: Boolean, isItem: Boolean, isMenu: Boolean): Keyed {
         val iface: Class<*> = when {
             isBlock -> BlockType::class.java
+            isItem -> ItemType::class.java
             isMenu -> MenuType::class.java
             else -> Keyed::class.java
         }
