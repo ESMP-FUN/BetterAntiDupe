@@ -98,4 +98,22 @@ class LedgerEntryJsonTest {
         val stripped = org.json.JSONObject(entry.toJson()).apply { remove("hashVersion") }.toString()
         assertEquals(LedgerEntry.HASH_VERSION_LEGACY, LedgerEntry.fromJson(stripped).hashVersion)
     }
+
+    @Test
+    fun `explicit json nulls and unknown actions deserialize cleanly and still verify`() {
+        val entry = LedgerEntry.create(player, LedgerAction.PICKUP, Material.BEACON, 2, LedgerMetadata(), null)
+        val withNulls = org.json.JSONObject(entry.toJson()).apply {
+            put("hashVersion", org.json.JSONObject.NULL)
+            getJSONObject("metadata").put("witnesses", org.json.JSONObject.NULL)
+        }
+        val parsed = LedgerEntry.fromJson(withNulls.toString())
+        assertEquals(LedgerEntry.HASH_VERSION_LEGACY, parsed.hashVersion)
+        assertEquals(null, parsed.metadata.witnesses)
+
+        val unknownAction = org.json.JSONObject(entry.toJson()).apply { put("action", "FUTURE_ACTION") }.toString()
+        val restoredUnknown = LedgerEntry.fromJson(unknownAction)
+        assertEquals(LedgerAction.UNKNOWN, restoredUnknown.action)
+        assertEquals("FUTURE_ACTION", restoredUnknown.actionRaw)
+        assertEquals("FUTURE_ACTION", org.json.JSONObject(restoredUnknown.toJson()).getString("action"))
+    }
 }

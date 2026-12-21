@@ -1,0 +1,158 @@
+package com.esmpfun.antidupe.notify
+
+import com.esmpfun.antidupe.ledger.AlertType
+import com.esmpfun.antidupe.ledger.DupeAlert
+import com.esmpfun.antidupe.ledger.Severity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.bukkit.Material
+import org.bukkit.configuration.file.YamlConfiguration
+import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.LogRecord
+import java.util.logging.Logger
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class AlertNotifierTest {
+
+    private class CapturingLogger : Logger("notify-test", null) {
+        val records = CopyOnWriteArrayList<LogRecord>()
+        init {
+            useParentHandlers = false
+            level = Level.ALL
+            addHandler(object : Handler() {
+                override fun publish(record: LogRecord) { records.add(record) }
+                override fun flush() {}
+                override fun close() {}
+            })
+        }
+    }
+
+    private fun sampleAlert(
+        player: UUID = UUID.randomUUID(),
+        name: String = "Alice_Test",
+        crash: Boolean = false
+    ) = DupeAlert(
+        type = AlertType.BALANCE_DISCREPANCY,
+        player = player,
+        playerName = name,
+        material = Material.DIAMOND_BLOCK,
+        details = "Carrying 10 Diamond Block, only 2 accounted for",
+        severity = Severity.HIGH,
+        timestamp = 1_700_000_000_000L,
+        excess = 8,
+        afterUncleanShutdown = crash
+    )
+
+    @Test
+    fun `close on unused notifier never initializes HttpClient and warns on blank enabled URLs`() {
+        val cfg = YamlConfiguration().apply {
+            set("discord.enabled", true)
+            set("discord.webhook_url", "")
+            set("telegram.enabled", true)
+            set("telegram.bot_token", "")
+            set("slack.enabled", true)
+            set("slack.webhook_url", "   ")
+            set("generic.enabled", true)
+            set("generic.url", "")
+        }
+        val logger = CapturingLogger()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val notifier = AlertNotifier(cfg, scope, logger)
+            assertFalse(notifier.httpClientLazy.isInitialized())
+            notifier.close()
+            assertFalse(notifier.httpClientLazy.isInitialized())
+            assertEquals(4, logger.records.count { it.level == Level.WARNING && it.message.contains("blank") })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `discord embed includes fields, timestamp, footer, crash note, escaping, and truncation`() {
+        val logger = CapturingLogger()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val notifier = AlertNotifier(
+                config = YamlConfiguration(),
+                scope = scope,
+                logger = logger,
+                discordTitle = { "Alert" }
+            )
+            val payload = JSONObject(notifier.discordPayload(sampleAlert(crash = true), "hello [link](https://x) *bold*", suppressedCount = 3))
+            val embed = payload.getJSONArray("embeds").getJSONObject(0)
+            assertEquals("2023-11-14T22:13:20Z", embed.getString("timestamp"))
+            assertTrue(embed.getString("description").contains("\\[link\\]"))
+            assertTrue(embed.getString("description").contains("\\*bold\\*"))
+            assertEquals("Next step: /adp ledger history Alice_Test", embed.getJSONObject("footer").getString("text"))
+            val fieldNames = (0 until embed.getJSONArray("fields").length())
+                .map { embed.getJSONArray("fields").getJSONObject(it).getString("name") }
+            assertTrue(fieldNames.containsAll(listOf("Player", "Severity", "Item", "Repeated", "Note")))
+            assertEquals("&amp;&lt;!channel&gt;", AlertNotifier.escapeSlack("&<!channel>"))
+            assertEquals("abcd...", AlertNotifier.truncate("abcdefghij", 7))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `handles 429 retry, concurrent fan-out, and suppressed repeat counts`() = runBlocking {
+        val cfg = YamlConfiguration().apply {
+            set("rate_limit_seconds", 60L)
+            set("discord.enabled", true)
+            set("discord.webhook_url", "https://example.invalid/discord")
+            set("slack.enabled", true)
+            set("slack.webhook_url", "https://example.invalid/slack")
+        }
+        val logger = CapturingLogger()
+        val bodies = CopyOnWriteArrayList<String>()
+        val discordAttempts = AtomicInteger(0)
+        var now = 10_000L
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val notifier = AlertNotifier(
+                config = cfg,
+                scope = scope,
+                logger = logger,
+                clock = { now },
+                formatPlainText = { "alert" },
+                httpPost = { url, body ->
+                    bodies.add("$url|$body")
+                    if (url.endsWith("discord") && discordAttempts.incrementAndGet() == 1) {
+                        AlertNotifier.HttpOutcome(429, retryAfterSeconds = 1L)
+                    } else {
+                        AlertNotifier.HttpOutcome(200)
+                    }
+                }
+            )
+            val alert = sampleAlert()
+            notifier.handle(alert)
+            notifier.handle(alert)
+            notifier.handle(alert)
+            delay(150)
+            // Slack succeeded concurrently while Discord waited to retry.
+            assertTrue(bodies.any { it.startsWith("https://example.invalid/slack|") })
+            delay(1_200)
+            assertEquals(2, discordAttempts.get())
+
+            now += 61_000L
+            notifier.handle(alert)
+            delay(150)
+            assertTrue(bodies.any { it.contains("(+2 similar alert(s) suppressed)") })
+        } finally {
+            scope.cancel()
+        }
+    }
+}

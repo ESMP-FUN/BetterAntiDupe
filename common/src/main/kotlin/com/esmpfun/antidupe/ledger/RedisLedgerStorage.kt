@@ -3,36 +3,36 @@ package com.esmpfun.antidupe.ledger
 import io.lettuce.core.ExperimentalLettuceCoroutinesApi
 import io.lettuce.core.Range
 import io.lettuce.core.RedisClient
+import io.lettuce.core.RedisNoScriptException
 import io.lettuce.core.ScanArgs
 import io.lettuce.core.ScanCursor
+import io.lettuce.core.ScriptOutputType
 import io.lettuce.core.SetArgs
 import io.lettuce.core.api.StatefulRedisConnection
 import io.lettuce.core.api.coroutines
 import io.lettuce.core.api.coroutines.RedisCoroutinesCommands
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlin.random.Random
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.future.await
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import org.bukkit.Material
 import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
+import kotlin.random.Random
 
 @OptIn(ExperimentalLettuceCoroutinesApi::class)
 class RedisLedgerStorage internal constructor(
     private val client: RedisClient,
     private val connection: StatefulRedisConnection<String, String>,
-    private val txConnection: StatefulRedisConnection<String, String>,
     private val redis: RedisCoroutinesCommands<String, String>,
     logger: Logger
 ) : LedgerStorage(logger) {
 
     override val sharedBackend: Boolean = true
+    private val instanceId: String = UUID.randomUUID().toString()
 
     companion object {
         private const val KEY_ENTRY = "ledger:entry:"
@@ -44,6 +44,9 @@ class RedisLedgerStorage internal constructor(
         private const val KEY_RECENT = "ledger:recent:"
         private const val KEY_BASELINE_CLAIM = "ledger:baseline-claim:"
         private const val KEY_WORLD_STOCK = "ledger:worldstock:"
+        private const val KEY_SEED_STATE = "ledger:worldstock:seed-state"
+        private const val KEY_SEED_LEASE = "ledger:worldstock:seed-lease"
+        private const val KEY_META_CHAIN_MIGRATED = "ledger:meta:chain-migration-done"
         /** Per player, the materials they have a balance key for, so reading them needs no SCAN. */
         private const val KEY_BALANCE_INDEX = "ledger:balance-index:"
         /** In the index once it was filled from a SCAN, which covers balances written before it existed. */
@@ -54,17 +57,98 @@ class RedisLedgerStorage internal constructor(
         private const val MGET_BATCH = 500
         private const val RECENT_WINDOW_MS = 5 * 60 * 1000L
         private const val RECENT_TTL_SECONDS = 360L
+        private const val MAX_CAS_RETRIES = 200
+
+        private fun sha1(script: String): String =
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(script.toByteArray(Charsets.UTF_8)))
+
+        /**
+         * Atomic compare-and-swap ledger append. Avoids WATCH/MULTI/EXEC across auto-reconnects
+         * and prevents partial writes or JVM-wide blocking on one mutex.
+         */
+        private val APPEND_SCRIPT = """
+            if ARGV[1] == '1' then
+              local tip = redis.call('GET', KEYS[4])
+              local cur = ''
+              if tip then
+                cur = string.match(tip, '"lastHash"%s*:%s*"([^"]*)"') or ''
+              end
+              if cur ~= ARGV[2] then
+                return 0
+              end
+            end
+            redis.call('SET', KEYS[1], ARGV[3])
+            redis.call('ZADD', KEYS[2], tonumber(ARGV[4]), ARGV[5])
+            redis.call('RPUSH', KEYS[3], ARGV[5])
+            redis.call('SET', KEYS[4], ARGV[6])
+            redis.call('SET', KEYS[5], ARGV[6])
+            redis.call('INCRBY', KEYS[6], tonumber(ARGV[7]))
+            redis.call('SADD', KEYS[7], ARGV[8])
+            if ARGV[9] == '1' then
+              redis.call('ZADD', KEYS[8], tonumber(ARGV[4]), ARGV[10])
+              redis.call('ZREMRANGEBYSCORE', KEYS[8], '-inf', tonumber(ARGV[11]))
+              redis.call('EXPIRE', KEYS[8], tonumber(ARGV[12]))
+            end
+            return 1
+        """.trimIndent()
+        private val APPEND_SHA = sha1(APPEND_SCRIPT)
+
+        private val DRAWDOWN_SCRIPT = """
+            local cur = tonumber(redis.call('HGET', KEYS[1], ARGV[1]) or '0')
+            local amt = tonumber(ARGV[2])
+            if cur <= 0 or amt <= 0 then return 0 end
+            local drawn = math.min(cur, amt)
+            redis.call('HSET', KEYS[1], ARGV[1], tostring(cur - drawn))
+            return drawn
+        """.trimIndent()
+        private val DRAWDOWN_SHA = sha1(DRAWDOWN_SCRIPT)
+
+        private val CONSUME_SCRIPT = """
+            local amt = tonumber(ARGV[2])
+            local thresh = tonumber(ARGV[3])
+            local rdy = ARGV[4] == '1'
+            if amt <= 0 then return 0 end
+            local left = redis.call('HINCRBY', KEYS[1], ARGV[1], -amt)
+            if left >= 0 then return 0 end
+            if not rdy then
+              redis.call('HSET', KEYS[1], ARGV[1], '0')
+              return 0
+            end
+            local deficit = -left
+            if deficit < thresh then return 0 end
+            redis.call('HSET', KEYS[1], ARGV[1], '0')
+            return deficit
+        """.trimIndent()
+        private val CONSUME_SHA = sha1(CONSUME_SCRIPT)
+
+        private val RENEW_LEASE_SCRIPT = """
+            if redis.call('GET', KEYS[1]) == ARGV[1] then
+              return redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
+            end
+            return 0
+        """.trimIndent()
+        private val RENEW_LEASE_SHA = sha1(RENEW_LEASE_SCRIPT)
+
+        private val RELEASE_LEASE_SCRIPT = """
+            if redis.call('GET', KEYS[1]) == ARGV[1] then
+              return redis.call('DEL', KEYS[1])
+            end
+            return 0
+        """.trimIndent()
+        private val RELEASE_LEASE_SHA = sha1(RELEASE_LEASE_SCRIPT)
 
         suspend fun create(
             host: String, port: Int, password: String?, database: Int,
             timeoutSeconds: Long, logger: Logger, username: String? = null, tls: Boolean = false
         ): RedisLedgerStorage {
+            val cmdTimeout = java.time.Duration.ofSeconds(timeoutSeconds.coerceAtLeast(1))
             // Built field by field, so a password with @, # or / in it works as typed and never
             // ends up in an error message.
             val uri = io.lettuce.core.RedisURI.builder()
                 .withHost(host)
                 .withPort(port)
                 .withDatabase(database)
+                .withTimeout(cmdTimeout)
                 .withSsl(tls)
                 .apply {
                     if (!password.isNullOrBlank()) {
@@ -74,21 +158,43 @@ class RedisLedgerStorage internal constructor(
                 }
                 .build()
             val client = RedisClient.create(uri)
-            // Lettuce's own default is far too long to hold a ledger write for if the Redis
-            // box stops answering.
-            val cmdTimeout = java.time.Duration.ofSeconds(timeoutSeconds.coerceAtLeast(1))
-            val connection = client.connect().apply { timeout = cmdTimeout }
-            // MULTI/EXEC is connection scoped, so writes get their own connection and a
-            // concurrent read is never swallowed into a write's transaction.
-            val txConnection = client.connect().apply { timeout = cmdTimeout }
-            val coroutines = connection.coroutines()
-            val pong = coroutines.ping()
-            if (pong != "PONG") {
-                connection.close(); txConnection.close(); client.shutdown()
-                throw IllegalStateException("Redis connection failed: expected PONG, got $pong")
+            var connection: StatefulRedisConnection<String, String>? = null
+            try {
+                connection = client.connect().apply { timeout = cmdTimeout }
+                val coroutines = connection.coroutines()
+                val pong = coroutines.ping()
+                if (pong != "PONG") {
+                    throw IllegalStateException("Redis connection failed: expected PONG, got $pong")
+                }
+                logger.info("[Ledger] Connected to Redis at $host:$port")
+                return RedisLedgerStorage(client, connection, coroutines, logger)
+            } catch (e: Exception) {
+                runCatching { connection?.close() }
+                runCatching { client.shutdown(100, 500, TimeUnit.MILLISECONDS) }
+                throw e
             }
-            logger.info("[Ledger] Connected to Redis at $host:$port")
-            return RedisLedgerStorage(client, connection, txConnection, coroutines, logger)
+        }
+    }
+
+    private fun isNoScript(t: Throwable?): Boolean {
+        var cur = t
+        var depth = 0
+        while (cur != null && depth < 5) {
+            if (cur is RedisNoScriptException) return true
+            if (cur.message?.contains("NOSCRIPT", ignoreCase = true) == true) return true
+            cur = cur.cause
+            depth++
+        }
+        return false
+    }
+
+    private suspend fun evalLong(script: String, sha: String, keys: Array<String>, vararg args: String): Long {
+        val async = connection.async()
+        return try {
+            async.evalsha<Long>(sha, ScriptOutputType.INTEGER, keys, *args).await() ?: 0L
+        } catch (e: Exception) {
+            if (!isNoScript(e)) throw e
+            async.eval<Long>(script, ScriptOutputType.INTEGER, keys, *args).await() ?: 0L
         }
     }
 
@@ -99,8 +205,79 @@ class RedisLedgerStorage internal constructor(
         redis.hset(KEY_WORLD_STOCK + owner, material.name, value.toString())
     }
 
+    override suspend fun drawDownWorldStock(owner: UUID, material: Material, amount: Int): Int {
+        if (amount <= 0) return 0
+        return clampToInt(evalLong(DRAWDOWN_SCRIPT, DRAWDOWN_SHA, arrayOf(KEY_WORLD_STOCK + owner), material.name, amount.toString()))
+    }
+
+    override suspend fun consumeWorldStock(
+        owner: UUID,
+        material: Material,
+        amount: Int,
+        threshold: Int,
+        ready: Boolean
+    ): Int {
+        if (amount <= 0) return 0
+        return clampToInt(
+            evalLong(
+                CONSUME_SCRIPT,
+                CONSUME_SHA,
+                arrayOf(KEY_WORLD_STOCK + owner),
+                material.name,
+                amount.toString(),
+                threshold.coerceAtLeast(1).toString(),
+                if (ready) "1" else "0"
+            )
+        )
+    }
+
+    override suspend fun tryClaimWorldStockSeed(leaseSeconds: Long): SeedClaim {
+        if (isWorldStockSeedDone()) return SeedClaim.ALREADY_DONE
+        val ttl = leaseSeconds.coerceAtLeast(10L)
+        val acquired = redis.set(KEY_SEED_LEASE, instanceId, SetArgs().nx().ex(ttl)) == "OK"
+        if (!acquired) return SeedClaim.IN_PROGRESS
+        if (isWorldStockSeedDone()) {
+            releaseWorldStockSeedLease()
+            return SeedClaim.ALREADY_DONE
+        }
+        return SeedClaim.CLAIMED
+    }
+
+    private suspend fun isWorldStockSeedDone(): Boolean {
+        if (redis.get(KEY_SEED_STATE) == "DONE") return true
+        val legacyStone = redis.hget(KEY_WORLD_STOCK + WorldStock.SEED_MARKER, Material.STONE.name)?.toIntOrNull()
+        if (legacyStone == 2) return true
+        val legacyAir = redis.hget(KEY_WORLD_STOCK + WorldStock.SEED_MARKER, Material.AIR.name)?.toIntOrNull()
+        return legacyAir != null && legacyAir >= 1 && legacyStone == null
+    }
+
+    override suspend fun renewWorldStockSeedLease(leaseSeconds: Long) {
+        evalLong(RENEW_LEASE_SCRIPT, RENEW_LEASE_SHA, arrayOf(KEY_SEED_LEASE), instanceId, leaseSeconds.coerceAtLeast(10L).toString())
+    }
+
+    override suspend fun completeWorldStockSeed() {
+        redis.set(KEY_SEED_STATE, "DONE")
+        redis.hset(KEY_WORLD_STOCK + WorldStock.SEED_MARKER, Material.AIR.name, "1")
+        redis.hset(KEY_WORLD_STOCK + WorldStock.SEED_MARKER, Material.STONE.name, "2")
+        releaseWorldStockSeedLease()
+    }
+
+    override suspend fun releaseWorldStockSeedLease() {
+        evalLong(RELEASE_LEASE_SCRIPT, RELEASE_LEASE_SHA, arrayOf(KEY_SEED_LEASE), instanceId)
+    }
+
+    override suspend fun isLegacyChainMigrationDone(): Boolean = redis.get(KEY_META_CHAIN_MIGRATED) == "1"
+
+    override suspend fun markLegacyChainMigrationDone() {
+        redis.set(KEY_META_CHAIN_MIGRATED, "1")
+    }
+
     override suspend fun claimBaseline(player: UUID): Boolean =
         redis.set(KEY_BASELINE_CLAIM + player, "1", SetArgs().nx().ex(BASELINE_CLAIM_SECONDS)) == "OK"
+
+    override suspend fun releaseBaselineClaim(player: UUID) {
+        redis.del(KEY_BASELINE_CLAIM + player)
+    }
 
     override suspend fun sharedSecret(name: String, candidate: String): String {
         val key = KEY_SECRET + name
@@ -110,95 +287,64 @@ class RedisLedgerStorage internal constructor(
 
     override fun close() {
         try { connection.close() } catch (e: Exception) { logger.warning("[Ledger] connection close: ${e.message}") }
-        try { txConnection.close() } catch (e: Exception) { logger.warning("[Ledger] tx connection close: ${e.message}") }
         try { client.shutdown(100, 500, TimeUnit.MILLISECONDS) } catch (e: Exception) { logger.warning("[Ledger] client shutdown: ${e.message}") }
     }
-
-    /**
-     * One mutex for every append, not one per player: transactions are connection scoped, so two
-     * players writing at once would interleave on [txConnection]. Writes use the sync command
-     * API because lettuce's coroutine API has no transactions.
-     */
-    private val txMutex = Mutex()
 
     override suspend fun appendLocked(
         player: UUID,
         build: (prevHash: String?) -> LedgerEntry
     ): LedgerEntry {
-        val tipKey = "$KEY_PLAYER_TIP$player"
         var backoff = 2L
-        while (true) {
-            val committed = txMutex.withLock {
-                withContext(Dispatchers.IO) {
-                    val sync = txConnection.sync()
-                    var inMulti = false
-                    try {
-                        sync.watch(tipKey)
-                        val prevHash = sync.get(tipKey)?.let { JSONObject(it).getString("lastHash") }
-                        val entry = build(prevHash)
-                        sync.multi()
-                        inMulti = true
-                        queueEntry(sync, entry)
-                        val result = sync.exec()
-                        inMulti = false
-                        if (result.wasDiscarded()) null else entry
-                    } catch (e: Exception) {
-                        // A lost EXEC reply might mean the write committed. Never replay it blindly.
-                        if (inMulti) try { sync.discard() } catch (_: Exception) {}
-                        try { sync.unwatch() } catch (_: Exception) {}
-                        throw e
-                    }
-                }
-            }
-            if (committed != null) return committed
-            // Only an explicit WATCH conflict is safe to retry. Keep the caller pending until
-            // success or cancellation, releasing the connection for other players between tries.
+        repeat(MAX_CAS_RETRIES) {
+            val prevHash = readPlayerTip(player)?.lastHash
+            val entry = build(prevHash)
+            val result = evalEntryAppend(entry, checkPrev = true, expectedPrevHash = prevHash)
+            if (result == 1L) return entry
             delay(Random.nextLong(1L, backoff + 1))
             backoff = minOf(100L, backoff * 2)
         }
+        throw IllegalStateException("Redis ledger append exceeded $MAX_CAS_RETRIES CAS retries for $player")
     }
 
-    override suspend fun writeEntry(entry: LedgerEntry): Unit = txMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val sync = txConnection.sync()
-            sync.multi()
-            try {
-                queueEntry(sync, entry)
-                sync.exec()
-            } catch (e: Exception) {
-                try { sync.discard() } catch (_: Exception) {}
-                throw e
-            }
-        }
+    override suspend fun writeEntry(entry: LedgerEntry) {
+        evalEntryAppend(entry, checkPrev = false, expectedPrevHash = null)
     }
 
-    private fun queueEntry(sync: io.lettuce.core.api.sync.RedisCommands<String, String>, entry: LedgerEntry) {
-        val entryKey = "$KEY_ENTRY${entry.id}"
-        val playerEntriesKey = "${KEY_PLAYER_ENTRIES}${entry.player}:entries"
-        val playerChainKey = "${KEY_PLAYER_ENTRIES}${entry.player}:chain"
-        val balanceKey = "$KEY_BALANCE${entry.player}:${entry.material.name}"
-        val recentKey = "$KEY_RECENT${entry.player}:${entry.material.name}"
-
+    private suspend fun evalEntryAppend(entry: LedgerEntry, checkPrev: Boolean, expectedPrevHash: String?): Long {
+        val keys = arrayOf(
+            "$KEY_ENTRY${entry.id}",
+            "${KEY_PLAYER_ENTRIES}${entry.player}:entries",
+            "${KEY_PLAYER_ENTRIES}${entry.player}:chain",
+            "$KEY_PLAYER_TIP${entry.player}",
+            KEY_GLOBAL_TIP,
+            "$KEY_BALANCE${entry.player}:${entry.material.name}",
+            "$KEY_BALANCE_INDEX${entry.player}",
+            "$KEY_RECENT${entry.player}:${entry.material.name}"
+        )
         val tipJson = JSONObject().apply {
             put("lastEntryId", entry.id.toString())
             put("lastHash", entry.hash)
             put("timestamp", entry.timestamp)
         }.toString()
-
-        sync.set(entryKey, entry.toJson())
-        sync.zadd(playerEntriesKey, entry.timestamp.toDouble(), entry.id.toString())
-        // Append-order list for chain verification: the ZSET above ties on same-ms writes.
-        sync.rpush(playerChainKey, entry.id.toString())
-        sync.set("$KEY_PLAYER_TIP${entry.player}", tipJson)
-        sync.set(KEY_GLOBAL_TIP, tipJson)
-        sync.incrby(balanceKey, entry.quantity.toLong())
-        sync.sadd("$KEY_BALANCE_INDEX${entry.player}", entry.material.name)
-        if (countsTowardRate(entry)) {
-            sync.zadd(recentKey, entry.timestamp.toDouble(), "${entry.quantity}:${entry.id}")
-            val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
-            sync.zremrangebyscore(recentKey, Range.create(Double.NEGATIVE_INFINITY, cutoff.toDouble()))
-            sync.expire(recentKey, RECENT_TTL_SECONDS)
-        }
+        val rateCounted = countsTowardRate(entry)
+        val cutoff = System.currentTimeMillis() - RECENT_WINDOW_MS
+        return evalLong(
+            APPEND_SCRIPT,
+            APPEND_SHA,
+            keys,
+            if (checkPrev) "1" else "0",
+            expectedPrevHash.orEmpty(),
+            entry.toJson(),
+            entry.timestamp.toString(),
+            entry.id.toString(),
+            tipJson,
+            entry.quantity.toString(),
+            entry.material.name,
+            if (rateCounted) "1" else "0",
+            "${entry.quantity}:${entry.id}",
+            cutoff.toString(),
+            RECENT_TTL_SECONDS.toString()
+        )
     }
 
     override suspend fun readPlayerTip(player: UUID): ChainTip? {
@@ -227,6 +373,20 @@ class RedisLedgerStorage internal constructor(
 
     override suspend fun readBalanceFromStorage(player: UUID, material: Material): Int {
         return redis.get("$KEY_BALANCE$player:${material.name}")?.toLongOrNull()?.let(::clampToInt) ?: 0
+    }
+
+    override suspend fun getBalances(player: UUID, materials: Collection<Material>): Map<Material, Int> {
+        if (materials.isEmpty()) return emptyMap()
+        val list = materials.toList()
+        val out = HashMap<Material, Int>(list.size)
+        for (chunk in list.chunked(MGET_BATCH)) {
+            val keys = Array(chunk.size) { "$KEY_BALANCE$player:${chunk[it].name}" }
+            val values = redis.mget(*keys).toList()
+            for (i in chunk.indices) {
+                out[chunk[i]] = values.getOrNull(i)?.getValueOrElse(null)?.toLongOrNull()?.let(::clampToInt) ?: 0
+            }
+        }
+        return out
     }
 
     override suspend fun getAllBalances(player: UUID): Map<Material, Int> {
@@ -266,9 +426,22 @@ class RedisLedgerStorage internal constructor(
     }
 
     override suspend fun getPlayerEntries(player: UUID, limit: Long, offset: Long): List<LedgerEntry> {
+        if (limit <= 0 || offset < 0) return emptyList()
         val key = "${KEY_PLAYER_ENTRIES}$player:entries"
         @Suppress("DEPRECATION")
         val ids = connection.async().zrevrange(key, offset, offset + limit - 1).await()
+        return fetchEntriesBatched(ids)
+    }
+
+    override suspend fun getPlayerEntriesAscending(player: UUID, limit: Long, offset: Long): List<LedgerEntry> {
+        if (limit <= 0 || offset < 0) return emptyList()
+        val chainKey = "${KEY_PLAYER_ENTRIES}$player:chain"
+        var ids = redis.lrange(chainKey, offset, offset + limit - 1).toList()
+        if (ids.isEmpty() && offset == 0L && (redis.llen(chainKey) ?: 0L) == 0L) {
+            val entriesKey = "${KEY_PLAYER_ENTRIES}$player:entries"
+            @Suppress("DEPRECATION")
+            ids = connection.async().zrange(entriesKey, offset, offset + limit - 1).await()
+        }
         return fetchEntriesBatched(ids)
     }
 
@@ -280,6 +453,30 @@ class RedisLedgerStorage internal constructor(
         val chainKey = "${KEY_PLAYER_ENTRIES}$player:chain"
         val ids = redis.lrange(chainKey, 0, -1).toList()  // insertion order, oldest first
         return fetchEntriesBatched(ids)
+    }
+
+    override suspend fun readChainForVerification(player: UUID): ChainReadResult {
+        val chainKey = "${KEY_PLAYER_ENTRIES}$player:chain"
+        val ids = redis.lrange(chainKey, 0, -1).toList()
+        if (ids.isEmpty()) return ChainReadResult(emptyList())
+        val pairs = ArrayList<Pair<String, LedgerEntry?>>(ids.size)
+        for (chunk in ids.chunked(MGET_BATCH)) {
+            val keys = Array(chunk.size) { "$KEY_ENTRY${chunk[it]}" }
+            val values = redis.mget(*keys).toList()
+            for (i in chunk.indices) {
+                val json = values.getOrNull(i)?.getValueOrElse(null)
+                pairs.add(chunk[i] to json?.let { LedgerEntry.fromJson(it) })
+            }
+        }
+        val resetIdx = pairs.indexOfLast { it.second?.isChainReset() == true }
+        val start = if (resetIdx >= 0) resetIdx else 0
+        for (i in start until pairs.size) {
+            if (pairs[i].second == null) {
+                val missingId = runCatching { UUID.fromString(pairs[i].first) }.getOrElse { UUID(0L, 0L) }
+                return ChainReadResult(emptyList(), missingEntryIdAfterReset = missingId)
+            }
+        }
+        return ChainReadResult(pairs.mapNotNull { it.second })
     }
 
     private suspend fun fetchEntriesBatched(ids: List<String>): List<LedgerEntry> {

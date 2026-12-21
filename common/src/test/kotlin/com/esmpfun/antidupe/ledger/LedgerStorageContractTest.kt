@@ -3,11 +3,13 @@ package com.esmpfun.antidupe.ledger
 import kotlinx.coroutines.runBlocking
 import org.bukkit.Material
 import java.io.File
+import java.sql.DriverManager
 import java.util.UUID
 import java.util.logging.Logger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -100,6 +102,28 @@ abstract class LedgerStorageContract {
         s.setWorldStock(alice, Material.DIAMOND_BLOCK, 0)
         assertEquals(0, s.adjustWorldStock(alice, Material.DIAMOND_BLOCK, 0))
     }
+
+    @Test
+    fun `atomic drawDown and consume world stock work consistently`() = runBlocking {
+        val s = store()
+        s.setWorldStock(alice, Material.DIAMOND_BLOCK, 4)
+        assertEquals(4, s.drawDownWorldStock(alice, Material.DIAMOND_BLOCK, 10))
+        assertEquals(0, s.adjustWorldStock(alice, Material.DIAMOND_BLOCK, 0))
+        assertEquals(0, s.consumeWorldStock(alice, Material.DIAMOND_BLOCK, 2, threshold = 5, ready = true))
+        assertEquals(5, s.consumeWorldStock(alice, Material.DIAMOND_BLOCK, 3, threshold = 5, ready = true))
+        assertEquals(0, s.adjustWorldStock(alice, Material.DIAMOND_BLOCK, 0))
+    }
+
+    @Test
+    fun `getBalances and ascending pagination respect bounds`() = runBlocking {
+        val s = store()
+        val e1 = s.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 2, LedgerMetadata(notes = "1"))
+        val e2 = s.appendBuilt(alice, LedgerAction.PICKUP, Material.BEACON, 3, LedgerMetadata(notes = "2"))
+        val batch = s.getBalances(alice, listOf(Material.DIAMOND_BLOCK, Material.BEACON, Material.ELYTRA))
+        assertEquals(mapOf(Material.DIAMOND_BLOCK to 2, Material.BEACON to 3, Material.ELYTRA to 0), batch)
+        assertEquals(listOf(e1.id, e2.id), s.getPlayerEntriesAscending(alice, limit = 10, offset = 0).map { it.id })
+        assertTrue(s.getPlayerEntries(alice, limit = 0, offset = 0).isEmpty())
+    }
 }
 
 class MemoryLedgerStorageContractTest : LedgerStorageContract() {
@@ -129,5 +153,43 @@ class SqliteLedgerStorageContractTest : LedgerStorageContract() {
         val result = reopened.verifyChainIntegrity(player)
         assertTrue(result.valid, result.error)
         assertEquals(6, result.entriesVerified)
+    }
+
+    @Test
+    fun `head truncation, tail truncation, and chain reset are reported by verification`() = runBlocking {
+        val s = store()
+        val pHead = UUID.fromString("00000000-0000-0000-0000-0000000000d1")
+        val pTail = UUID.fromString("00000000-0000-0000-0000-0000000000d2")
+        val pReset = UUID.fromString("00000000-0000-0000-0000-0000000000d3")
+
+        val h1 = s.appendBuilt(pHead, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata())
+        s.appendBuilt(pHead, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata())
+        s.appendBuilt(pHead, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata())
+
+        s.appendBuilt(pTail, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata())
+        val t2 = s.appendBuilt(pTail, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata())
+
+        s.appendBuilt(pReset, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata())
+        s.appendBuilt(pReset, LedgerAction.CHAIN_RESET, Material.AIR, 0, LedgerMetadata(notes = "manual reset"))
+        s.appendBuilt(pReset, LedgerAction.PICKUP, Material.BEACON, 2, LedgerMetadata())
+
+        DriverManager.getConnection("jdbc:sqlite:${file.absolutePath}").use { conn ->
+            conn.prepareStatement("DELETE FROM ledger_entries WHERE id = ?").use { ps ->
+                ps.setString(1, h1.id.toString())
+                ps.executeUpdate()
+                ps.setString(1, t2.id.toString())
+                ps.executeUpdate()
+            }
+        }
+
+        val headRes = s.verifyChainIntegrity(pHead)
+        assertFalse(headRes.valid)
+
+        val tailRes = s.verifyChainIntegrity(pTail)
+        assertFalse(tailRes.valid)
+
+        val resetRes = s.verifyChainIntegrity(pReset)
+        assertTrue(resetRes.valid, resetRes.error)
+        assertEquals(1, resetRes.resetCount)
     }
 }

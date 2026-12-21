@@ -60,4 +60,23 @@ class SuspicionManagerTest {
             file.delete()
         }
     }
+
+    @Test
+    fun `decay preserves repeat window and handles multi-day floor halving`() {
+        val s = SuspicionManager()
+        s.addHeat(player, 2.0, now = 1_000L)
+        assertEquals(0.0, s.suspicion(player))
+        // Decay inside the 60s repeat window must not drop lastSignal.
+        s.decay(now = 30_000L)
+        s.addHeat(player, 2.0, now = 40_000L)
+        assertEquals(2.0, s.suspicion(player))
+
+        s.bumpFloor(player, 40.0, now = 100_000L)
+        // Jumping 3 days in a single decay call halves 40 -> 20 -> 10 -> 5.
+        s.decay(now = 100_000L + 3 * day)
+        assertEquals(5.0, s.floor(player))
+
+        s.confirm(player)
+        assertEquals(SuspicionManager.CONFIRM_FLOOR, s.floor(player))
+    }
 }

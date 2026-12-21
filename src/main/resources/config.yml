@@ -95,11 +95,22 @@ auto_delete_dupes: false
 
 enforcement:
   # How sure the plugin has to be before it removes anything.
-  #   CRITICAL - only the one signal that has essentially no false alarms
+  #   CRITICAL - entity-copy dupes, pickup excesses of 4+, or balance surpluses
+  #              at 4x the alert threshold
   #   HIGH     - strong evidence (recommended if you turn removal on)
   #   MEDIUM   - a clear surplus
   #   LOW      - anything at all over the expected amount (not advised)
   min_severity: HIGH
+
+  # Limit automatic removal to specific alert signals. Leave empty to allow
+  # every countable surplus signal. Valid values:
+  #   entity-dupe, balance-discrepancy, drop-excess
+  # Example: ["entity-dupe"]
+  signals: []
+
+  # How long (in minutes) after an unclean shutdown to pause automatic removal
+  # for alerts whose origin might be a crash rollback. Set to 0 to disable.
+  after_crash_pause_minutes: 30
 
   # Never take more than this many items in one go, as a safety net. For
   # example 64 means one stack at most. Set to 0 for no limit.

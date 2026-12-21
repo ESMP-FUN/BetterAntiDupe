@@ -69,6 +69,15 @@ class LedgerEntryHashTest {
     }
 
     @Test
+    fun `unknown hash versions fail integrity and cannot spoof legacy reset notes`() {
+        val badZero = entry(LedgerMetadata(notes = "CHAIN_RESET:spoof")).copy(hashVersion = 0)
+        assertFalse(badZero.verifyIntegrity())
+        assertFalse(badZero.isChainReset())
+        val badFuture = entry().copy(hashVersion = 99)
+        assertFalse(badFuture.verifyIntegrity())
+    }
+
+    @Test
     fun `canonical form separates fields that would otherwise run together`() {
         val a = LedgerMetadata(containerType = "CHEST", notes = "abc")
         val b = LedgerMetadata(containerType = "CHESTabc", notes = "")

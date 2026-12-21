@@ -53,4 +53,35 @@ class SettleTrackerTest {
         tracker.begin(player)
         assertTrue(tracker.isSettling(player))
     }
+
+    @Test
+    fun `a leaked begin expires even when new paired movements keep arriving`() {
+        var now = 0L
+        val tracker = SettleTracker(staleAfterMs = 5_000, clock = { now })
+        // Leaked begin at t=0.
+        tracker.begin(player)
+        now = 2_000
+        tracker.begin(player)
+        tracker.end(player)
+        assertTrue(tracker.isSettling(player))
+        now = 4_999
+        tracker.begin(player)
+        tracker.end(player)
+        assertTrue(tracker.isSettling(player))
+        now = 5_000
+        assertFalse(tracker.isSettling(player))
+    }
+
+    @Test
+    fun `prune keeps versions monotonic across idle evictions`() {
+        var now = 0L
+        val tracker = SettleTracker(staleAfterMs = 1_000, clock = { now })
+        tracker.begin(player)
+        tracker.end(player)
+        val beforePrune = tracker.version(player)
+        now = 20_000
+        tracker.prune()
+        tracker.begin(player)
+        assertTrue(tracker.version(player) > beforePrune)
+    }
 }

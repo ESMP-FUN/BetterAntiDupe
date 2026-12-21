@@ -71,6 +71,8 @@ class LedgerEventHandler(
         get() = core.shuttingDown
         set(value) { core.shuttingDown = value }
 
+    val degradedHooks: List<String> get() = worldAndEntity.degradedHooks
+
     private fun registerSub(listener: Listener) {
         registeredListeners.add(listener)
         plugin.server.pluginManager.registerEvents(listener, plugin)

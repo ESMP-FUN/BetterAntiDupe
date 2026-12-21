@@ -19,6 +19,7 @@ val LIVE_KEYS = listOf(
 
 private val VALID_BACKENDS = setOf("SQLITE", "REDIS", "MEMORY")
 private val VALID_UNSIGNED_POLICIES = setOf("AUTO", "ACCEPT", "IGNORE")
+internal val VALID_ENFORCEMENT_SIGNALS = setOf("entity-dupe", "balance-discrepancy", "drop-excess")
 
 internal fun restartOnlySnapshot(config: ConfigurationSection): Map<String, String> =
     config.getValues(true)
@@ -71,6 +72,19 @@ internal fun validateLiveConfig(config: FileConfiguration): ValidationReport {
     val maxItems = config.getInt("enforcement.max_items_per_action", 0)
     if (maxItems < 0) {
         warnings += "enforcement.max_items_per_action ($maxItems) cannot be negative; treating as no limit (0)."
+    }
+
+    val crashPauseMinutes = config.getLong("enforcement.after_crash_pause_minutes", 30L)
+    if (crashPauseMinutes < 0L || crashPauseMinutes > 1440L) {
+        warnings += "enforcement.after_crash_pause_minutes ($crashPauseMinutes) must be between 0 and 1440; clamping."
+    }
+
+    val signals = config.getStringList("enforcement.signals")
+    for (sig in signals) {
+        val normalized = sig.trim().lowercase()
+        if (normalized.isNotEmpty() && normalized !in VALID_ENFORCEMENT_SIGNALS) {
+            warnings += "Unknown entry '$sig' in enforcement.signals. Valid values: ${VALID_ENFORCEMENT_SIGNALS.joinToString(", ")}."
+        }
     }
 
     val shadow = config.getBoolean("shadow_mode", true)

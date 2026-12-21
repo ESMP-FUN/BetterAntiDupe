@@ -100,8 +100,20 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
 
     abstract suspend fun getEntry(id: UUID): LedgerEntry?
     abstract suspend fun getAllBalances(player: UUID): Map<Material, Int>
+
+    open suspend fun getBalances(player: UUID, materials: Collection<Material>): Map<Material, Int> =
+        materials.associateWith { getBalance(player, it) }
+
     abstract suspend fun getRecentAcquisitions(player: UUID, material: Material, windowMs: Long = TMAR_WINDOW_MINUTES * 60_000L): Int
     abstract suspend fun getPlayerEntries(player: UUID, limit: Long = 100, offset: Long = 0): List<LedgerEntry>
+
+    open suspend fun getPlayerEntriesAscending(player: UUID, limit: Long = 500, offset: Long = 0): List<LedgerEntry> {
+        if (limit <= 0 || offset < 0) return emptyList()
+        return getPlayerChainOrdered(player)
+            .drop(offset.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            .take(limit.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+    }
+
     abstract suspend fun pruneRecentWindows()
 
     /**
@@ -126,6 +138,8 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
      */
     open suspend fun claimBaseline(player: UUID): Boolean = true
 
+    open suspend fun releaseBaselineClaim(player: UUID) {}
+
     /**
      * A secret every server on this backend must share. Stores [candidate] when none exists yet
      * and returns whichever one is stored. A local backend has nobody to share with.
@@ -133,6 +147,8 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     open suspend fun sharedSecret(name: String, candidate: String): String = candidate
 
     private val worldStockFallback = ConcurrentHashMap<Pair<UUID, Material>, AtomicInteger>()
+    private val worldStockLocks = ConcurrentHashMap<Pair<UUID, Material>, Mutex>()
+    private val seedLock = Mutex()
 
     /**
      * Adds [delta] to how many of [owner]'s tagged [material] are outside every player inventory,
@@ -145,6 +161,83 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         worldStockFallback.computeIfAbsent(owner to material) { AtomicInteger() }.set(value)
     }
 
+    /**
+     * Atomically reduces stored stock by up to [amount] without dipping below zero or clearing an
+     * existing negative deficit. Returns how many items were actually drawn down.
+     */
+    open suspend fun drawDownWorldStock(owner: UUID, material: Material, amount: Int): Int {
+        if (amount <= 0) return 0
+        return worldStockLocks.computeIfAbsent(owner to material) { Mutex() }.withLock {
+            val left = adjustWorldStock(owner, material, -amount)
+            if (left >= 0) return@withLock amount
+            val had = left + amount
+            if (had <= 0) {
+                adjustWorldStock(owner, material, amount)
+                0
+            } else {
+                adjustWorldStock(owner, material, -left)
+                had
+            }
+        }
+    }
+
+    /**
+     * Atomically removes [amount] from stored stock. When [ready] is false, any negative count is
+     * quietly reset to 0. When [ready] is true and the count reaches -[threshold] or below, it is
+     * reset to 0 and the deficit (positive) is returned. Otherwise returns 0.
+     */
+    open suspend fun consumeWorldStock(
+        owner: UUID,
+        material: Material,
+        amount: Int,
+        threshold: Int,
+        ready: Boolean
+    ): Int {
+        if (amount <= 0) return 0
+        val safeThreshold = threshold.coerceAtLeast(1)
+        return worldStockLocks.computeIfAbsent(owner to material) { Mutex() }.withLock {
+            val left = adjustWorldStock(owner, material, -amount)
+            if (left >= 0) return@withLock 0
+            if (!ready) {
+                setWorldStock(owner, material, 0)
+                return@withLock 0
+            }
+            val deficit = -left
+            if (deficit < safeThreshold) return@withLock 0
+            setWorldStock(owner, material, 0)
+            deficit
+        }
+    }
+
+    open suspend fun tryClaimWorldStockSeed(leaseSeconds: Long = 120L): SeedClaim = seedLock.withLock {
+        val progress = adjustWorldStock(WorldStock.SEED_MARKER, Material.STONE, 0)
+        if (progress == SEED_DONE) return@withLock SeedClaim.ALREADY_DONE
+        val legacyClaim = adjustWorldStock(WorldStock.SEED_MARKER, Material.AIR, 0)
+        if (legacyClaim >= 1 && progress == 0) {
+            setWorldStock(WorldStock.SEED_MARKER, Material.STONE, SEED_DONE)
+            return@withLock SeedClaim.ALREADY_DONE
+        }
+        setWorldStock(WorldStock.SEED_MARKER, Material.AIR, 1)
+        setWorldStock(WorldStock.SEED_MARKER, Material.STONE, SEED_RUNNING)
+        SeedClaim.CLAIMED
+    }
+
+    open suspend fun renewWorldStockSeedLease(leaseSeconds: Long = 120L) {}
+
+    open suspend fun completeWorldStockSeed() = seedLock.withLock {
+        setWorldStock(WorldStock.SEED_MARKER, Material.AIR, 1)
+        setWorldStock(WorldStock.SEED_MARKER, Material.STONE, SEED_DONE)
+    }
+
+    open suspend fun releaseWorldStockSeedLease() {}
+
+    open suspend fun isLegacyChainMigrationDone(): Boolean = false
+
+    open suspend fun markLegacyChainMigrationDone() {}
+
+    protected open suspend fun readChainForVerification(player: UUID): ChainReadResult =
+        ChainReadResult(getPlayerChainOrdered(player))
+
     abstract fun close()
 
     /**
@@ -153,9 +246,57 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
      * legacy global-chain prevHashes are skipped.
      */
     open suspend fun verifyChainIntegrity(player: UUID): IntegrityResult {
-        val full = getPlayerChainOrdered(player)
+        val read = readChainForVerification(player)
+        if (read.missingEntryIdAfterReset != null) {
+            return IntegrityResult(
+                valid = false,
+                error = "Missing entry ${read.missingEntryIdAfterReset} in chain",
+                brokenAt = read.missingEntryIdAfterReset,
+                errorKey = "commands.verify.error-chain-break",
+                errorArgs = mapOf(
+                    "entry" to read.missingEntryIdAfterReset.toString(),
+                    "expected" to "PRESENT",
+                    "actual" to "MISSING"
+                )
+            )
+        }
+        val full = read.entries
+        val tip = readPlayerTip(player)
+        if (tip != null && full.isEmpty()) {
+            return IntegrityResult(
+                valid = false,
+                error = "Chain tip expects ${tip.lastHash}, but chain is empty",
+                brokenAt = tip.lastEntryId,
+                errorKey = "commands.verify.error-chain-break",
+                errorArgs = mapOf(
+                    "entry" to tip.lastEntryId.toString(),
+                    "expected" to tip.lastHash,
+                    "actual" to "EMPTY"
+                )
+            )
+        }
+        val resets = full.filter { it.isChainReset() }
+        val resetCount = resets.size
+        val lastResetTimestamp = resets.lastOrNull()?.timestamp
         val resetIdx = full.indexOfLast { it.isChainReset() }
         val entries = if (resetIdx >= 0) full.subList(resetIdx, full.size) else full
+
+        if (resetIdx < 0 && entries.isNotEmpty() && entries.first().prevHash != null) {
+            val first = entries.first()
+            return IntegrityResult(
+                valid = false,
+                error = "Chain head truncated at ${first.id}: expected GENESIS, got ${first.prevHash}",
+                brokenAt = first.id,
+                errorKey = "commands.verify.error-chain-break",
+                errorArgs = mapOf(
+                    "entry" to first.id.toString(),
+                    "expected" to "GENESIS",
+                    "actual" to (first.prevHash ?: "")
+                ),
+                resetCount = resetCount,
+                lastResetTimestamp = lastResetTimestamp
+            )
+        }
 
         var prevHash: String? = null
         var lastValid: UUID? = null
@@ -167,7 +308,9 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                     brokenAt = entry.id,
                     lastValidEntry = lastValid,
                     errorKey = "commands.verify.error-hash-mismatch",
-                    errorArgs = mapOf("entry" to entry.id.toString())
+                    errorArgs = mapOf("entry" to entry.id.toString()),
+                    resetCount = resetCount,
+                    lastResetTimestamp = lastResetTimestamp
                 )
             }
             if (prevHash != null && entry.prevHash != prevHash) {
@@ -181,24 +324,58 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                         "entry" to entry.id.toString(),
                         "expected" to prevHash,
                         "actual" to (entry.prevHash ?: "")
-                    )
+                    ),
+                    resetCount = resetCount,
+                    lastResetTimestamp = lastResetTimestamp
                 )
             }
             prevHash = entry.hash
             lastValid = entry.id
         }
-        return IntegrityResult(valid = true, entriesVerified = entries.size)
+        if (tip != null && entries.isNotEmpty() && entries.last().hash != tip.lastHash) {
+            val last = entries.last()
+            return IntegrityResult(
+                valid = false,
+                error = "Chain tail mismatch at ${last.id}: expected tip ${tip.lastHash}, got ${last.hash}",
+                brokenAt = last.id,
+                lastValidEntry = last.id,
+                errorKey = "commands.verify.error-chain-break",
+                errorArgs = mapOf(
+                    "entry" to last.id.toString(),
+                    "expected" to tip.lastHash,
+                    "actual" to last.hash
+                ),
+                resetCount = resetCount,
+                lastResetTimestamp = lastResetTimestamp
+            )
+        }
+        return IntegrityResult(
+            valid = true,
+            entriesVerified = entries.size,
+            resetCount = resetCount,
+            lastResetTimestamp = lastResetTimestamp
+        )
     }
 
     /** Stops at the first failing chain. */
     open suspend fun verifyAllChains(): IntegrityResult {
         var total = 0
+        var resets = 0
+        var lastReset: Long? = null
         for (player in getTrackedPlayers()) {
             val result = verifyChainIntegrity(player)
             if (!result.valid) return result
             total += result.entriesVerified
+            resets += result.resetCount
+            val ts = result.lastResetTimestamp
+            if (ts != null && (lastReset == null || ts > lastReset)) lastReset = ts
         }
-        return IntegrityResult(valid = true, entriesVerified = total)
+        return IntegrityResult(
+            valid = true,
+            entriesVerified = total,
+            resetCount = resets,
+            lastResetTimestamp = lastReset
+        )
     }
 
     /**
@@ -209,6 +386,9 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     protected abstract suspend fun getPlayerChainOrdered(player: UUID): List<LedgerEntry>
 
     companion object {
+        private const val SEED_RUNNING = 1
+        private const val SEED_DONE = 2
+
         /** materials.yml calls tmar_limits a one-minute allowance. */
         const val TMAR_WINDOW_MINUTES = 1
 
@@ -218,7 +398,8 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
          */
         private val NOT_ACQUISITIONS = setOf(
             LedgerAction.CONTAINER_TAKE, LedgerAction.ENTITY_TAKE, LedgerAction.FRAME_TAKE,
-            LedgerAction.ADMIN_GIVE, LedgerAction.RECEIVE, LedgerAction.LEFT_CREATIVE, LedgerAction.RECONCILE
+            LedgerAction.ADMIN_GIVE, LedgerAction.RECEIVE, LedgerAction.LEFT_CREATIVE, LedgerAction.RECONCILE,
+            LedgerAction.UNKNOWN
         )
 
         fun countsTowardRate(entry: LedgerEntry): Boolean =
@@ -293,5 +474,18 @@ data class IntegrityResult(
     val lastValidEntry: UUID? = null,
     val entriesVerified: Int = 0,
     val errorKey: String? = null,
-    val errorArgs: Map<String, String> = emptyMap()
+    val errorArgs: Map<String, String> = emptyMap(),
+    val resetCount: Int = 0,
+    val lastResetTimestamp: Long? = null
+)
+
+enum class SeedClaim {
+    CLAIMED,
+    ALREADY_DONE,
+    IN_PROGRESS
+}
+
+data class ChainReadResult(
+    val entries: List<LedgerEntry>,
+    val missingEntryIdAfterReset: UUID? = null
 )

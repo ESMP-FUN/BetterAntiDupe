@@ -25,6 +25,9 @@ internal object SulfurCubeAccess {
     /** Null on servers that predate the bucket, which makes it a cheap pre-filter. */
     val bucketMaterial: Material? get() = bucketMaterialForTest ?: resolvedBucketMaterial
 
+    /** True when the installed server adapter supports reading and writing sulfur cube bucket contents. */
+    val hasContentsSupport: Boolean get() = contents != null
+
     @Volatile private var adapter: ServerAdapter? = null
     @Volatile private var defaultLogger: Logger? = null
     private val contents: SulfurCubeContents? get() = adapter?.sulfurCubeContents

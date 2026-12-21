@@ -4,7 +4,7 @@
 # Correções e melhorias são bem-vindas no GitHub!
 
 enforcement:
-  items-removed: "&c[AntiDupe] &f{amount}x {material} &7foi removido do seu inventário: não foi possível comprovar a origem."
+  items-removed: "&c[AntiDupe] &f{amount}x {material} &7foi removido do seu inventário porque a origem não pôde ser comprovada. Fale com a equipe se achar que foi um engano."
 
 alerts:
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
@@ -18,20 +18,20 @@ alerts:
     high: "ALTA"
     critical: "CRÍTICA"
   types:
-    balance-discrepancy: "DIFERENÇA_DE_SALDO"
-    tmar-exceeded: "LIMITE_EXCEDIDO"
-    foreign-item: "ITEM_DE_TERCEIRO"
-    orphan-item: "SEM_ORIGEM"
-    chain-integrity: "ERRO_NA_CADEIA"
-    hidden-menu: "MENU_OCULTO"
-    reverted-placement: "COLOCAÇÃO_BLOQUEADA"
-    forged-mark: "MARCA_FALSIFICADA"
-    disconnect-action: "AÇÃO_APÓS_DESCONEXÃO"
-  balance-discrepancy: "Tem {actual}, mas o registro mostra {expected} (excesso: {excess})"
-  entity-dupe: "Dupe de carregamento de chunk / coleta simultânea: UUID da entidade reutilizado {seconds}s após a coleta original"
-  drop-excess: "{excess} {material} coletado(s) além do que as fontes próximas produziram ({source})"
-  washed-surplus: "{excess} {material} carregado(s) sem explicação, guardado(s) depois e baixado(s)"
-  world-stock: "{excess} {material} de {owner} saiu dos armazenamentos além do que foi guardado (última vez em {where})"
+    balance-discrepancy: "Diferença de quantidade"
+    tmar-exceeded: "Ganho rápido"
+    foreign-item: "Item de terceiro"
+    orphan-item: "Origem desconhecida"
+    chain-integrity: "Falha no histórico"
+    hidden-menu: "Menu oculto"
+    reverted-placement: "Colocação bloqueada"
+    forged-mark: "Marca falsa"
+    disconnect-action: "Ação após sair"
+  balance-discrepancy: "Carregando {actual}, mas apenas {expected} estão registrados ({excess} extra)"
+  entity-dupe: "Coletou uma cópia exata de um item já coletado {seconds}s antes"
+  drop-excess: "Coletou {excess} {material} extra além do que as fontes próximas produziram ({source})"
+  washed-surplus: "{excess} {material} sem origem registrada foram guardados antes da verificação"
+  world-stock: "{excess} {material} de {owner} saíram dos armazenamentos além do que foi guardado (última vez em {where})"
   left-creative: "Saiu do modo criativo carregando {excess} {material} a mais do que o registro mostrava"
   after-crash-suffix: " &6(o servidor não desligou corretamente pouco antes disso, o que pode gerar este alerta sozinho)"
   hidden-menu: "Tentou {action} enquanto um menu de {menu} estava oculto, mas ainda aberto. O jogo ocultou o menu sem fechá-lo, que é como a maioria dos dupes de menu de plugin começa. A ação foi bloqueada e o menu foi fechado."
@@ -67,6 +67,7 @@ alerts:
     enchant: "encantar um item"
     consume: "consumir um item"
   forged-mark: "{amount} {material} com marca de dono falsa dizendo pertencer a {owner}. Marcas assim são criadas fora do jogo normal, como no modo criativo ou com editor de itens. O item conta como sem marca."
+  forged-mark-extra: " (e mais {count} pilha(s) com marcas falsas)"
   test: "Este é um alerta de teste. Nada aconteceu e ninguém está sob suspeita."
   buttons:
     history: "&7[&bHistórico&7]"
@@ -137,6 +138,7 @@ commands:
     na: "N/D"
     suspects: "&7Suspeitos ativos: &c{count}"
     suspect-names: "&7Nicks: &e{names}"
+    degraded-hooks: "&eIndisponível nesta versão do servidor: &f{hooks}"
 
   balance:
     none: "&7Nenhum item vigiado para &e{player}"
@@ -181,6 +183,7 @@ commands:
       reconcile: "Verificado"
       chain-reset: "Reset da cadeia"
       left-creative: "Saiu do criativo"
+      unknown: "Ação desconhecida"
 
   witness:
     header: "&6&lEstatísticas de testemunhas de {player}"
@@ -230,9 +233,11 @@ commands:
     skip-leaving-creative: "O jogador está saindo do modo criativo"
     skip-cooldown: "Em tempo de espera"
     skip-moving-items: "O jogador ainda está movendo itens"
+    skip-offline: "O jogador não está mais online"
     skip-creative: "O jogador está no modo criativo"
     skip-failed: "A verificação falhou, veja o console"
     dupe-detected: "&c&lDUPE DETECTADO!"
+    minor-surplus: "&ePequena sobra sem registro (abaixo do limite de alerta):"
     discrepancy: "  &c{material}: tem {actual}, deveria ter {expected} (excesso: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} em {window} min"
     clean: "&aNenhuma discrepância - saldos do jogador verificados"
@@ -286,6 +291,7 @@ commands:
   verify:
     start: "&7Verificando a integridade da cadeia..."
     ok: "&a[OK] Integridade verificada: {count} entradas OK"
+    ok-with-resets: "&a[OK] Integridade verificada: {count} entradas OK ({resets} marcador(es) de reset da cadeia)"
     fail-header: "&c&l[X] FALHA NA INTEGRIDADE DA CADEIA!"
     fail-error: "&c  Erro: {error}"
     error-hash-mismatch: "Hash inválido na entrada {entry}"

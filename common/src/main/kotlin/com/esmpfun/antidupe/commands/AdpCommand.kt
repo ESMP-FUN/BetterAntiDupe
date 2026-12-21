@@ -1,6 +1,7 @@
 package com.esmpfun.antidupe.commands
 
 import com.esmpfun.antidupe.enforce.EnforcementService
+import com.esmpfun.antidupe.humanizeEnumName
 import com.esmpfun.antidupe.ledger.ChainOfCustody
 import com.esmpfun.antidupe.platform.PlatformScheduler
 import com.esmpfun.antidupe.util.Chat
@@ -318,6 +319,10 @@ class AdpCommand(
                         append("\n").append(Messages.msgFor(sender, "commands.status.suspect-names",
                             "names" to stats.suspectNames.joinToString(", ")))
                     }
+                    if (stats.degradedHooks.isNotEmpty()) {
+                        append("\n").append(Messages.msgFor(sender, "commands.status.degraded-hooks",
+                            "hooks" to stats.degradedHooks.joinToString(", ")))
+                    }
                 })
             })
         }
@@ -542,20 +547,34 @@ class AdpCommand(
                     sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.skipped", "reason" to reason))
                     return@Runnable
                 }
-                if (result.dupeDetected) {
-                    sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.dupe-detected"))
-                    result.discrepancies.forEach { d ->
-                        sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.discrepancy",
-                            "material" to d.material.name, "actual" to d.actual,
-                            "expected" to d.expected, "excess" to d.excess))
+                when {
+                    result.dupeDetected -> {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.dupe-detected"))
+                        result.discrepancies.forEach { d ->
+                            sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.discrepancy",
+                                "material" to humanizeEnumName(d.material.name), "actual" to d.actual,
+                                "expected" to d.expected, "excess" to d.excess))
+                        }
+                        result.tmarViolations.forEach { t ->
+                            sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.tmar",
+                                "material" to humanizeEnumName(t.material.name), "acquired" to t.acquired,
+                                "limit" to t.limit, "window" to t.windowMinutes))
+                        }
                     }
-                    result.tmarViolations.forEach { t ->
-                        sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.tmar",
-                            "material" to t.material.name, "acquired" to t.acquired,
-                            "limit" to t.limit, "window" to t.windowMinutes))
+                    result.discrepancies.isNotEmpty() || result.tmarViolations.isNotEmpty() -> {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.minor-surplus"))
+                        result.discrepancies.forEach { d ->
+                            sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.discrepancy",
+                                "material" to humanizeEnumName(d.material.name), "actual" to d.actual,
+                                "expected" to d.expected, "excess" to d.excess))
+                        }
+                        result.tmarViolations.forEach { t ->
+                            sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.tmar",
+                                "material" to humanizeEnumName(t.material.name), "acquired" to t.acquired,
+                                "limit" to t.limit, "window" to t.windowMinutes))
+                        }
                     }
-                } else {
-                    sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.clean"))
+                    else -> sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.clean"))
                 }
             })
         }
@@ -694,7 +713,14 @@ class AdpCommand(
         launchReplying(sender) {
             val result = coc.verifyIntegrity()
             scheduler.runMain(Runnable {
-                if (result.valid) sender.sendMessage(Messages.msgFor(sender, "commands.verify.ok", "count" to result.entriesVerified))
+                if (result.valid) {
+                    if (result.resetCount > 0) {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.verify.ok-with-resets",
+                            "count" to result.entriesVerified, "resets" to result.resetCount))
+                    } else {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.verify.ok", "count" to result.entriesVerified))
+                    }
+                }
                 else {
                     val error = result.errorKey?.let { Messages.msgFor(sender, it, result.errorArgs) } ?: result.error ?: ""
                     sender.sendMessage(Messages.msgFor(sender, "commands.verify.fail-header"))

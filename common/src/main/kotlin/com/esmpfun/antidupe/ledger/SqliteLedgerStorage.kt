@@ -119,6 +119,12 @@ class SqliteLedgerStorage private constructor(
                         PRIMARY KEY (owner, material)
                     )
                 """.trimIndent())
+                st.execute("""
+                    CREATE TABLE IF NOT EXISTS ledger_meta (
+                        k TEXT PRIMARY KEY,
+                        v TEXT NOT NULL
+                    )
+                """.trimIndent())
 
                 // SQLite has no ADD COLUMN IF NOT EXISTS, so look first. Rows written before
                 // hash version 2 default to 1: hashes that did not cover the metadata.
@@ -185,6 +191,174 @@ class SqliteLedgerStorage private constructor(
         }
     }
 
+    override suspend fun drawDownWorldStock(owner: UUID, material: Material, amount: Int): Int = withContext(db) {
+        if (amount <= 0) return@withContext 0
+        var primary: Exception? = null
+        conn.autoCommit = false
+        try {
+            val current = conn.prepareStatement("SELECT amount FROM world_stock WHERE owner=? AND material=?").use { st ->
+                st.setString(1, owner.toString())
+                st.setString(2, material.name)
+                st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+            }
+            if (current <= 0) {
+                conn.commit()
+                return@withContext 0
+            }
+            val drawn = minOf(current, amount)
+            conn.prepareStatement("UPDATE world_stock SET amount=? WHERE owner=? AND material=?").use { st ->
+                st.setInt(1, current - drawn)
+                st.setString(2, owner.toString())
+                st.setString(3, material.name)
+                st.executeUpdate()
+            }
+            conn.commit()
+            drawn
+        } catch (e: Exception) {
+            primary = e
+            runCatching { conn.rollback() }
+            throw e
+        } finally {
+            runCatching { conn.autoCommit = true }.onFailure { primary?.addSuppressed(it) }
+        }
+    }
+
+    override suspend fun consumeWorldStock(
+        owner: UUID,
+        material: Material,
+        amount: Int,
+        threshold: Int,
+        ready: Boolean
+    ): Int = withContext(db) {
+        if (amount <= 0) return@withContext 0
+        val safeThreshold = threshold.coerceAtLeast(1)
+        var primary: Exception? = null
+        conn.autoCommit = false
+        try {
+            conn.prepareStatement(
+                "INSERT INTO world_stock(owner, material, amount) VALUES(?, ?, ?) " +
+                    "ON CONFLICT(owner, material) DO UPDATE SET amount = amount + excluded.amount"
+            ).use { st ->
+                st.setString(1, owner.toString())
+                st.setString(2, material.name)
+                st.setInt(3, -amount)
+                st.executeUpdate()
+            }
+            val left = conn.prepareStatement("SELECT amount FROM world_stock WHERE owner=? AND material=?").use { st ->
+                st.setString(1, owner.toString())
+                st.setString(2, material.name)
+                st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+            }
+            var reported = 0
+            if (left < 0) {
+                if (!ready) {
+                    resetWorldStockLocked(owner, material)
+                } else {
+                    val deficit = -left
+                    if (deficit >= safeThreshold) {
+                        resetWorldStockLocked(owner, material)
+                        reported = deficit
+                    }
+                }
+            }
+            conn.commit()
+            reported
+        } catch (e: Exception) {
+            primary = e
+            runCatching { conn.rollback() }
+            throw e
+        } finally {
+            runCatching { conn.autoCommit = true }.onFailure { primary?.addSuppressed(it) }
+        }
+    }
+
+    private fun resetWorldStockLocked(owner: UUID, material: Material) {
+        conn.prepareStatement(
+            "INSERT INTO world_stock(owner, material, amount) VALUES(?, ?, 0) " +
+                "ON CONFLICT(owner, material) DO UPDATE SET amount = 0"
+        ).use { st ->
+            st.setString(1, owner.toString())
+            st.setString(2, material.name)
+            st.executeUpdate()
+        }
+    }
+
+    override suspend fun tryClaimWorldStockSeed(leaseSeconds: Long): SeedClaim = withContext(db) {
+        var primary: Exception? = null
+        conn.autoCommit = false
+        try {
+            val progress = readWorldStockLocked(WorldStock.SEED_MARKER, Material.STONE)
+            if (progress == 2) {
+                conn.commit()
+                return@withContext SeedClaim.ALREADY_DONE
+            }
+            val legacyClaim = readWorldStockLocked(WorldStock.SEED_MARKER, Material.AIR)
+            if (legacyClaim >= 1 && progress == 0) {
+                upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.STONE, 2)
+                conn.commit()
+                return@withContext SeedClaim.ALREADY_DONE
+            }
+            upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.AIR, 1)
+            upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.STONE, 1)
+            conn.commit()
+            SeedClaim.CLAIMED
+        } catch (e: Exception) {
+            primary = e
+            runCatching { conn.rollback() }
+            throw e
+        } finally {
+            runCatching { conn.autoCommit = true }.onFailure { primary?.addSuppressed(it) }
+        }
+    }
+
+    override suspend fun completeWorldStockSeed(): Unit = withContext(db) {
+        var primary: Exception? = null
+        conn.autoCommit = false
+        try {
+            upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.AIR, 1)
+            upsertWorldStockLocked(WorldStock.SEED_MARKER, Material.STONE, 2)
+            conn.commit()
+        } catch (e: Exception) {
+            primary = e
+            runCatching { conn.rollback() }
+            throw e
+        } finally {
+            runCatching { conn.autoCommit = true }.onFailure { primary?.addSuppressed(it) }
+        }
+    }
+
+    private fun readWorldStockLocked(owner: UUID, material: Material): Int =
+        conn.prepareStatement("SELECT amount FROM world_stock WHERE owner=? AND material=?").use { st ->
+            st.setString(1, owner.toString())
+            st.setString(2, material.name)
+            st.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+        }
+
+    private fun upsertWorldStockLocked(owner: UUID, material: Material, value: Int) {
+        conn.prepareStatement(
+            "INSERT INTO world_stock(owner, material, amount) VALUES(?, ?, ?) " +
+                "ON CONFLICT(owner, material) DO UPDATE SET amount = excluded.amount"
+        ).use { st ->
+            st.setString(1, owner.toString())
+            st.setString(2, material.name)
+            st.setInt(3, value)
+            st.executeUpdate()
+        }
+    }
+
+    override suspend fun isLegacyChainMigrationDone(): Boolean = withContext(db) {
+        conn.prepareStatement("SELECT v FROM ledger_meta WHERE k='legacy_chain_migrated'").use { st ->
+            st.executeQuery().use { rs -> rs.next() && rs.getString(1) == "1" }
+        }
+    }
+
+    override suspend fun markLegacyChainMigrationDone(): Unit = withContext(db) {
+        conn.prepareStatement(
+            "INSERT INTO ledger_meta(k, v) VALUES('legacy_chain_migrated', '1') " +
+                "ON CONFLICT(k) DO UPDATE SET v = '1'"
+        ).use { st -> st.executeUpdate() }
+    }
+
     override fun close() {
         try { conn.close() } catch (e: Exception) { logger.warning("[Ledger] SQLite close: ${e.message}") }
     }
@@ -199,7 +373,7 @@ class SqliteLedgerStorage private constructor(
                 st.setString(1, entry.id.toString())
                 st.setString(2, entry.player.toString())
                 st.setLong(3, entry.timestamp)
-                st.setString(4, entry.action.name)
+                st.setString(4, entry.actionRaw ?: entry.action.name)
                 // The original name, so re-persisting an entry whose material was renamed since
                 // never rewrites history to the remapped or AIR name.
                 st.setString(5, entry.materialRaw ?: entry.material.name)
@@ -333,10 +507,26 @@ class SqliteLedgerStorage private constructor(
     }
 
     override suspend fun getPlayerEntries(player: UUID, limit: Long, offset: Long): List<LedgerEntry> = withContext(db) {
+        if (limit <= 0 || offset < 0) return@withContext emptyList()
         val out = mutableListOf<LedgerEntry>()
         conn.prepareStatement(
             "SELECT id, player, ts, action, material, quantity, prev_hash, hash, metadata, hash_version FROM ledger_entries " +
             "WHERE player=? ORDER BY ts DESC LIMIT ? OFFSET ?"
+        ).use { st ->
+            st.setString(1, player.toString())
+            st.setLong(2, limit)
+            st.setLong(3, offset)
+            st.executeQuery().use { rs -> while (rs.next()) out.add(rowToEntry(rs)) }
+        }
+        out
+    }
+
+    override suspend fun getPlayerEntriesAscending(player: UUID, limit: Long, offset: Long): List<LedgerEntry> = withContext(db) {
+        if (limit <= 0 || offset < 0) return@withContext emptyList()
+        val out = mutableListOf<LedgerEntry>()
+        conn.prepareStatement(
+            "SELECT id, player, ts, action, material, quantity, prev_hash, hash, metadata, hash_version FROM ledger_entries " +
+            "WHERE player=? ORDER BY rowid ASC LIMIT ? OFFSET ?"
         ).use { st ->
             st.setString(1, player.toString())
             st.setLong(2, limit)
@@ -428,13 +618,15 @@ class SqliteLedgerStorage private constructor(
                 " have, so it was probably renamed or removed by a Minecraft update. The history still reads" +
                 " fine, and that item counts as none held.")
         }
+        val (action, actionRaw) = LedgerEntry.actionOrUnknown(rs.getString(4))
         return LedgerEntry(
             id = UUID.fromString(rs.getString(1)),
             player = UUID.fromString(rs.getString(2)),
             timestamp = rs.getLong(3),
-            action = LedgerAction.valueOf(rs.getString(4)),
+            action = action,
             material = material,
             materialRaw = matStr.takeIf { it != material.name },
+            actionRaw = actionRaw,
             quantity = rs.getInt(6),
             prevHash = rs.getString(7),
             hash = rs.getString(8),

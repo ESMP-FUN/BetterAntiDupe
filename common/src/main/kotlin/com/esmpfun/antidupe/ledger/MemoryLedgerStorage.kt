@@ -25,10 +25,72 @@ class MemoryLedgerStorage(
     private val pickupHistory = ConcurrentHashMap<UUID, PreviousPickup>()
     private val playerTips = ConcurrentHashMap<UUID, ChainTip>()
     private val globalTip = AtomicReference<ChainTip?>(null)
+    private val worldStockMap = ConcurrentHashMap<Pair<UUID, Material>, Int>()
+    @Volatile private var legacyMigrationDone = false
 
     init { logger.info("[Ledger] Using MEMORY backend (non-persistent)") }
 
     override fun close() { /* nothing to release */ }
+
+    override suspend fun adjustWorldStock(owner: UUID, material: Material, delta: Int): Int {
+        var next = 0
+        worldStockMap.compute(owner to material) { _, cur ->
+            next = (cur ?: 0) + delta
+            next
+        }
+        return next
+    }
+
+    override suspend fun setWorldStock(owner: UUID, material: Material, value: Int) {
+        worldStockMap[owner to material] = value
+    }
+
+    override suspend fun drawDownWorldStock(owner: UUID, material: Material, amount: Int): Int {
+        if (amount <= 0) return 0
+        var drawn = 0
+        worldStockMap.compute(owner to material) { _, cur ->
+            val current = cur ?: 0
+            if (current <= 0) {
+                drawn = 0
+                current
+            } else {
+                drawn = minOf(current, amount)
+                current - drawn
+            }
+        }
+        return drawn
+    }
+
+    override suspend fun consumeWorldStock(
+        owner: UUID,
+        material: Material,
+        amount: Int,
+        threshold: Int,
+        ready: Boolean
+    ): Int {
+        if (amount <= 0) return 0
+        val safeThreshold = threshold.coerceAtLeast(1)
+        var reported = 0
+        worldStockMap.compute(owner to material) { _, cur ->
+            val left = (cur ?: 0) - amount
+            when {
+                left >= 0 -> left
+                !ready -> 0
+                -left < safeThreshold -> left
+                else -> {
+                    reported = -left
+                    0
+                }
+            }
+        }
+        return reported
+    }
+
+    override suspend fun isLegacyChainMigrationDone(): Boolean = legacyMigrationDone
+
+    override suspend fun markLegacyChainMigrationDone() {
+        legacyMigrationDone = true
+    }
 
     override suspend fun readPlayerTip(player: UUID): ChainTip? = playerTips[player]
 
@@ -65,11 +127,21 @@ class MemoryLedgerStorage(
     }
 
     override suspend fun getPlayerEntries(player: UUID, limit: Long, offset: Long): List<LedgerEntry> {
+        if (limit <= 0 || offset < 0) return emptyList()
         val list = byPlayer[player] ?: return emptyList()
         return synchronized(list) {
             list.sortedByDescending { it.timestamp }
-                .drop(offset.toInt())
-                .take(limit.toInt())
+                .drop(offset.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                .take(limit.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        }
+    }
+
+    override suspend fun getPlayerEntriesAscending(player: UUID, limit: Long, offset: Long): List<LedgerEntry> {
+        if (limit <= 0 || offset < 0) return emptyList()
+        val list = byPlayer[player] ?: return emptyList()
+        return synchronized(list) {
+            list.drop(offset.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                .take(limit.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         }
     }
 

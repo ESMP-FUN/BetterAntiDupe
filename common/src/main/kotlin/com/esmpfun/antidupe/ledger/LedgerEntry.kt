@@ -32,7 +32,12 @@ data class LedgerEntry(
      * on this server (a Mojang enum rename). [material] then holds the best-effort remap, or AIR,
      * while the hash stays computed from this original string so the entry keeps verifying.
      */
-    val materialRaw: String? = null
+    val materialRaw: String? = null,
+    /**
+     * The action name as stored when it is not known to this plugin version (for example rows
+     * written by a newer release on a shared Redis backend or before a downgrade).
+     */
+    val actionRaw: String? = null
 ) {
     companion object {
         const val HASH_VERSION_LEGACY = 1
@@ -48,6 +53,10 @@ data class LedgerEntry(
             runCatching { Material.valueOf(name) }.getOrNull()
                 ?: RENAMED_MATERIALS[name]?.let { runCatching { Material.valueOf(it) }.getOrNull() }
 
+        fun actionOrUnknown(name: String): Pair<LedgerAction, String?> =
+            runCatching { LedgerAction.valueOf(name) }.getOrNull()?.let { it to null }
+                ?: (LedgerAction.UNKNOWN to name)
+
         fun create(
             player: UUID,
             action: LedgerAction,
@@ -59,7 +68,7 @@ data class LedgerEntry(
             val id = UUID.randomUUID()
             val timestamp = System.currentTimeMillis()
 
-            val hash = computeHash(id, timestamp, player, action, material.name, quantity, prevHash,
+            val hash = computeHash(id, timestamp, player, action.name, material.name, quantity, prevHash,
                 metadata, HASH_VERSION_CURRENT)
 
             return LedgerEntry(
@@ -80,14 +89,14 @@ data class LedgerEntry(
             id: UUID,
             timestamp: Long,
             player: UUID,
-            action: LedgerAction,
+            actionName: String,
             materialName: String,
             quantity: Int,
             prevHash: String?,
             metadata: LedgerMetadata,
             version: Int
         ): String {
-            val base = "$id|$timestamp|$player|${action.name}|$materialName|$quantity|${prevHash ?: "GENESIS"}"
+            val base = "$id|$timestamp|$player|$actionName|$materialName|$quantity|${prevHash ?: "GENESIS"}"
             // Version 1 hashed the transaction only, leaving the whole audit payload editable.
             val payload = if (version >= HASH_VERSION_CURRENT) "$base|${metadata.canonical()}" else base
             val digest = MessageDigest.getInstance("SHA-256")
@@ -96,19 +105,33 @@ data class LedgerEntry(
 
         fun fromJson(json: String): LedgerEntry {
             val obj = JSONObject(json)
+            val (action, actionRaw) = actionOrUnknown(obj.getString("action"))
+            val matStr = obj.getString("material")
+            val material = materialOrNull(matStr) ?: Material.AIR
+            val metadata = if (obj.has("metadata") && !obj.isNull("metadata")) {
+                LedgerMetadata.fromJson(obj.getJSONObject("metadata"))
+            } else {
+                LedgerMetadata()
+            }
+            val hashVersion = if (obj.has("hashVersion") && !obj.isNull("hashVersion")) {
+                obj.getInt("hashVersion")
+            } else {
+                HASH_VERSION_LEGACY
+            }
             return LedgerEntry(
                 id = UUID.fromString(obj.getString("id")),
                 timestamp = obj.getLong("timestamp"),
                 player = UUID.fromString(obj.getString("player")),
-                action = LedgerAction.valueOf(obj.getString("action")),
-                material = obj.getString("material").let { materialOrNull(it) ?: Material.AIR },
-                materialRaw = obj.getString("material").let { if (materialOrNull(it)?.name == it) null else it },
+                action = action,
+                material = material,
+                materialRaw = matStr.let { if (materialOrNull(it)?.name == it) null else it },
+                actionRaw = actionRaw,
                 quantity = obj.getInt("quantity"),
-                metadata = LedgerMetadata.fromJson(obj.getJSONObject("metadata")),
+                metadata = metadata,
                 prevHash = obj.optStringOrNull("prevHash"),
                 hash = obj.getString("hash"),
                 // Absent means the entry predates hash version 2.
-                hashVersion = if (obj.has("hashVersion")) obj.getInt("hashVersion") else HASH_VERSION_LEGACY
+                hashVersion = hashVersion
             )
         }
 
@@ -121,7 +144,7 @@ data class LedgerEntry(
             put("id", id.toString())
             put("timestamp", timestamp)
             put("player", player.toString())
-            put("action", action.name)
+            put("action", actionRaw ?: action.name)
             put("material", materialRaw ?: material.name)
             put("quantity", quantity)
             put("metadata", metadata.toJsonObject())
@@ -132,7 +155,8 @@ data class LedgerEntry(
     }
 
     fun verifyIntegrity(): Boolean {
-        val expectedHash = computeHash(id, timestamp, player, action, materialRaw ?: material.name,
+        if (hashVersion !in HASH_VERSION_LEGACY..HASH_VERSION_CURRENT) return false
+        val expectedHash = computeHash(id, timestamp, player, actionRaw ?: action.name, materialRaw ?: material.name,
             quantity, prevHash, metadata, hashVersion)
         return hash == expectedHash
     }
@@ -145,7 +169,7 @@ data class LedgerEntry(
      */
     fun isChainReset(): Boolean = when {
         action == LedgerAction.CHAIN_RESET -> true
-        hashVersion <= HASH_VERSION_LEGACY -> metadata.notes?.startsWith("CHAIN_RESET:") == true
+        hashVersion == HASH_VERSION_LEGACY -> metadata.notes?.startsWith("CHAIN_RESET:") == true
         else -> false
     }
 }
@@ -181,7 +205,8 @@ enum class LedgerAction {
     OWNERSHIP_CHANGE,
     RECONCILE,
     CHAIN_RESET,
-    LEFT_CREATIVE
+    LEFT_CREATIVE,
+    UNKNOWN
 }
 
 data class LedgerMetadata(
@@ -214,7 +239,7 @@ data class LedgerMetadata(
         }
 
         fun fromJson(obj: JSONObject): LedgerMetadata {
-            val witnesses = if (obj.has("witnesses")) {
+            val witnesses = if (obj.has("witnesses") && !obj.isNull("witnesses")) {
                 val arr = obj.getJSONArray("witnesses")
                 (0 until arr.length()).map { UUID.fromString(arr.getString(it)) }
             } else null

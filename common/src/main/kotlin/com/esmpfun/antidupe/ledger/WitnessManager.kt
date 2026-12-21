@@ -1,11 +1,13 @@
 package com.esmpfun.antidupe.ledger
 
 import org.bukkit.Bukkit
+import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.entity.Player
 import org.bukkit.plugin.Plugin
 import java.security.MessageDigest
-import java.util.Collections
+import java.util.ArrayDeque
+import java.util.HexFormat
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -26,8 +28,13 @@ class WitnessManager(
         runCatching { Location::class.java.getMethod("getNearbyPlayers", Double::class.javaPrimitiveType) }.getOrNull()
     }
 
-    internal fun withinRadius(origin: Location, candidate: Location): Boolean =
-        origin.world == candidate.world && origin.toVector().distanceSquared(candidate.toVector()) <= radiusSquared
+    internal fun withinRadius(origin: Location, candidate: Location): Boolean {
+        if (origin.world != candidate.world) return false
+        val dx = origin.x - candidate.x
+        val dy = origin.y - candidate.y
+        val dz = origin.z - candidate.z
+        return dx * dx + dy * dy + dz * dz <= radiusSquared
+    }
 
     @Suppress("UNCHECKED_CAST")
     private fun playersNear(location: Location): Collection<Player> {
@@ -45,11 +52,8 @@ class WitnessManager(
 
     private val trustScores = ConcurrentHashMap<UUID, TrustScore>()
 
-    // Hold each list's own monitor while iterating or filtering it.
-    private val witnessHistory = ConcurrentHashMap<UUID, MutableList<WitnessRecord>>()
-
-    private fun historyFor(id: UUID): MutableList<WitnessRecord> =
-        witnessHistory.computeIfAbsent(id) { Collections.synchronizedList(mutableListOf()) }
+    // Mutate and prune each deque strictly inside witnessHistory.compute* so prune cannot drop appends.
+    private val witnessHistory = ConcurrentHashMap<UUID, ArrayDeque<WitnessRecord>>()
 
     fun getNearbyWitnesses(actor: Player, location: Location): List<Player> {
         return playersNear(location).filter { player ->
@@ -76,6 +80,7 @@ class WitnessManager(
      * PremiumVanish all set, so reading it avoids a hard dependency on any of them.
      */
     private fun isExcludedWitness(player: Player): Boolean {
+        if (player.gameMode == GameMode.SPECTATOR) return true
         if (player.hasPermission("antidupe.witness.exempt")) return true
         return try {
             player.getMetadata("vanished").any { it.asBoolean() }
@@ -144,8 +149,17 @@ class WitnessManager(
 
     /** Records a previously prepared attestation once the underlying action is confirmed. */
     fun commitAttestation(actorId: UUID, prepared: PreparedAttestation) {
-        historyFor(actorId).add(prepared.record)
+        appendRecord(actorId, prepared.record)
         updateTrustScore(actorId, prepared.record.trustLevel)
+    }
+
+    private fun appendRecord(actorId: UUID, record: WitnessRecord) {
+        witnessHistory.compute(actorId) { _, existing ->
+            val deque = existing ?: ArrayDeque()
+            deque.addLast(record)
+            while (deque.size > MAX_HISTORY_PER_PLAYER) deque.removeFirst()
+            deque
+        }
     }
 
     private fun generateSignature(
@@ -170,46 +184,59 @@ class WitnessManager(
             append(itemDetails)
         }
 
-        val digest = MessageDigest.getInstance("SHA-256")
-        return digest.digest(payload.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-            .take(16)
+        val digest = sha256.get()
+        digest.reset()
+        return hexFormat.formatHex(digest.digest(payload.toByteArray(Charsets.UTF_8))).substring(0, 16)
     }
 
     fun getWitnessRatio(playerId: UUID): WitnessRatio {
-        val history = witnessHistory[playerId] ?: return WitnessRatio(0, 0, 0.0)
         val cutoff = System.currentTimeMillis() - 3600_000
-        val recent = synchronized(history) { history.filter { it.timestamp >= cutoff } }
-
-        if (recent.isEmpty()) return WitnessRatio(0, 0, 0.0)
-
-        val witnessed = recent.count { it.witnessCount > 0 }
-        val total = recent.size
-        val ratio = witnessed.toDouble() / total
-
-        return WitnessRatio(witnessed, total, ratio)
+        var witnessed = 0
+        var total = 0
+        witnessHistory.computeIfPresent(playerId) { _, deque ->
+            for (record in deque) {
+                if (record.timestamp >= cutoff) {
+                    total++
+                    if (record.witnessCount > 0) witnessed++
+                }
+            }
+            deque
+        }
+        if (total == 0) return WitnessRatio(0, 0, 0.0)
+        return WitnessRatio(witnessed, total, witnessed.toDouble() / total)
     }
 
     fun hasSuspiciousPattern(playerId: UUID): SuspicionAnalysis {
-        val history = witnessHistory[playerId] ?: return SuspicionAnalysis(
-            suspicious = false,
-            reason = "No history"
-        )
-
-        val recent = synchronized(history) {
-            history.filter { it.timestamp >= System.currentTimeMillis() - 3600_000 }
+        if (!witnessHistory.containsKey(playerId)) {
+            return SuspicionAnalysis(suspicious = false, reason = "No history")
+        }
+        val now = System.currentTimeMillis()
+        val hourCutoff = now - 3600_000
+        val burstCutoff = now - 300_000
+        var totalRecent = 0
+        var soloCount = 0
+        var burstSolo = 0
+        witnessHistory.computeIfPresent(playerId) { _, deque ->
+            for (record in deque) {
+                if (record.timestamp >= hourCutoff) {
+                    totalRecent++
+                    if (record.trustLevel == TrustLevel.SOLO) {
+                        soloCount++
+                        if (record.timestamp >= burstCutoff) burstSolo++
+                    }
+                }
+            }
+            deque
         }
 
-        if (recent.size < 10) {
+        if (totalRecent < 10) {
             return SuspicionAnalysis(
                 suspicious = false,
-                reason = "Insufficient data (${recent.size} actions)"
+                reason = "Insufficient data ($totalRecent actions)"
             )
         }
 
-        val soloCount = recent.count { it.trustLevel == TrustLevel.SOLO }
-        val soloRatio = soloCount.toDouble() / recent.size
-
+        val soloRatio = soloCount.toDouble() / totalRecent
         val onlinePlayers = onlinePlayerCount()
         if (soloRatio > suspiciousSoloRatio && onlinePlayers >= 5) {
             val percent = (soloRatio * 100).toInt()
@@ -218,25 +245,21 @@ class WitnessManager(
                 reason = "High solo ratio ($percent%) with $onlinePlayers players online",
                 soloRatio = soloRatio,
                 soloCount = soloCount,
-                totalActions = recent.size,
+                totalActions = totalRecent,
                 reasonKey = "commands.witness.reason-high-solo",
                 reasonArgs = mapOf("percent" to "$percent", "online" to "$onlinePlayers")
             )
         }
 
-        val recentSolo = recent.filter {
-            it.trustLevel == TrustLevel.SOLO &&
-            it.timestamp >= System.currentTimeMillis() - 300_000
-        }
-        if (recentSolo.size >= 20 && onlinePlayers >= 5) {
+        if (burstSolo >= 20 && onlinePlayers >= 5) {
             return SuspicionAnalysis(
                 suspicious = true,
-                reason = "${recentSolo.size} unwitnessed actions in 5 minutes",
+                reason = "$burstSolo unwitnessed actions in 5 minutes",
                 soloRatio = soloRatio,
                 soloCount = soloCount,
-                totalActions = recent.size,
+                totalActions = totalRecent,
                 reasonKey = "commands.witness.reason-unwitnessed-burst",
-                reasonArgs = mapOf("count" to "${recentSolo.size}")
+                reasonArgs = mapOf("count" to "$burstSolo")
             )
         }
 
@@ -245,16 +268,31 @@ class WitnessManager(
             reason = "Pattern within normal bounds",
             soloRatio = soloRatio,
             soloCount = soloCount,
-            totalActions = recent.size
+            totalActions = totalRecent
         )
     }
 
     internal fun recordForTest(playerId: UUID, trustLevel: TrustLevel, timestamp: Long = System.currentTimeMillis()) {
-        historyFor(playerId).add(WitnessRecord(UUID.randomUUID(), timestamp, 0, trustLevel))
+        val count = when (trustLevel) {
+            TrustLevel.VERIFIED -> verifiedThreshold
+            TrustLevel.CORROBORATED -> 1
+            else -> 0
+        }
+        appendRecord(playerId, WitnessRecord(UUID.randomUUID(), timestamp, count, trustLevel))
     }
 
     fun getTrustScore(playerId: UUID): TrustScore {
         return trustScores.computeIfAbsent(playerId) { TrustScore(playerId) }
+    }
+
+    /** Marks a player's trust score as contested after a confirmed dupe signal. */
+    fun recordContested(playerId: UUID) {
+        updateTrustScore(playerId, TrustLevel.CONTESTED)
+    }
+
+    /** Resets a player's trust score when staff clear a false positive. */
+    fun resetTrustScore(playerId: UUID) {
+        trustScores.remove(playerId)
     }
 
     private fun updateTrustScore(playerId: UUID, trustLevel: TrustLevel) {
@@ -262,28 +300,45 @@ class WitnessManager(
         score.recordAction(trustLevel)
     }
 
-    fun pruneHistory() {
-        val cutoff = System.currentTimeMillis() - 3600_000 * 24
-        witnessHistory.forEach { (_, records) ->
-            synchronized(records) { records.removeIf { it.timestamp < cutoff } }
+    fun pruneHistory(now: Long = System.currentTimeMillis()) {
+        val cutoff = now - 3600_000 * 24
+        for (playerId in witnessHistory.keys.toList()) {
+            witnessHistory.computeIfPresent(playerId) { _, deque ->
+                deque.removeIf { it.timestamp < cutoff }
+                if (deque.isEmpty()) null else deque
+            }
         }
-        witnessHistory.entries.removeIf { synchronized(it.value) { it.value.isEmpty() } }
+        if (trustScores.size > MAX_TRUST_SCORES) {
+            trustScores.entries.removeIf { (id, score) ->
+                !witnessHistory.containsKey(id) && score.lastUpdatedAt < cutoff
+            }
+        }
     }
 
     fun getPlayerStats(playerId: UUID): WitnessStats {
-        val historyRef = witnessHistory[playerId]
-        val snapshot: List<WitnessRecord> = if (historyRef == null) emptyList()
-            else synchronized(historyRef) { historyRef.toList() }
+        var total = 0
+        var witnessed = 0
+        var verified = 0
+        var solo = 0
+        witnessHistory.computeIfPresent(playerId) { _, deque ->
+            total = deque.size
+            for (record in deque) {
+                if (record.witnessCount > 0) witnessed++
+                if (record.trustLevel == TrustLevel.VERIFIED) verified++
+                if (record.trustLevel == TrustLevel.SOLO) solo++
+            }
+            deque
+        }
         val trustScore = getTrustScore(playerId)
         val ratio = getWitnessRatio(playerId)
         val suspicion = hasSuspiciousPattern(playerId)
 
         return WitnessStats(
             playerId = playerId,
-            totalActions = snapshot.size,
-            witnessedActions = snapshot.count { it.witnessCount > 0 },
-            verifiedActions = snapshot.count { it.trustLevel == TrustLevel.VERIFIED },
-            soloActions = snapshot.count { it.trustLevel == TrustLevel.SOLO },
+            totalActions = total,
+            witnessedActions = witnessed,
+            verifiedActions = verified,
+            soloActions = solo,
             trustScore = trustScore.score,
             witnessRatio = ratio.ratio,
             isSuspicious = suspicion.suspicious,
@@ -291,6 +346,13 @@ class WitnessManager(
             suspicionReasonKey = suspicion.reasonKey,
             suspicionReasonArgs = suspicion.reasonArgs
         )
+    }
+
+    private companion object {
+        const val MAX_HISTORY_PER_PLAYER = 2_000
+        const val MAX_TRUST_SCORES = 10_000
+        val sha256: ThreadLocal<MessageDigest> = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
+        val hexFormat: HexFormat = HexFormat.of()
     }
 }
 
@@ -315,17 +377,19 @@ data class WitnessAttestation(
     }
 
     companion object {
-        fun fromMetadataString(actionId: UUID, actor: UUID, data: String): WitnessAttestation? {
+        fun fromMetadataString(actionId: UUID, actor: UUID, data: String, timestamp: Long = 0L): WitnessAttestation? {
             val parts = data.split(":")
             if (parts.size != 3) return null
+            val trustLevel = runCatching { TrustLevel.valueOf(parts[0]) }.getOrNull() ?: return null
+            if (parts[1].toIntOrNull() == null) return null
 
             return WitnessAttestation(
                 actionId = actionId,
                 actor = actor,
                 witnesses = emptyList(),  // The compact form does not carry the witness list
-                trustLevel = TrustLevel.valueOf(parts[0]),
+                trustLevel = trustLevel,
                 signature = parts[2],
-                timestamp = System.currentTimeMillis()
+                timestamp = timestamp
             )
         }
     }
@@ -355,19 +419,23 @@ data class SuspicionAnalysis(
 )
 
 class TrustScore(val playerId: UUID) {
-    var score: Double = 100.0
+    @Volatile var score: Double = 100.0
         private set
 
-    var verifiedCount: Int = 0
+    @Volatile var verifiedCount: Int = 0
         private set
-    var corroboratedCount: Int = 0
+    @Volatile var corroboratedCount: Int = 0
         private set
-    var soloCount: Int = 0
+    @Volatile var soloCount: Int = 0
         private set
-    var contestedCount: Int = 0
+    @Volatile var contestedCount: Int = 0
+        private set
+    @Volatile var lastUpdatedAt: Long = System.currentTimeMillis()
         private set
 
-    fun recordAction(trustLevel: TrustLevel) {
+    @Synchronized
+    fun recordAction(trustLevel: TrustLevel, now: Long = System.currentTimeMillis()) {
+        lastUpdatedAt = now
         when (trustLevel) {
             TrustLevel.VERIFIED -> {
                 verifiedCount++
@@ -389,7 +457,6 @@ class TrustScore(val playerId: UUID) {
             }
         }
     }
-
 }
 
 data class WitnessStats(

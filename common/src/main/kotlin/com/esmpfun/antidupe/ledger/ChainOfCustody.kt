@@ -31,11 +31,15 @@ class ChainOfCustody private constructor(
     private val sweepIntervalMinutes: Int,
     private val sweepStaggerMs: Long,
     private val worldStock: WorldStock,
-    private val deliveries: PluginDeliveries?
+    private val deliveries: PluginDeliveries?,
+    private val settleTracker: SettleTracker
 ) {
     private var maintenanceJob: Job? = null
     private var sweepJob: Job? = null
+    private var seedJob: Job? = null
+    private var verifyJob: Job? = null
     @Volatile private var started = false
+    @Volatile internal var onClearVerdictHook: ((UUID) -> Unit)? = null
 
     companion object {
         suspend fun initialize(
@@ -105,6 +109,7 @@ class ChainOfCustody private constructor(
             val suspicionManager = SuspicionManager(sensitivity, java.io.File(plugin.dataFolder, "confirmed-dupers.txt"))
             val settleTracker = SettleTracker()
 
+            lateinit var cocRef: ChainOfCustody
             val reconciliationEngine = ReconciliationEngine(
                 plugin = plugin,
                 ledgerStorage = ledgerStorage,
@@ -118,7 +123,12 @@ class ChainOfCustody private constructor(
                 reconciliationCooldown = reconciliationCooldownMs,
                 alertThresholds = alertThresholds,
                 defaultAlertThreshold = defaultAlertThreshold,
-                settle = settleTracker
+                settle = settleTracker,
+                onContested = { witnessManager.recordContested(it) },
+                onClearVerdict = {
+                    witnessManager.resetTrustScore(it)
+                    cocRef.onClearVerdictHook?.invoke(it)
+                }
             )
 
             val worldStock = WorldStock(
@@ -154,13 +164,21 @@ class ChainOfCustody private constructor(
             )
 
             ownershipManager.onForgedMark = { actor, claimed, item ->
-                scheduler.runMain(Runnable {
-                    val server = plugin.server
-                    val actorName = server.getPlayer(actor)?.name ?: server.getOfflinePlayer(actor).name ?: actor.toString()
-                    val ownerName = server.getOfflinePlayer(claimed).name ?: claimed.toString()
-                    reconciliationEngine.flagForgedMarks(actor, actorName, listOf(ForgedMark(item.type, item.amount, claimed)),
-                        mapOf(claimed to ownerName))
-                })
+                if (!reconciliationEngine.canAlertForged(actor, item.type)) {
+                    ownershipManager.forgedReported.incrementAndGet()
+                } else {
+                    scheduler.runMain(Runnable {
+                        val server = plugin.server
+                        val actorName = server.getPlayer(actor)?.name ?: server.getOfflinePlayer(actor).name ?: actor.toString()
+                        val ownerName = server.getOfflinePlayer(claimed).name ?: claimed.toString()
+                        reconciliationEngine.flagForgedMarks(
+                            actor,
+                            actorName,
+                            listOf(ForgedMark(item.type, item.amount, claimed)),
+                            mapOf(claimed to ownerName)
+                        )
+                    })
+                }
             }
             val otherKeyWarnedAt = java.util.concurrent.atomic.AtomicLong(0)
             ownershipManager.onOtherKey = {
@@ -170,7 +188,8 @@ class ChainOfCustody private constructor(
                     logger.warning("[Marks] Some items carry owner marks signed with a key this server does not have," +
                         " so they count as unmarked. This happens when items come from another server through an" +
                         " inventory sync plugin. Copy plugins/BetterAntiDupe/mark-signing.key from that server to this" +
-                        " one and restart. Servers that share a Redis database share the key by themselves.")
+                        " one and restart. Servers that share a Redis database share the key by themselves." +
+                        " On a standalone single server, set ownership.flag_unknown_keys_as_forged: true to alert on these as fakes.")
                 }
             }
 
@@ -182,7 +201,8 @@ class ChainOfCustody private constructor(
             val coc = ChainOfCustody(plugin, ledgerStorage, ownershipManager, witnessManager,
                 reconciliationEngine, eventHandler, scope, trackedMaterials, logger,
                 scheduler, sweepIntervalMinutes, sweepStaggerMs,
-                worldStock, deliveries)
+                worldStock, deliveries, settleTracker)
+            cocRef = coc
 
             if (startImmediately) coc.start()
             return coc
@@ -192,6 +212,8 @@ class ChainOfCustody private constructor(
     suspend fun start() {
         if (started) return
         started = true
+        // Capture the cutoff before listeners register so live puts are never counted twice.
+        val seedCutoffMs = System.currentTimeMillis()
         eventHandler.registerCoreListeners()
         eventHandler.registerPaperOnlyListeners()
         eventHandler.registerHopperListener()
@@ -202,12 +224,23 @@ class ChainOfCustody private constructor(
         }
 
         migrateLegacyChains()
-        scope.launch {
-            try {
-                worldStock.seedIfNeeded(ledgerStorage.getTrackedPlayers())
-            } catch (e: Exception) {
-                logger.warning("[Ledger] Could not count stored items from history, so storage dupe alerts stay off until the next start: ${e.message}")
-                com.esmpfun.antidupe.util.ErrorReporter.report("world-stock-seed", e)
+        seedJob = scope.launch {
+            val backoffsMs = longArrayOf(5_000L, 15_000L, 30_000L, 60_000L, 120_000L)
+            for (attempt in 0..backoffsMs.size) {
+                try {
+                    worldStock.seedIfNeeded(ledgerStorage.getTrackedPlayers(), cutoffMs = seedCutoffMs)
+                    if (worldStock.ready) break
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (attempt == backoffsMs.size) {
+                        logger.warning("[Ledger] Could not count stored items from history, so storage dupe alerts stay off until the next start: ${e.message}")
+                        com.esmpfun.antidupe.util.ErrorReporter.report("world-stock-seed", e)
+                        break
+                    }
+                    logger.warning("[Ledger] Stored-item history count failed (${e.message}); retrying in ${backoffsMs[attempt] / 1000}s")
+                }
+                if (attempt < backoffsMs.size) delay(backoffsMs[attempt])
             }
         }
         startMaintenance()
@@ -245,31 +278,16 @@ class ChainOfCustody private constructor(
      * ignores the old global-chain prevHashes.
      */
     private suspend fun migrateLegacyChains() {
-        // The file marker, not the 200-entry scan below, is what makes this run once: a busy
-        // player's marker falls out of that window and would be re-stamped every startup.
         val marker = java.io.File(plugin.dataFolder, "chain-migration-done")
-        if (marker.exists()) return
-
-        // Written before the stamping, not after: the marker is the only thing that stops this
-        // running again, and a busy player's stamp falls out of the 200-entry window below, so a
-        // failed write would re-stamp them on every startup.
-        try {
-            plugin.dataFolder.mkdirs()
-            marker.writeText(
-                "Written once, after per-player chain verification was set up." +
-                    " Delete this file only if you restore a database from before that change."
-            )
-        } catch (e: Exception) {
-            logger.warning("[CoC] Could not write the chain-migration marker, so the one-time history migration is skipped: ${e.message}")
-            com.esmpfun.antidupe.util.ErrorReporter.report("chain-migration-marker", e)
-            return
-        }
+        if (marker.exists() || ledgerStorage.isLegacyChainMigrationDone()) return
 
         val players = ledgerStorage.getTrackedPlayers()
         var stamped = 0
         for (player in players) {
-            val history = ledgerStorage.getPlayerEntries(player, limit = 200)
-            if (history.any { it.isChainReset() }) continue
+            val first = ledgerStorage.getPlayerEntriesAscending(player, limit = 1).firstOrNull() ?: continue
+            if (first.prevHash == null) continue
+            val recent = ledgerStorage.getPlayerEntries(player, limit = 200)
+            if (recent.any { it.isChainReset() }) continue
             ledgerStorage.appendBuilt(
                 player = player,
                 action = LedgerAction.CHAIN_RESET,
@@ -279,20 +297,35 @@ class ChainOfCustody private constructor(
             )
             stamped++
         }
+        ledgerStorage.markLegacyChainMigrationDone()
+        try {
+            plugin.dataFolder.mkdirs()
+            marker.writeText(
+                "Written once, after per-player chain verification was set up." +
+                    " Delete this file only if you restore a database from before that change."
+            )
+        } catch (e: Exception) {
+            logger.warning("[CoC] Could not write the chain-migration marker file: ${e.message}")
+            com.esmpfun.antidupe.util.ErrorReporter.report("chain-migration-marker", e)
+        }
         if (stamped > 0) {
             logger.info("[CoC] Migrated $stamped legacy chain(s) to per-player verification - old entries kept for history, new chain verifies clean")
         }
     }
 
     private fun verifyIntegrityAsync() {
-        scope.launch {
+        verifyJob = scope.launch {
             try {
                 val result = verifyIntegrity()
-                if (result.valid) logger.info("[CoC] Chain integrity verified: ${result.entriesVerified} entries OK")
-                else {
+                if (result.valid) {
+                    val resetNote = if (result.resetCount > 0) " (${result.resetCount} chain reset marker(s) present)" else ""
+                    logger.info("[CoC] Chain integrity verified: ${result.entriesVerified} entries OK$resetNote")
+                } else {
                     logger.warning("[CoC] Chain integrity check found a break: ${result.error}")
-                    logger.warning("[CoC] Broken at entry: ${result.brokenAt} - investigate or run /adp ledger verify <player>")
+                    logger.warning("[CoC] Broken at entry: ${result.brokenAt} - investigate with /adp ledger verify")
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger.log(Level.WARNING, "[CoC] integrity check failed", e)
                 com.esmpfun.antidupe.util.ErrorReporter.report("integrity-check", e)
@@ -328,13 +361,18 @@ class ChainOfCustody private constructor(
      */
     suspend fun recordSystemGrant(player: UUID, material: Material, amount: Int, source: String) {
         if (amount <= 0) return
-        ledgerStorage.appendBuilt(
-            player = player,
-            action = LedgerAction.ADMIN_GIVE,
-            material = material,
-            quantity = amount,
-            metadata = LedgerMetadata(notes = "SYSTEM_GRANT:$source")
-        )
+        settleTracker.begin(player)
+        try {
+            ledgerStorage.appendBuilt(
+                player = player,
+                action = LedgerAction.ADMIN_GIVE,
+                material = material,
+                quantity = amount,
+                metadata = LedgerMetadata(notes = "SYSTEM_GRANT:$source")
+            )
+        } finally {
+            settleTracker.end(player)
+        }
         eventHandler.claimGranted(player, material, amount)
     }
 
@@ -349,13 +387,18 @@ class ChainOfCustody private constructor(
     /** Declare items another plugin took out of a player's inventory, so the record drops with them. */
     suspend fun recordSystemRemoval(player: UUID, material: Material, amount: Int, source: String) {
         if (amount <= 0) return
-        ledgerStorage.appendBuilt(
-            player = player,
-            action = LedgerAction.CONSUME,
-            material = material,
-            quantity = -amount,
-            metadata = LedgerMetadata(notes = "SYSTEM_REMOVAL:$source")
-        )
+        settleTracker.begin(player)
+        try {
+            ledgerStorage.appendBuilt(
+                player = player,
+                action = LedgerAction.CONSUME,
+                material = material,
+                quantity = -amount,
+                metadata = LedgerMetadata(notes = "SYSTEM_REMOVAL:$source")
+            )
+        } finally {
+            settleTracker.end(player)
+        }
     }
 
     val trackedMaterials: Set<Material> get() = trackedMaterialsView
@@ -374,7 +417,7 @@ class ChainOfCustody private constructor(
     /** Current effective suspicion, 0 to 100. */
     fun suspicionOf(player: UUID): Double = reconciliationEngine.suspicionOf(player)
 
-    private val joinBaseline = JoinBaseline(ledgerStorage)
+    private val joinBaseline = JoinBaseline(ledgerStorage, settleTracker)
 
     /** Snapshots on the player's thread; this coroutine runs on Dispatchers.IO. */
     /** Returns true when this join wrote the player's first baseline. */
@@ -438,10 +481,12 @@ class ChainOfCustody private constructor(
     private suspend fun onlinePlayersSnapshot(): List<Player> =
         suspendCancellableCoroutine { cont ->
             scheduler.runMain(Runnable {
+                if (!cont.isActive) return@Runnable
                 try {
-                    cont.resume(plugin.server.onlinePlayers.toList())
+                    val players = plugin.server.onlinePlayers.toList()
+                    if (cont.isActive) cont.resume(players)
                 } catch (t: Throwable) {
-                    cont.resumeWithException(t)
+                    if (cont.isActive) cont.resumeWithException(t)
                 }
             })
         }
@@ -460,7 +505,7 @@ class ChainOfCustody private constructor(
                     eventHandler.pruneHopperTrail()
                     reconciliationEngine.pruneMaintenance()
                     deliveries?.pruneMaintenance()
-                    // Decays transient heat only; the earned suspicion floor is untouched.
+                    // Decays transient heat and earned suspicion floor.
                     reconciliationEngine.decaySuspicion()
                     logger.fine("[CoC] Maintenance completed")
                 } catch (e: Exception) {
@@ -478,6 +523,8 @@ class ChainOfCustody private constructor(
     fun stopBackgroundJobs() {
         maintenanceJob?.cancel()
         sweepJob?.cancel()
+        seedJob?.cancel()
+        verifyJob?.cancel()
     }
 
     fun shutdown() {
@@ -495,7 +542,8 @@ class ChainOfCustody private constructor(
             chainTipId = tip?.lastEntryId,
             chainTipHash = tip?.lastHash,
             activeSuspects = suspects.size,
-            suspectNames = suspects.map { it.playerName }
+            suspectNames = suspects.map { it.playerName },
+            degradedHooks = eventHandler.degradedHooks
         )
     }
 }
@@ -504,5 +552,6 @@ data class SystemStats(
     val chainTipId: UUID?,
     val chainTipHash: String?,
     val activeSuspects: Int,
-    val suspectNames: List<String>
+    val suspectNames: List<String>,
+    val degradedHooks: List<String> = emptyList()
 )

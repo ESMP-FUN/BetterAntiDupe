@@ -16,7 +16,7 @@
 # Shown to a player when the plugin takes duped items back off them. Only ever
 # used when shadow_mode is off and auto_delete_dupes is on in config.yml.
 enforcement:
-  items-removed: "&c[AntiDupe] &f{amount}x {material} &7was removed from your inventory: it could not be accounted for."
+  items-removed: "&c[AntiDupe] &f{amount}x {material} &7was removed from your inventory because its source could not be accounted for. Contact staff if you think this was a mistake."
 
 alerts:
   # Broadcast to admins when a dupe is detected. {details} is one of the
@@ -33,22 +33,22 @@ alerts:
     high: "HIGH"
     critical: "CRITICAL"
   types:
-    balance-discrepancy: "BALANCE_DISCREPANCY"
-    tmar-exceeded: "TMAR_EXCEEDED"
-    foreign-item: "FOREIGN_ITEM"
-    orphan-item: "ORPHAN_ITEM"
-    chain-integrity: "CHAIN_INTEGRITY"
-    hidden-menu: "HIDDEN_MENU"
-    reverted-placement: "REVERTED_PLACEMENT"
-    forged-mark: "FORGED_MARK"
-    disconnect-action: "DISCONNECT_ACTION"
-  balance-discrepancy: "Has {actual} but ledger shows {expected} (excess: {excess})"
-  entity-dupe: "Chunk-load / drop-race dupe: entity-UUID re-used {seconds}s after original pickup"
-  drop-excess: "{excess} {material} picked up beyond nearby source output ({source})"
-  washed-surplus: "{excess} {material} carried without explanation, then stored away and written off"
+    balance-discrepancy: "Item count mismatch"
+    tmar-exceeded: "Fast item gain"
+    foreign-item: "Another player's item"
+    orphan-item: "Unknown source"
+    chain-integrity: "History check failed"
+    hidden-menu: "Hidden menu"
+    reverted-placement: "Blocked placement"
+    forged-mark: "Fake mark"
+    disconnect-action: "Action after leaving"
+  balance-discrepancy: "Carrying {actual}, but only {expected} are accounted for ({excess} extra)"
+  entity-dupe: "Picked up an exact copy of an item already picked up {seconds}s earlier"
+  drop-excess: "Picked up {excess} extra {material} beyond what nearby sources produced ({source})"
+  washed-surplus: "{excess} {material} had no recorded source and were stored away before reconciliation"
   # More of one player's items came back out of chests, frames or the ground than they ever put
   # there. {owner} is whose items they were.
-  world-stock: "{excess} {material} belonging to {owner} came out of storage beyond what was ever put in (last taken at {where})"
+  world-stock: "{excess} {material} belonging to {owner} came out of storage beyond what was put in (last taken at {where})"
   # Sent with leaving_creative_mode: ALERT. Items can be made in creative, so this is not proof of a dupe.
   left-creative: "Left creative mode carrying {excess} more {material} than their record showed"
   # Added to an alert about an item picked up twice when the server crashed shortly before,
@@ -94,6 +94,7 @@ alerts:
   # Someone holds an item whose owner mark was faked: made in creative mode, with an item editor or a
   # command, never by normal play. The item counts as unmarked. {owner} is who the fake mark names.
   forged-mark: "{amount} {material} with a fake owner mark claiming to belong to {owner}. Marks like that are made outside normal play, for example in creative mode or with an item editor. The item counts as unmarked."
+  forged-mark-extra: " (and {count} more stack(s) with fake marks)"
   # The details text of the alert sent by /adp test alert.
   test: "This is a test alert. Nothing happened and nobody is suspected."
   # Clickable buttons after an alert, shown only to staff who can use the ledger commands.
@@ -166,6 +167,7 @@ commands:
     na: "N/A"
     suspects: "&7Active Suspects: &c{count}"
     suspect-names: "&7Suspect Names: &e{names}"
+    degraded-hooks: "&eUnavailable on this server build: &f{hooks}"
 
   balance:
     none: "&7No tracked items for &e{player}"
@@ -210,6 +212,7 @@ commands:
       reconcile: "Checked"
       chain-reset: "Chain reset"
       left-creative: "Left creative"
+      unknown: "Unknown action"
 
   witness:
     header: "&6&lWitness Stats for {player}"
@@ -259,9 +262,11 @@ commands:
     skip-leaving-creative: "Player is leaving creative mode"
     skip-cooldown: "Cooldown active"
     skip-moving-items: "Player is still moving items"
+    skip-offline: "Player is no longer online"
     skip-creative: "Player is in creative mode"
     skip-failed: "The check failed, see the console"
     dupe-detected: "&c&lDUPE DETECTED!"
+    minor-surplus: "&eMinor unaccounted items (below alert threshold):"
     discrepancy: "  &c{material}: has {actual}, should have {expected} (excess: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} in {window}min"
     clean: "&aNo discrepancies found - player balances verified"
@@ -316,6 +321,7 @@ commands:
   verify:
     start: "&7Verifying chain integrity..."
     ok: "&a[OK] Chain integrity verified: {count} entries OK"
+    ok-with-resets: "&a[OK] Chain integrity verified: {count} entries OK ({resets} chain reset marker(s) present)"
     fail-header: "&c&l[X] CHAIN INTEGRITY FAILURE!"
     fail-error: "&c  Error: {error}"
     error-hash-mismatch: "Entry {entry} hash mismatch"

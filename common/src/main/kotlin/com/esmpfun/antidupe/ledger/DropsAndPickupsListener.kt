@@ -237,174 +237,182 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
 
         core.settle.begin(capturedPlayerId)
         core.scheduler.runForEntityLater(itemEntity, 1, Runnable {
-            core.dropRegistry.unregisterPickupReceipt(entityUuid, receipt)
-            if (event.isCancelled) {
-                if (!partial && originalStack != null && itemEntity.isValid) {
-                    itemEntity.itemStack = originalStack
+            var handedOff = false
+            try {
+                core.dropRegistry.unregisterPickupReceipt(entityUuid, receipt)
+                if (event.isCancelled) {
+                    if (!partial && originalStack != null && itemEntity.isValid) {
+                        itemEntity.itemStack = originalStack
+                    }
+                    return@Runnable
                 }
-                core.settle.end(capturedPlayerId)
-                return@Runnable
-            }
-            val survived = itemEntity.isValid
-            val amountAfter = if (survived) itemEntity.itemStack.amount else 0
-            val consumed = receipt.confirmed(amountAfter, false)
-            val finalPickup = receipt.finalPickup(survived)
-            if (consumed <= 0) {
-                core.settle.end(capturedPlayerId)
-                return@Runnable
-            }
+                val survived = itemEntity.isValid
+                val amountAfter = if (survived) itemEntity.itemStack.amount else 0
+                val consumed = receipt.confirmed(amountAfter, false)
+                val finalPickup = receipt.finalPickup(survived)
+                if (consumed <= 0) return@Runnable
 
-            core.witnessManager.commitAttestation(capturedPlayerId, preparedAttestation)
-            var deferredMeta = baseMeta
-            if (untrackedSolo) {
-                deferredMeta = deferredMeta.copy(notes = "UNTRACKED_SOLO_PICKUP")
-                core.logger.warning("[PoW] $capturedPlayerName picked up untracked $capturedMaterial with no witnesses")
-            }
-            if (outerForgedMark != null) {
-                core.ownershipManager.reportForged(capturedPlayerId, outerForgedMark, originalStack ?: item)
-            }
-
-            val thrownHere = core.dropRegistry.consumeThrown(entityUuid, fallbackThrown, consumed, finalPickup)
-            val nonThrown = (consumed - thrownHere).coerceAtLeast(0)
-
-            val match = if (outerTracked && nonThrown > 0) {
-                core.dropRegistry.matchPickup(capturedMaterial, nonThrown, pickupLoc)
-            } else null
-            val excess = match?.excess ?: 0
-            val creditAmount = (consumed - excess).coerceAtLeast(0)
-
-            if (excess > 0) {
-                val src = match?.sourceContext ?: "UNKNOWN_SOURCE"
-                core.logger.warning("[DUPE] $capturedPlayerName picked up $excess $capturedMaterial beyond what nearby sources produced ($src)")
-                core.reconciliationEngine.flagDropExcess(player, capturedMaterial, excess, src)
-                deferredMeta = deferredMeta.copy(
-                    notes = listOfNotNull(deferredMeta.notes, "SOURCE_EXCESS:$excess", src).joinToString("|")
-                )
-            } else if (match?.sourceContext != null) {
-                deferredMeta = deferredMeta.copy(
-                    notes = listOfNotNull(deferredMeta.notes, match.sourceContext).joinToString("|").ifBlank { null }
-                )
-            }
-
-            val scaledContents = if (partial && nestedPerCopy.isNotEmpty()) {
-                nestedPerCopy.mapValues { OwnershipManager.safeMultiply(it.value, consumed) }
-            } else pickedContents
-
-            val contentsToCredit = HashMap<Material, Int>()
-            if (scaledContents.isNotEmpty()) {
-                when {
-                    outerTracked && excess > 0 && creditAmount == 0 -> {
-                        // Entire outer container was excess; do not credit its contents.
-                    }
-                    outerTracked && excess > 0 && creditAmount < consumed -> {
-                        for ((mat, count) in scaledContents) {
-                            val scaled = ((count.toLong() * creditAmount.toLong()) / consumed.toLong()).toInt()
-                            if (scaled > 0) contentsToCredit[mat] = scaled
-                        }
-                    }
-                    !outerTracked && nonThrown > 0 -> {
-                        for ((mat, count) in scaledContents) {
-                            val nestedMatch = core.dropRegistry.matchPickup(mat, count, pickupLoc)
-                            val nestedExcess = nestedMatch?.excess ?: 0
-                            if (nestedExcess > 0) {
-                                val src = nestedMatch?.sourceContext ?: "UNKNOWN_SOURCE"
-                                core.logger.warning("[DUPE] $capturedPlayerName picked up $nestedExcess $mat inside $capturedMaterial beyond nearby sources ($src)")
-                                core.reconciliationEngine.flagDropExcess(player, mat, nestedExcess, src)
-                            }
-                            val allowed = (count - nestedExcess).coerceAtLeast(0)
-                            if (allowed > 0) contentsToCredit[mat] = allowed
-                        }
-                    }
-                    else -> contentsToCredit.putAll(scaledContents)
+                core.witnessManager.commitAttestation(capturedPlayerId, preparedAttestation)
+                var deferredMeta = baseMeta
+                if (untrackedSolo) {
+                    deferredMeta = deferredMeta.copy(notes = "UNTRACKED_SOLO_PICKUP")
+                    core.logger.warning("[PoW] $capturedPlayerName picked up untracked $capturedMaterial with no witnesses")
                 }
-            }
-            val finalMeta = deferredMeta
+                if (outerForgedMark != null) {
+                    core.ownershipManager.reportForged(capturedPlayerId, outerForgedMark, originalStack ?: item)
+                }
 
-            fun finalizePickup(actualOuterCredit: Int, actualNestedRetagged: Map<Material, Int>?) {
-                core.scope.launch {
-                    var credited = false
-                    try {
-                        val partialOutcome = if (!finalPickup) {
-                            core.dropRegistry.recordPartialPickup(
-                                entityUuid, initialEntityAmount, consumed, capturedMaterial, capturedPlayerId, pickupAt
-                            )
-                        } else null
-                        if (finalPickup) core.dropRegistry.consumePartialState(entityUuid)
+                val thrownHere = core.dropRegistry.consumeThrown(entityUuid, fallbackThrown, consumed, finalPickup)
+                val nonThrown = (consumed - thrownHere).coerceAtLeast(0)
 
-                        val prev = try {
-                            if (finalPickup) {
-                                core.ledgerStorage.markEntityPickup(entityUuid, capturedPlayerId, capturedMaterial, consumed)
-                            } else {
-                                core.ledgerStorage.getEntityPickup(entityUuid)?.takeIf { it.pickedUpAt < pickupAt }
-                            }
-                        } catch (e: Exception) {
-                            core.logger.warning("[Ledger] entity pickup check failed: ${e.message}")
-                            null
+                val match = if (outerTracked && nonThrown > 0) {
+                    core.dropRegistry.matchPickup(capturedMaterial, nonThrown, pickupLoc)
+                } else null
+                val excess = match?.excess ?: 0
+                val creditAmount = (consumed - excess).coerceAtLeast(0)
+                val pendingExcess = ArrayList<Triple<Material, Int, String>>()
+
+                if (excess > 0) {
+                    val src = match?.sourceContext ?: "UNKNOWN_SOURCE"
+                    pendingExcess.add(Triple(capturedMaterial, excess, src))
+                    deferredMeta = deferredMeta.copy(
+                        notes = listOfNotNull(deferredMeta.notes, "SOURCE_EXCESS:$excess", src).joinToString("|")
+                    )
+                } else if (match?.sourceContext != null) {
+                    deferredMeta = deferredMeta.copy(
+                        notes = listOfNotNull(deferredMeta.notes, match.sourceContext).joinToString("|").ifBlank { null }
+                    )
+                }
+
+                val scaledContents = if (partial && nestedPerCopy.isNotEmpty()) {
+                    nestedPerCopy.mapValues { OwnershipManager.safeMultiply(it.value, consumed) }
+                } else pickedContents
+
+                val contentsToCredit = HashMap<Material, Int>()
+                if (scaledContents.isNotEmpty()) {
+                    when {
+                        outerTracked && excess > 0 && creditAmount == 0 -> {
+                            // Entire outer container was excess; do not credit its contents.
                         }
+                        outerTracked && excess > 0 && creditAmount < consumed -> {
+                            for ((mat, count) in scaledContents) {
+                                val scaled = ((count.toLong() * creditAmount.toLong()) / consumed.toLong()).toInt()
+                                if (scaled > 0) contentsToCredit[mat] = scaled
+                            }
+                        }
+                        !outerTracked && nonThrown > 0 -> {
+                            for ((mat, count) in scaledContents) {
+                                val nestedMatch = core.dropRegistry.matchPickup(mat, count, pickupLoc)
+                                val nestedExcess = nestedMatch?.excess ?: 0
+                                if (nestedExcess > 0) {
+                                    val src = nestedMatch?.sourceContext ?: "UNKNOWN_SOURCE"
+                                    pendingExcess.add(Triple(mat, nestedExcess, src))
+                                }
+                                val allowed = (count - nestedExcess).coerceAtLeast(0)
+                                if (allowed > 0) contentsToCredit[mat] = allowed
+                            }
+                        }
+                        else -> contentsToCredit.putAll(scaledContents)
+                    }
+                }
+                val finalMeta = deferredMeta
 
-                        if (prev != null || partialOutcome?.exceededInitial == true) {
-                            val nowMs = System.currentTimeMillis()
-                            flaggedDupeEntities.entries.removeIf { nowMs - it.value > dupeAlertSuppressMs }
-                            if (flaggedDupeEntities.putIfAbsent(entityUuid, nowMs) == null) {
-                                val previousRecord = prev ?: PreviousPickup(
-                                    capturedPlayerId, capturedMaterial, partialOutcome?.state?.consumed?.get() ?: consumed, pickupAt
+                fun finalizePickup(actualOuterCredit: Int, actualNestedRetagged: Map<Material, Int>?) {
+                    core.scope.launch {
+                        var credited = false
+                        var entityDupeDetected = false
+                        try {
+                            val partialOutcome = if (!finalPickup) {
+                                core.dropRegistry.recordPartialPickup(
+                                    entityUuid, initialEntityAmount, consumed, capturedMaterial, capturedPlayerId, pickupAt
                                 )
-                                core.scheduler.runMain(Runnable {
-                                    val online = core.plugin.server.getPlayer(capturedPlayerId) ?: return@Runnable
-                                    core.logger.severe("[DUPE] ${online.name} picked up entity $entityUuid which was previously consumed by ${previousRecord.playerUuid} ${(System.currentTimeMillis() - previousRecord.pickedUpAt) / 1000}s ago")
-                                    core.reconciliationEngine.flagEntityDupe(online, capturedMaterial, consumed, previousRecord)
-                                })
-                            }
-                            return@launch
-                        }
+                            } else null
+                            if (finalPickup) core.dropRegistry.consumePartialState(entityUuid)
 
-                        if (actualOuterCredit > 0 && outerTracked) {
-                            try {
-                                core.ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, capturedMaterial, actualOuterCredit, finalMeta)
+                            val prev = try {
+                                if (finalPickup) {
+                                    core.ledgerStorage.markEntityPickup(entityUuid, capturedPlayerId, capturedMaterial, consumed)
+                                } else {
+                                    core.ledgerStorage.getEntityPickup(entityUuid)?.takeIf { it.pickedUpAt < pickupAt }
+                                }
                             } catch (e: Exception) {
-                                core.logger.warning("[Ledger] PICKUP append failed: ${e.message}")
+                                core.logger.warning("[Ledger] entity pickup check failed: ${e.message}")
+                                null
                             }
-                        }
-                        if (contentsToCredit.isNotEmpty()) {
-                            val contentsMeta = finalMeta.copy(notes = listOfNotNull(finalMeta.notes, "CONTENTS_OF:$capturedMaterial").joinToString("|"))
-                            for ((material, count) in contentsToCredit) {
-                                val finalCount = actualNestedRetagged?.get(material) ?: count
-                                if (finalCount <= 0) continue
+
+                            if (prev != null || partialOutcome?.exceededInitial == true) {
+                                entityDupeDetected = true
+                                val nowMs = System.currentTimeMillis()
+                                flaggedDupeEntities.entries.removeIf { nowMs - it.value > dupeAlertSuppressMs }
+                                if (flaggedDupeEntities.putIfAbsent(entityUuid, nowMs) == null) {
+                                    val previousRecord = prev ?: PreviousPickup(
+                                        capturedPlayerId, capturedMaterial, partialOutcome?.state?.consumed?.get() ?: consumed, pickupAt
+                                    )
+                                    core.scheduler.runMain(Runnable {
+                                        val online = core.plugin.server.getPlayer(capturedPlayerId) ?: return@Runnable
+                                        core.logger.severe("[DUPE] ${online.name} picked up entity $entityUuid which was previously consumed by ${previousRecord.playerUuid} ${(System.currentTimeMillis() - previousRecord.pickedUpAt) / 1000}s ago")
+                                        core.reconciliationEngine.flagEntityDupe(online, capturedMaterial, consumed, previousRecord)
+                                    })
+                                }
+                                return@launch
+                            }
+
+                            if (actualOuterCredit > 0 && outerTracked) {
                                 try {
-                                    core.ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, material, finalCount, contentsMeta)
+                                    core.ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, capturedMaterial, actualOuterCredit, finalMeta)
                                 } catch (e: Exception) {
                                     core.logger.warning("[Ledger] PICKUP append failed: ${e.message}")
                                 }
                             }
-                        }
-                        credited = true
-                    } finally {
-                        core.settle.end(capturedPlayerId)
-                    }
-                    if (credited) {
-                        val cameBack = if (!finalPickup) {
-                            val map = HashMap<Pair<UUID, Material>, Int>()
-                            val outer = previousOwner?.let { it to capturedMaterial }
-                            if (outer != null && pickedTally.containsKey(outer)) map[outer] = consumed
-                            if (nestedPerCopy.isNotEmpty()) {
-                                val oneTally = core.tally(core.singleCopy(originalStack ?: item))
-                                for ((key, n) in oneTally) {
-                                    if (key.second == capturedMaterial && outerTracked) continue
-                                    map.merge(key, OwnershipManager.safeMultiply(n, consumed), Int::plus)
+                            if (contentsToCredit.isNotEmpty()) {
+                                val contentsMeta = finalMeta.copy(notes = listOfNotNull(finalMeta.notes, "CONTENTS_OF:$capturedMaterial").joinToString("|"))
+                                for ((material, count) in contentsToCredit) {
+                                    val finalCount = actualNestedRetagged?.get(material) ?: count
+                                    if (finalCount <= 0) continue
+                                    try {
+                                        core.ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, material, finalCount, contentsMeta)
+                                    } catch (e: Exception) {
+                                        core.logger.warning("[Ledger] PICKUP append failed: ${e.message}")
+                                    }
                                 }
                             }
-                            map
-                        } else pickedTally
-                        core.stockBack(capturedPlayerId, cameBack, core.locationLabel(pickupLoc))
+                            credited = true
+                        } finally {
+                            core.settle.end(capturedPlayerId)
+                        }
+                        if (!entityDupeDetected && pendingExcess.isNotEmpty()) {
+                            core.scheduler.runMain(Runnable {
+                                val online = core.plugin.server.getPlayer(capturedPlayerId) ?: return@Runnable
+                                for ((excMat, excAmount, excSrc) in pendingExcess) {
+                                    core.logger.warning("[DUPE] ${online.name} picked up $excAmount $excMat beyond what nearby sources produced ($excSrc)")
+                                    core.reconciliationEngine.flagDropExcess(online, excMat, excAmount, excSrc)
+                                }
+                            })
+                        }
+                        if (credited) {
+                            val cameBack = if (!finalPickup) {
+                                val map = HashMap<Pair<UUID, Material>, Int>()
+                                val outer = previousOwner?.let { it to capturedMaterial }
+                                if (outer != null && pickedTally.containsKey(outer)) map[outer] = consumed
+                                if (nestedPerCopy.isNotEmpty()) {
+                                    val oneTally = core.tally(core.singleCopy(originalStack ?: item))
+                                    for ((key, n) in oneTally) {
+                                        if (key.second == capturedMaterial && outerTracked) continue
+                                        map.merge(key, OwnershipManager.safeMultiply(n, consumed), Int::plus)
+                                    }
+                                }
+                                map
+                            } else pickedTally
+                            core.stockBack(capturedPlayerId, cameBack, core.locationLabel(pickupLoc))
+                        }
+                        if (credited && checkAfterCredit && player.isOnline) core.reconciliationEngine.reconcileAsync(player)
                     }
-                    if (credited && checkAfterCredit && player.isOnline) core.reconciliationEngine.reconcileAsync(player)
                 }
-            }
 
-            val needOuterRetag = partial && outerTracked && previousOwner != capturedPlayerId && creditAmount > 0 && outerForgedMark == null
-            val needNestedRetag = partial && contentsToCredit.isNotEmpty()
-            if (needOuterRetag || needNestedRetag) {
-                try {
+                val needOuterRetag = partial && outerTracked && previousOwner != capturedPlayerId && creditAmount > 0 && outerForgedMark == null
+                val needNestedRetag = partial && contentsToCredit.isNotEmpty()
+                if (needOuterRetag || needNestedRetag) {
+                    handedOff = true
                     core.scheduler.runForEntity(
                         player,
                         Runnable {
@@ -424,20 +432,20 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                         },
                         onRetired = Runnable { finalizePickup(if (needOuterRetag) 0 else creditAmount, if (needNestedRetag) emptyMap() else null) },
                     )
-                } catch (e: Exception) {
-                    core.settle.end(capturedPlayerId)
-                    throw e
+                } else {
+                    handedOff = true
+                    finalizePickup(creditAmount, null)
                 }
-            } else {
-                finalizePickup(creditAmount, null)
-            }
 
-            if (othersNearbyAtEvent) {
-                val pattern = core.witnessManager.hasSuspiciousPattern(capturedPlayerId)
-                if (pattern.suspicious) {
-                    core.logger.fine("[PoW] Pattern signal for $capturedPlayerName: ${pattern.reason}")
-                    core.reconciliationEngine.flagWitnessPattern(capturedPlayerId)
+                if (othersNearbyAtEvent) {
+                    val pattern = core.witnessManager.hasSuspiciousPattern(capturedPlayerId)
+                    if (pattern.suspicious) {
+                        core.logger.fine("[PoW] Pattern signal for $capturedPlayerName: ${pattern.reason}")
+                        core.reconciliationEngine.flagWitnessPattern(capturedPlayerId)
+                    }
                 }
+            } finally {
+                if (!handedOff) core.settle.end(capturedPlayerId)
             }
         })
     }
@@ -699,7 +707,18 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onResurrect(event: EntityResurrectEvent) {
-        val player = event.entity as? Player ?: return
+        val player = event.entity as? Player
+        if (player == null) {
+            val eq = event.entity.equipment ?: return
+            val totem = event.hand?.let { eq.getItem(it) }
+                ?: listOf(eq.itemInMainHand, eq.itemInOffHand).firstOrNull { it.type == Material.TOTEM_OF_UNDYING }
+                ?: return
+            if (totem.type.isAir) return
+            if (core.isTracked(totem.type) || core.containedTracked(totem).isNotEmpty()) {
+                core.drawDown(core.tallySingle(totem))
+            }
+            return
+        }
         if (core.shouldSkip(player)) return
         val hand = event.hand ?: return
         val totem = core.heldIn(player, hand) ?: return
@@ -790,53 +809,56 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         }
         core.settle.begin(capturedPlayerId)
         core.scheduler.runForEntityLater(arrow, 1, Runnable {
-            if (event.isCancelled) {
-                core.settle.end(capturedPlayerId)
-                return@Runnable
-            }
-            fun finalizeArrow(credit: Int) {
-                core.scope.launch {
-                    var credited = false
-                    try {
-                        val prev = try {
-                            core.ledgerStorage.markEntityPickup(arrowUuid, capturedPlayerId, capturedMaterial, 1)
-                        } catch (e: Exception) {
-                            core.logger.warning("[Ledger] arrow pickup check failed: ${e.message}")
-                            null
-                        }
-                        if (prev != null) {
-                            val nowMs = System.currentTimeMillis()
-                            flaggedDupeEntities.entries.removeIf { nowMs - it.value > dupeAlertSuppressMs }
-                            if (flaggedDupeEntities.putIfAbsent(arrowUuid, nowMs) == null) {
-                                core.scheduler.runMain(Runnable {
-                                    val online = core.plugin.server.getPlayer(capturedPlayerId) ?: return@Runnable
-                                    core.logger.severe("[DUPE] $capturedPlayerName picked up projectile $arrowUuid previously consumed by ${prev.playerUuid}")
-                                    core.reconciliationEngine.flagEntityDupe(online, capturedMaterial, 1, prev)
-                                })
+            var handedOff = false
+            try {
+                if (event.isCancelled) return@Runnable
+                fun finalizeArrow(credit: Int) {
+                    core.scope.launch {
+                        var credited = false
+                        try {
+                            val prev = try {
+                                core.ledgerStorage.markEntityPickup(arrowUuid, capturedPlayerId, capturedMaterial, 1)
+                            } catch (e: Exception) {
+                                core.logger.warning("[Ledger] arrow pickup check failed: ${e.message}")
+                                null
                             }
-                            return@launch
+                            if (prev != null) {
+                                val nowMs = System.currentTimeMillis()
+                                flaggedDupeEntities.entries.removeIf { nowMs - it.value > dupeAlertSuppressMs }
+                                if (flaggedDupeEntities.putIfAbsent(arrowUuid, nowMs) == null) {
+                                    core.scheduler.runMain(Runnable {
+                                        val online = core.plugin.server.getPlayer(capturedPlayerId) ?: return@Runnable
+                                        core.logger.severe("[DUPE] $capturedPlayerName picked up projectile $arrowUuid previously consumed by ${prev.playerUuid}")
+                                        core.reconciliationEngine.flagEntityDupe(online, capturedMaterial, 1, prev)
+                                    })
+                                }
+                                return@launch
+                            }
+                            if (credit > 0) {
+                                core.ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, capturedMaterial, credit, baseMeta)
+                            }
+                            credited = true
+                        } finally {
+                            core.settle.end(capturedPlayerId)
                         }
-                        if (credit > 0) {
-                            core.ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, capturedMaterial, credit, baseMeta)
-                        }
-                        credited = true
-                    } finally {
-                        core.settle.end(capturedPlayerId)
+                        if (credited) core.stockBack(capturedPlayerId, oneTally, core.locationLabel(pickupLoc))
                     }
-                    if (credited) core.stockBack(capturedPlayerId, oneTally, core.locationLabel(pickupLoc))
                 }
-            }
-            if (previousOwner != capturedPlayerId && mark.state != OwnershipManager.MarkState.FORGED) {
-                core.scheduler.runForEntity(
-                    player,
-                    Runnable {
-                        val retagged = runCatching { core.retagTaken(player, capturedMaterial, 1).retagged }.getOrDefault(0)
-                        finalizeArrow(retagged)
-                    },
-                    onRetired = Runnable { finalizeArrow(0) },
-                )
-            } else {
-                finalizeArrow(1)
+                handedOff = true
+                if (previousOwner != capturedPlayerId && mark.state != OwnershipManager.MarkState.FORGED) {
+                    core.scheduler.runForEntity(
+                        player,
+                        Runnable {
+                            val retagged = runCatching { core.retagTaken(player, capturedMaterial, 1).retagged }.getOrDefault(0)
+                            finalizeArrow(retagged)
+                        },
+                        onRetired = Runnable { finalizeArrow(0) },
+                    )
+                } else {
+                    finalizeArrow(1)
+                }
+            } finally {
+                if (!handedOff) core.settle.end(capturedPlayerId)
             }
         })
     }

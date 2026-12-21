@@ -4,6 +4,8 @@ import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.block.BlockFace
+import org.bukkit.block.BrushableBlock
+import org.bukkit.block.Campfire
 import org.bukkit.block.Chest
 import org.bukkit.block.Container
 import org.bukkit.block.DecoratedPot
@@ -22,6 +24,7 @@ import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.block.Action
 import org.bukkit.event.block.BlockBreakEvent
+import org.bukkit.event.block.BlockCookEvent
 import org.bukkit.event.block.BlockDispenseEvent
 import org.bukkit.event.block.BlockExplodeEvent
 import org.bukkit.event.block.BlockPistonExtendEvent
@@ -43,6 +46,7 @@ import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerShearEntityEvent
 import org.bukkit.event.player.PlayerTakeLecternBookEvent
 import org.bukkit.event.vehicle.VehicleDestroyEvent
+import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.InventoryHolder
 import org.bukkit.inventory.ItemStack
@@ -80,6 +84,9 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
     private val pendingPlaces = ConcurrentHashMap<UUID, PendingPlaceDiff>()
     private val frameContents = ConcurrentHashMap<UUID, FrameContent>()
     private val framePoppedAt = ConcurrentHashMap<UUID, Long>()
+    private val degradedHooksList = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    val degradedHooks: List<String> get() = degradedHooksList.toList()
 
     private val shearDropsMethod: Method? by lazy {
         runCatching { PlayerShearEntityEvent::class.java.getMethod("getDrops") }.getOrNull()
@@ -674,14 +681,40 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
     private fun authorizeContainerSpill(block: org.bukkit.block.Block, source: UUID?, action: String) {
         val type = block.type
         if (type.name.endsWith("SHULKER_BOX")) return
-        val state = block.state as? Container ?: return
-        val inv = (state as? Chest)?.blockInventory ?: state.inventory
         val loc = block.location
         val ctx = "$action:${type.name}"
-        for (stack in inv.contents) {
-            if (stack == null || stack.type.isAir) continue
-            core.authorizeItemAndContents(stack, loc, source, ctx)
+        when (val state = block.state) {
+            is BlockInventoryHolder -> {
+                val inv = (state as? Chest)?.blockInventory ?: runCatching { state.inventory }.getOrNull() ?: return
+                for (stack in inv.contents) {
+                    if (stack == null || stack.type.isAir) continue
+                    core.authorizeItemAndContents(stack, loc, source, ctx)
+                }
+            }
+            is Campfire -> {
+                for (slot in 0 until state.size) {
+                    val stack = state.getItem(slot) ?: continue
+                    if (stack.type.isAir) continue
+                    core.authorizeItemAndContents(stack, loc, source, ctx)
+                }
+            }
+            is BrushableBlock -> {
+                val stack = runCatching { state.item }.getOrNull() ?: return
+                if (stack.type.isAir) return
+                core.authorizeItemAndContents(stack, loc, source, ctx)
+            }
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onBlockCook(event: BlockCookEvent) {
+        val type = event.block.type
+        if (type != Material.CAMPFIRE && type != Material.SOUL_CAMPFIRE) return
+        val source = event.source
+        if (core.isTracked(source.type) || core.containedTracked(source).isNotEmpty()) {
+            core.drawDown(core.tallySingle(source))
+        }
+        core.authorizeItemAndContents(event.result, event.block.location, null, "CAMPFIRE_COOK")
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -885,7 +918,17 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
     }
 
     fun registerOptionalListeners(register: (Listener) -> Unit, createSpigotBeacon: () -> Listener) {
+        degradedHooksList.clear()
         registerSulfurCubeSwallow()
+        if (SulfurCubeAccess.bucketMaterial != null &&
+            (!SulfurCubeAccess.hasContentsSupport || shearDropsMethod == null)
+        ) {
+            degradedHooksList.add("Sulfur Cubes (Paper 26.2+ required)")
+            core.logger.warning(
+                "[Ledger] Sulfur Cube tracking needs Paper 26.2 or newer on this server build." +
+                    " Sulfur Cube swallows, shears, and bucket contents will not be tracked."
+            )
+        }
         val beaconRegistered = try {
             Class.forName("io.papermc.paper.event.player.PlayerChangeBeaconEffectEvent")
             register(BeaconListener())
@@ -896,24 +939,33 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
             false
         }
         if (!beaconRegistered) {
-            register(createSpigotBeacon())
-            core.logger.info("[Ledger] Using Spigot beacon payment fallback")
+            try {
+                register(createSpigotBeacon())
+                core.logger.info("[Ledger] Using Spigot beacon payment fallback")
+            } catch (e: Exception) {
+                degradedHooksList.add("Beacon payments")
+                core.logger.warning("[Ledger] Could not start beacon payment tracking: ${e.message}")
+            }
         }
         try {
             Class.forName("org.bukkit.event.block.CrafterCraftEvent")
             register(CrafterListener())
         } catch (_: ClassNotFoundException) {
-            core.logger.fine("[Ledger] CrafterCraftEvent unavailable - items used up by crafters stay counted as stored")
+            degradedHooksList.add("Crafters")
+            core.logger.warning("[Ledger] Crafter tracking is unavailable on this server build; items crafted by crafters will not be pre-authorized.")
         } catch (_: LinkageError) {
-            core.logger.fine("[Ledger] CrafterCraftEvent unavailable - items used up by crafters stay counted as stored")
+            degradedHooksList.add("Crafters")
+            core.logger.warning("[Ledger] Crafter tracking is unavailable on this server build; items crafted by crafters will not be pre-authorized.")
         }
         try {
             Class.forName("org.bukkit.event.block.BlockDispenseLootEvent")
             register(DispenseLootListener())
         } catch (_: ClassNotFoundException) {
-            core.logger.fine("[Ledger] BlockDispenseLootEvent unavailable - Trial Spawner/Vault loot will not be pre-authorized")
+            degradedHooksList.add("Trial Spawner/Vault loot")
+            core.logger.warning("[Ledger] Trial Spawner and Vault loot tracking is unavailable on this server build; those rewards will not be pre-authorized.")
         } catch (_: LinkageError) {
-            core.logger.fine("[Ledger] BlockDispenseLootEvent unavailable - Trial Spawner/Vault loot will not be pre-authorized")
+            degradedHooksList.add("Trial Spawner/Vault loot")
+            core.logger.warning("[Ledger] Trial Spawner and Vault loot tracking is unavailable on this server build; those rewards will not be pre-authorized.")
         }
     }
 

@@ -683,4 +683,59 @@ class LedgerHandlersTest {
             h.close()
         }
     }
+
+    @Test
+    fun `onContainerBreak authorizes non-Container BlockInventoryHolder contents`() {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val potInv = proxy<Inventory> { m, _ ->
+                if (m == "getContents") arrayOf<ItemStack?>(FakeStack(Material.DIAMOND_BLOCK, 3)) else null
+            }
+            val potState = Proxy.newProxyInstance(
+                org.bukkit.inventory.BlockInventoryHolder::class.java.classLoader,
+                arrayOf(BlockState::class.java, org.bukkit.inventory.BlockInventoryHolder::class.java)
+            ) { _, m, _ -> if (m.name == "getInventory") potInv else null } as BlockState
+            val block = proxy<Block> { m, _ ->
+                when (m) {
+                    "getType" -> Material.DECORATED_POT
+                    "getState" -> potState
+                    "getLocation" -> h.loc
+                    else -> null
+                }
+            }
+            h.worldAndEntity.onContainerBreak(org.bukkit.event.block.BlockBreakEvent(block, player))
+            val match = h.core.dropRegistry.matchPickup(Material.DIAMOND_BLOCK, 3, h.loc)
+            assertNotNull(match)
+            assertEquals(0, match.excess)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `onBlockCook draws down tracked source and authorizes result`() {
+        val h = Harness(tracked = setOf(Material.DIAMOND_BLOCK, Material.BEACON))
+        try {
+            val alice = UUID.randomUUID()
+            val source = FakeStack(Material.DIAMOND_BLOCK, 1).also { h.ownership.setOwner(it, alice) }
+            val result = FakeStack(Material.BEACON, 1)
+            runBlocking { h.storage.setWorldStock(alice, Material.DIAMOND_BLOCK, 2) }
+            val block = proxy<Block> { m, _ ->
+                when (m) {
+                    "getType" -> Material.CAMPFIRE
+                    "getLocation" -> h.loc
+                    else -> null
+                }
+            }
+            h.worldAndEntity.onBlockCook(org.bukkit.event.block.BlockCookEvent(block, source, result))
+            val match = h.core.dropRegistry.matchPickup(Material.BEACON, 1, h.loc)
+            assertNotNull(match)
+            assertEquals(0, match.excess)
+            assertEquals(1, runBlocking { h.storage.adjustWorldStock(alice, Material.DIAMOND_BLOCK, 0) })
+        } finally {
+            h.close()
+        }
+    }
 }

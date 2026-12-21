@@ -4,7 +4,7 @@
 # Poprawki i propozycje zmian są mile widziane na GitHubie!
 
 enforcement:
-  items-removed: "&c[AntiDupe] &f{amount}x {material} &7usunięto z ekwipunku: nie można było wyjaśnić pochodzenia."
+  items-removed: "&c[AntiDupe] &f{amount}x {material} &7usunięto z ekwipunku, ponieważ nie można było wyjaśnić pochodzenia. Skontaktuj się z administracją, jeśli to pomyłka."
 
 alerts:
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
@@ -18,19 +18,19 @@ alerts:
     high: "WYSOKIE"
     critical: "KRYTYCZNE"
   types:
-    balance-discrepancy: "ROZBIEŻNOŚĆ_SALDA"
-    tmar-exceeded: "PRZEKROCZONY_LIMIT"
-    foreign-item: "CUDZY_PRZEDMIOT"
-    orphan-item: "BRAK_POCHODZENIA"
-    chain-integrity: "BŁĄD_ŁAŃCUCHA"
-    hidden-menu: "UKRYTE_MENU"
-    reverted-placement: "ZABLOKOWANE_POSTAWIENIE"
-    forged-mark: "PODROBIONE_OZNACZENIE"
-    disconnect-action: "AKCJA_PO_WYJŚCIU"
-  balance-discrepancy: "Posiada {actual}, ale rejestr wskazuje {expected} (nadwyżka: {excess})"
-  entity-dupe: "Dupe przy ładowaniu chunka / równoczesnym podniesieniu: UUID przedmiotu użyty ponownie {seconds}s po pierwszym podniesieniu"
-  drop-excess: "Podniesiono {excess} {material} ponad to, co wytworzyły pobliskie źródła ({source})"
-  washed-surplus: "{excess} {material} posiadane bez wyjaśnienia, potem schowane i odpisane"
+    balance-discrepancy: "Rozbieżność ilości"
+    tmar-exceeded: "Szybki przyrost"
+    foreign-item: "Cudzy przedmiot"
+    orphan-item: "Nieznane pochodzenie"
+    chain-integrity: "Błąd historii"
+    hidden-menu: "Ukryte menu"
+    reverted-placement: "Zablokowane postawienie"
+    forged-mark: "Podrobiona marka"
+    disconnect-action: "Akcja po wyjściu"
+  balance-discrepancy: "Posiada {actual}, ale tylko {expected} ma potwierdzenie ({excess} nadwyżki)"
+  entity-dupe: "Podniesiono dokładną kopię przedmiotu podniesionego już {seconds}s wcześniej"
+  drop-excess: "Podniesiono {excess} dodatkowych {material} ponad to, co wytworzyły pobliskie źródła ({source})"
+  washed-surplus: "{excess} {material} bez zapisanego źródła zostało odłożone przed sprawdzeniem"
   world-stock: "{excess} {material} należące do {owner} wyjęto ze schowków ponad to, co włożono (ostatnio w {where})"
   left-creative: "Wyjście z trybu kreatywnego z liczbą {material} większą o {excess} niż w rejestrze"
   after-crash-suffix: " &6(serwer niedawno nie zamknął się poprawnie, co samo w sobie może wywołać ten alert)"
@@ -67,6 +67,7 @@ alerts:
     enchant: "zaklęcia przedmiotu"
     consume: "spożycia przedmiotu"
   forged-mark: "{amount} {material} z podrobionym oznaczeniem właściciela wskazującym na {owner}. Takie oznaczenia powstają poza normalną grą, np. w trybie kreatywnym lub w edytorze przedmiotów. Przedmiot traktowany jest jako nieoznaczony."
+  forged-mark-extra: " (oraz {count} kolejnych stosów z podrobionymi oznaczeniami)"
   test: "To jest alert testowy. Nic się nie stało i nikt nie jest podejrzany."
   buttons:
     history: "&7[&bHistoria&7]"
@@ -137,6 +138,7 @@ commands:
     na: "brak"
     suspects: "&7Aktywni podejrzani: &c{count}"
     suspect-names: "&7Nicki: &e{names}"
+    degraded-hooks: "&eNiedostępne na tej wersji serwera: &f{hooks}"
 
   balance:
     none: "&7Brak śledzonych przedmiotów dla &e{player}"
@@ -181,6 +183,7 @@ commands:
       reconcile: "Sprawdzono"
       chain-reset: "Reset łańcucha"
       left-creative: "Wyjście z kreatywnego"
+      unknown: "Nieznana akcja"
 
   witness:
     header: "&6&lStatystyki świadków gracza {player}"
@@ -230,9 +233,11 @@ commands:
     skip-leaving-creative: "Gracz właśnie wychodzi z trybu kreatywnego"
     skip-cooldown: "Aktywny czas oczekiwania"
     skip-moving-items: "Gracz wciąż przenosi przedmioty"
+    skip-offline: "Gracz nie jest już online"
     skip-creative: "Gracz jest w trybie kreatywnym"
     skip-failed: "Sprawdzenie nie powiodło się, zajrzyj do konsoli"
     dupe-detected: "&c&lWYKRYTO DUPE!"
+    minor-surplus: "&eNiewielkie niewyjaśnione przedmioty (poniżej progu alertu):"
     discrepancy: "  &c{material}: posiada {actual}, powinien mieć {expected} (nadwyżka: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} w {window} min"
     clean: "&aBrak rozbieżności - salda gracza potwierdzone"
@@ -286,6 +291,7 @@ commands:
   verify:
     start: "&7Sprawdzam integralność łańcucha..."
     ok: "&a[OK] Integralność potwierdzona: zweryfikowanych wpisów: {count}"
+    ok-with-resets: "&a[OK] Integralność potwierdzona: zweryfikowanych wpisów: {count} (znaczniki resetu łańcucha: {resets})"
     fail-header: "&c&l[X] NARUSZONA INTEGRALNOŚĆ ŁAŃCUCHA!"
     fail-error: "&c  Błąd: {error}"
     error-hash-mismatch: "Niezgodność hasha we wpisie {entry}"

@@ -918,6 +918,25 @@ class OwnershipManager(
     fun personalInputSlots(top: Inventory): List<Int> =
         PERSONAL_INPUT_SLOTS[top.type]?.filter { it < top.size }.orEmpty()
 
+    /** True when [holder] is a container/bundle/sulfur bucket that currently holds at least one non-air item. */
+    fun hasAnyNestedItems(holder: ItemStack): Boolean {
+        if (holder.type.isAir) return false
+        val meta = metaOf(holder)
+        if (meta == null && holder.type != SulfurCubeAccess.bucketMaterial) return false
+        var found = false
+        val budget = ScanBudget()
+        walkChildrenReadOnly(
+            holder = holder,
+            meta = meta,
+            childDepth = 1,
+            budget = budget,
+            childMultiplier = 1,
+            shouldStop = { found },
+            visitor = { stack, _, _ -> if (!stack.type.isAir) found = true }
+        )
+        return found
+    }
+
     /**
      * Takes up to [wanted] of [owner]'s [material] out of a shulker box or bundle held as
      * [holder], at any depth, writing the contents back. Copies of what was taken go into

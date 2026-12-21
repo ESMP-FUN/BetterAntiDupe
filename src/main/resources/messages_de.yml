@@ -4,7 +4,7 @@
 # Korrekturen und Verbesserungsvorschläge sind auf GitHub willkommen!
 
 enforcement:
-  items-removed: "&c[AntiDupe] &f{amount}x {material} &7wurde aus deinem Inventar entfernt: die Herkunft war nicht erklärbar."
+  items-removed: "&c[AntiDupe] &f{amount}x {material} &7wurde aus deinem Inventar entfernt, weil die Herkunft nicht erklärbar war. Melde dich beim Team, falls das ein Fehler war."
 
 alerts:
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
@@ -18,20 +18,20 @@ alerts:
     high: "HOCH"
     critical: "KRITISCH"
   types:
-    balance-discrepancy: "BESTANDSABWEICHUNG"
-    tmar-exceeded: "LIMIT_ÜBERSCHRITTEN"
-    foreign-item: "FREMDES_ITEM"
-    orphan-item: "OHNE_HERKUNFT"
-    chain-integrity: "KETTENFEHLER"
-    hidden-menu: "VERSTECKTES_MENÜ"
-    reverted-placement: "BLOCKIERTES_PLATZIEREN"
-    forged-mark: "GEFÄLSCHTE_MARKIERUNG"
-    disconnect-action: "AKTION_NACH_TRENNUNG"
-  balance-discrepancy: "Hat {actual}, das Register zeigt aber {expected} (Überschuss: {excess})"
-  entity-dupe: "Chunk-Lade-/Drop-Race-Dupe: Objekt-UUID {seconds}s nach dem ursprünglichen Aufheben erneut verwendet"
-  drop-excess: "{excess} {material} aufgehoben, mehr als die Quellen in der Nähe erzeugt haben ({source})"
-  washed-surplus: "{excess} {material} ohne Erklärung bei sich gehabt, dann eingelagert und abgeschrieben"
-  world-stock: "{excess} {material} von {owner} wurde häufiger aus Lagern entnommen als je hineingelegt (zuletzt bei {where})"
+    balance-discrepancy: "Bestandsabweichung"
+    tmar-exceeded: "Schneller Item-Gewinn"
+    foreign-item: "Fremdes Item"
+    orphan-item: "Unbekannte Herkunft"
+    chain-integrity: "Verlaufsprüfung fehlgeschlagen"
+    hidden-menu: "Verstecktes Menü"
+    reverted-placement: "Blockiertes Platzieren"
+    forged-mark: "Gefälschte Markierung"
+    disconnect-action: "Aktion nach Trennung"
+  balance-discrepancy: "Trägt {actual}, aber nur {expected} sind nachgewiesen ({excess} extra)"
+  entity-dupe: "Genaue Kopie eines Items aufgehoben, das schon {seconds}s vorher aufgehoben wurde"
+  drop-excess: "{excess} {material} mehr aufgehoben als nahe Quellen erzeugt haben ({source})"
+  washed-surplus: "{excess} {material} ohne nachgewiesene Herkunft vor der Prüfung eingelagert"
+  world-stock: "{excess} {material} von {owner} wurde häufiger aus Lagern entnommen als hineingelegt (zuletzt bei {where})"
   left-creative: "Hat den Kreativmodus verlassen und trägt {excess} {material} mehr als im Register vermerkt"
   after-crash-suffix: " &6(der Server wurde kurz vorher nicht sauber beendet, was diese Warnung allein auslösen kann)"
   hidden-menu: "Versuchte {action}, während ein {menu}-Menü versteckt, aber noch offen war. Das Spiel hat das Menü ausgeblendet, ohne es zu schließen - genau so beginnen die meisten Plugin-Menü-Dupes. Die Aktion wurde gestoppt und das Menü geschlossen."
@@ -67,6 +67,7 @@ alerts:
     enchant: "ein Item zu verzaubern"
     consume: "ein Item zu verbrauchen"
   forged-mark: "{amount} {material} mit gefälschter Besitzermarkierung, die {owner} als Besitzer angibt. Solche Markierungen entstehen außerhalb des normalen Spiels, etwa im Kreativmodus oder mit einem Item-Editor. Das Item gilt als unmarkiert."
+  forged-mark-extra: " (und {count} weitere Stapel mit gefälschten Markierungen)"
   test: "Das ist eine Testwarnung. Nichts ist passiert und niemand steht unter Verdacht."
   buttons:
     history: "&7[&bVerlauf&7]"
@@ -137,6 +138,7 @@ commands:
     na: "k. A."
     suspects: "&7Aktive Verdächtige: &c{count}"
     suspect-names: "&7Spielernamen: &e{names}"
+    degraded-hooks: "&eAuf dieser Server-Version nicht verfügbar: &f{hooks}"
 
   balance:
     none: "&7Keine überwachten Items für &e{player}"
@@ -181,6 +183,7 @@ commands:
       reconcile: "Geprüft"
       chain-reset: "Kette zurückgesetzt"
       left-creative: "Kreativmodus verlassen"
+      unknown: "Unbekannte Aktion"
 
   witness:
     header: "&6&lZeugen-Statistiken von {player}"
@@ -230,9 +233,11 @@ commands:
     skip-leaving-creative: "Spieler verlässt gerade den Kreativmodus"
     skip-cooldown: "Abklingzeit aktiv"
     skip-moving-items: "Spieler bewegt noch Items"
+    skip-offline: "Spieler ist nicht mehr online"
     skip-creative: "Spieler ist im Kreativmodus"
     skip-failed: "Die Prüfung ist fehlgeschlagen, siehe Konsole"
     dupe-detected: "&c&lDUPE ERKANNT!"
+    minor-surplus: "&eKleine unerklärte Mengen (unter der Meldegrenze):"
     discrepancy: "  &c{material}: hat {actual}, sollte {expected} haben (Überschuss: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} in {window} Min."
     clean: "&aKeine Abweichungen - Bestände des Spielers bestätigt"
@@ -286,6 +291,7 @@ commands:
   verify:
     start: "&7Prüfe die Ketten-Integrität..."
     ok: "&a[OK] Integrität bestätigt: {count} Einträge in Ordnung"
+    ok-with-resets: "&a[OK] Integrität bestätigt: {count} Einträge in Ordnung ({resets} Ketten-Reset-Markierung(en) vorhanden)"
     fail-header: "&c&l[X] KETTEN-INTEGRITÄT VERLETZT!"
     fail-error: "&c  Fehler: {error}"
     error-hash-mismatch: "Hash-Abweichung bei Eintrag {entry}"

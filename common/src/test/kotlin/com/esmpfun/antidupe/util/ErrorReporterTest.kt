@@ -55,5 +55,44 @@ class ErrorReporterTest {
         assertTrue(withoutPaths(e).message!!.contains("./boom"))
     }
 
+    @Test
+    fun `relative plugin folder redacts working directory server path`() {
+        val relative = File("plugins/BetterAntiDupe")
+        val absRoot = relative.absoluteFile.toPath().normalize().parent.parent.toString()
+        ErrorReporter.init(Logger.getLogger("test"), relative) { null }
+        val e = Exception("failed reading $absRoot/world/level.dat")
+        val sanitized = ErrorReporter.sanitize(e)
+        assertTrue(sanitized is ErrorReporter.ReportedFailure)
+        assertEquals("java.lang.Exception", (sanitized as ErrorReporter.ReportedFailure).originalType)
+        assertTrue(sanitized.message!!.contains("./world/level.dat"))
+        assertTrue(!sanitized.message!!.contains(absRoot))
+    }
+
+    @Test
+    fun `credentials, webhooks, bearer tokens, and suppressed exceptions are sanitized`() {
+        val sup = Exception("redis://user:s3cr3t@10.0.0.1:6379/1")
+        val e = Exception("https://discord.com/api/webhooks/123/abc {\"password\": \"hunter2\"} Bearer tok123 /Users/alice/file").also {
+            it.addSuppressed(sup)
+        }
+        val clean = ErrorReporter.sanitize(e)
+        val msg = clean.message!!
+        assertTrue(!msg.contains("123/abc"), "webhook must be redacted: $msg")
+        assertTrue(!msg.contains("hunter2"), "json password must be redacted: $msg")
+        assertTrue(!msg.contains("tok123"), "bearer token must be redacted: $msg")
+        assertTrue(!msg.contains("/Users/alice"), "macOS home must be redacted: $msg")
+        val cleanSup = clean.suppressed.single().message!!
+        assertTrue(!cleanSup.contains("s3cr3t"), "suppressed URI password must be redacted: $cleanSup")
+    }
+
+    @Test
+    fun `two-node cause cycle terminates cleanly`() {
+        lateinit var a: Throwable
+        lateinit var b: Throwable
+        a = object : Exception("first") { override val cause: Throwable get() = b }
+        b = object : Exception("second") { override val cause: Throwable get() = a }
+        val out = ErrorReporter.sanitize(a)
+        assertTrue(out.cause?.cause?.message?.contains("cyclic cause") == true)
+    }
+
     private fun withoutPaths(t: Throwable) = ErrorReporter.withoutPaths(t, 10)
 }

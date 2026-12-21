@@ -138,7 +138,7 @@ internal fun checkDataFolderUsable(folder: File): String? = try {
 internal class UncleanShutdownTracker(
     private val dataFolder: File,
     private val logger: Logger,
-    private val crashNoteMinutes: Long = 30L
+    @Volatile var crashNoteMinutes: Long = 30L
 ) {
     @Volatile var uncleanStartAt: Long = 0L
         private set
@@ -196,5 +196,12 @@ internal class UncleanShutdownTracker(
     }
 
     fun recentlyCrashed(nowMs: Long = System.currentTimeMillis()): Boolean =
-        uncleanStartAt > 0L && nowMs - uncleanStartAt < crashNoteMinutes * 60_000L
+        crashNoteMinutes > 0L && uncleanStartAt > 0L && nowMs - uncleanStartAt < crashNoteMinutes * 60_000L
+
+    /**
+     * Only marks alerts as possibly crash-induced when their original event happened before this
+     * server restarted (or has no known origin timestamp). Post-restart entity dupes still enforce.
+     */
+    fun isCrashEligible(originTimestamp: Long?, nowMs: Long = System.currentTimeMillis()): Boolean =
+        recentlyCrashed(nowMs) && (originTimestamp == null || originTimestamp < uncleanStartAt)
 }

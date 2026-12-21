@@ -10,6 +10,8 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **Smaller permissions for helpers.** `antidupe.ledger` is split into `antidupe.ledger.view` (look things up), `antidupe.ledger.manage` (reconcile, remove, confirm, clear and accept) and `antidupe.ledger.tp` (the clickable stash teleports). `/adp update` has its own `antidupe.admin.update`. Anyone who already has `antidupe.ledger` or `antidupe.admin` keeps everything they had.
 - **Two settings for owner marks.** `ownership.accept_v1_marks` decides whether marks in the older, shorter format still count. `ownership.flag_unknown_keys_as_forged` is for servers that share items with no other server: it reports marks signed with a key the server does not know as fakes.
 - **More world item sources are recognized.** Loot from Trial Spawners and Vaults, fishing catches, piglin bartering, entity drops, dispenser ejections, piston-broken shulker boxes and dragon eggs, jukebox disc ejections, and thrown or picked up tridents are now followed cleanly. Spigot servers also track beacon payments when closing a beacon.
+- **New auto-removal settings.** `enforcement.after_crash_pause_minutes` lets you adjust how long automatic removal pauses after a server crash (default 30 minutes). `enforcement.signals` lets you pick which alert types may trigger automatic removal.
+- **Campfire cooking, non-player totem pops, and more storage breaks are tracked.** Breaking jukeboxes, lecterns, decorated pots, chiseled bookshelves, shelves, campfires, or suspicious sand and gravel authorizes their dropped items cleanly, and cooking on a campfire or a mob popping a totem updates the world count.
 
 ### Changed
 - **A clear warning when item tracking could not start.** The console used to say the plugin started fine anyway. It now shows a warning banner instead.
@@ -24,6 +26,8 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **Double-click gather blocking only applies inside open containers,** so players can still double-click to sort their own inventory.
 - **Hopper history entries include the source container** and no longer pause player balance checks. Moving hopper minecarts are tracked per minecart rather than per block coordinate, and jukebox-chest disc swaps are allowed in every mode.
 - **Faster inventory scans** when moving items in chests, stations, and plugin menus. Idle plugin menus are checked less often.
+- **Plainer alerts, removal notices, and check commands.** Alerts and commands use simpler words and readable item names instead of internal names. `/adp ledger reconcile` now tells you when an extra count is below the alert limit instead of saying nothing was found. `/adp ledger status` lists any tracking features unavailable on your server version, and `/adp ledger verify` notes when a player's history includes a reset.
+- **Clearer Discord alerts and startup notice.** Discord alerts now include separate fields, a timestamp, a crash note when relevant, and a count of repeated alerts that were held back. The startup line for anonymous stats and error reporting explains which settings turn each off.
 
 ### Fixed
 - **On Redis, a balance above about 2.1 billion read as zero.**
@@ -53,6 +57,11 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **Item frames, pots, lecterns, shelves, and placed entities** handle Creative mode, sneaking, unpowered neighbor shelves, hoppers under pots, TNT or projectile breaks, and non-stored entity items accurately.
 - **Commands unrelated to item deliveries** (such as `/help` or `/msg`) no longer extend plugin delivery watches, and split or multi-grave deliveries from shop and grave plugins keep accurate counts.
 - **Full-inventory crafting and station clicks** keep stacking cleanly when the cursor already holds an unmarked or differently marked stack, and nested tracked outputs are counted.
+- **Safer and more reliable automatic item removal.** Before deleting items, the plugin locks the player and checks that the extra count is still there. It removes plain items from main storage before touching the hotbar, worn gear, or filled containers. Players who log out mid-check keep a pending removal for when they rejoin, and unreachable surpluses are always logged even when nothing could be removed.
+- **More reliable Redis records and startup counting.** Redis updates and world-stock changes now run in a single atomic step, and starting multiple servers at once coordinates the one-time world count with a shared lease so servers do not step on each other.
+- **Stronger error-report privacy.** Error reporting now strips passwords in database URLs, webhook URLs, bearer tokens, macOS home folders, and relative server folder paths from messages, causes, and suppressed errors while keeping the original error type for grouping.
+- **More reliable alert webhooks.** Webhook clients close cleanly on `/adp reload` and shutdown, channels send at the same time instead of waiting on each other, Discord and Slack formatting in dynamic text is escaped, and rate-limited or brief server failures are retried once.
+- **More accurate checks and ledger verification.** Suspicion decay keeps recent repeat windows, witness trust scores update safely and record contested events, join baselines finish taking a snapshot before writing their marker, and ledger checks detect head truncation, tail truncation, missing entries after a reset, and unknown actions written by newer versions.
 
 ## [4.11.0] - 2026-12-21
 

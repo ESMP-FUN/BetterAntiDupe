@@ -128,4 +128,16 @@ class LifecycleHelpersTest {
         assertFalse(run4.checkOnStartup(nowMs = 5_000L))
         assertFalse(run3.recentlyCrashed(nowMs = 4_000L + 31L * 60_000L))
     }
+
+    @Test
+    fun `isCrashEligible skips post-restart origin timestamps`(@TempDir tempDir: Path) {
+        val folder = tempDir.toFile()
+        val log = CapturingLogger()
+        val tracker = UncleanShutdownTracker(folder, log, crashNoteMinutes = 30L)
+        tracker.markerFile().writeText("running")
+        assertTrue(tracker.checkOnStartup(nowMs = 10_000L))
+        assertTrue(tracker.isCrashEligible(originTimestamp = null, nowMs = 11_000L))
+        assertTrue(tracker.isCrashEligible(originTimestamp = 9_999L, nowMs = 11_000L))
+        assertFalse(tracker.isCrashEligible(originTimestamp = 10_500L, nowMs = 11_000L))
+    }
 }

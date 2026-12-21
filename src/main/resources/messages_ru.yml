@@ -4,7 +4,7 @@
 # Исправления и предложения приветствуются на GitHub!
 
 enforcement:
-  items-removed: "&c[AntiDupe] &f{amount}x {material} &7удалено из инвентаря: происхождение не подтверждено."
+  items-removed: "&c[AntiDupe] &f{amount}x {material} &7удалено из инвентаря, потому что происхождение не подтверждено. Обратитесь к администрации, если это ошибка."
 
 alerts:
   broadcast: "&c&l[DUPE] &e{player} &7({type}) &f{material}: &c{details}"
@@ -18,20 +18,20 @@ alerts:
     high: "ВЫСОКАЯ"
     critical: "КРИТИЧЕСКАЯ"
   types:
-    balance-discrepancy: "РАСХОЖДЕНИЕ_БАЛАНСА"
-    tmar-exceeded: "ПРЕВЫШЕН_ЛИМИТ"
-    foreign-item: "ЧУЖОЙ_ПРЕДМЕТ"
-    orphan-item: "БЕЗ_ПРОИСХОЖДЕНИЯ"
-    chain-integrity: "ОШИБКА_ЦЕПОЧКИ"
-    hidden-menu: "СКРЫТОЕ_МЕНЮ"
-    reverted-placement: "ОТМЕНЁННАЯ_УСТАНОВКА"
-    forged-mark: "ПОДДЕЛЬНАЯ_МЕТКА"
-    disconnect-action: "ДЕЙСТВИЕ_ПОСЛЕ_ВЫХОДА"
-  balance-discrepancy: "В наличии {actual}, но в реестре {expected} (излишек: {excess})"
-  entity-dupe: "Дюп через загрузку чанка / одновременный подбор: UUID предмета использован повторно через {seconds} с после первого подбора"
-  drop-excess: "Подобрано {excess} {material} сверх того, что произвели ближайшие источники ({source})"
-  washed-surplus: "{excess} {material} было при себе без объяснения, затем сложено и списано"
-  world-stock: "{excess} {material} игрока {owner} вытащено из хранилищ сверх того, что когда-либо клали (последний раз в {where})"
+    balance-discrepancy: "Расхождение количества"
+    tmar-exceeded: "Быстрое получение"
+    foreign-item: "Чужой предмет"
+    orphan-item: "Неизвестный источник"
+    chain-integrity: "Ошибка истории"
+    hidden-menu: "Скрытое меню"
+    reverted-placement: "Отменённая установка"
+    forged-mark: "Поддельная метка"
+    disconnect-action: "Действие после выхода"
+  balance-discrepancy: "При себе {actual}, но учтено только {expected} (лишних: {excess})"
+  entity-dupe: "Подобрана точная копия предмета, подобранного уже {seconds} с назад"
+  drop-excess: "Подобрано {excess} лишних {material} сверх того, что дали ближайшие источники ({source})"
+  washed-surplus: "{excess} {material} без записанного источника были сложены до проверки"
+  world-stock: "{excess} {material} игрока {owner} вытащено из хранилищ сверх положенного (последний раз в {where})"
   left-creative: "Вышел из творческого режима с {excess} {material} сверх записи в реестре"
   after-crash-suffix: " &6(сервер недавно завершился аварийно, это само по себе может вызвать такое оповещение)"
   hidden-menu: "Попытался {action}, пока меню {menu} было скрыто, но ещё открыто. Игра скрыла меню, не закрыв его: именно так начинаются многие дюпы через меню плагинов. Действие остановлено, меню закрыто."
@@ -67,6 +67,7 @@ alerts:
     enchant: "зачаровать предмет"
     consume: "использовать еду или зелье"
   forged-mark: "{amount} {material} с поддельной меткой владельца на имя {owner}. Такие метки создаются вне обычной игры, например в творческом режиме или редакторе предметов. Предмет считается без метки."
+  forged-mark-extra: " (и ещё {count} стак(ов) с поддельными метками)"
   test: "Это тестовое оповещение. Ничего не случилось и никто не подозревается."
   buttons:
     history: "&7[&bИстория&7]"
@@ -137,6 +138,7 @@ commands:
     na: "нет"
     suspects: "&7Активных подозреваемых: &c{count}"
     suspect-names: "&7Ники: &e{names}"
+    degraded-hooks: "&eНедоступно на этой сборке сервера: &f{hooks}"
 
   balance:
     none: "&7Нет отслеживаемых предметов у &e{player}"
@@ -181,6 +183,7 @@ commands:
       reconcile: "Проверено"
       chain-reset: "Сброс цепочки"
       left-creative: "Выход из творческого режима"
+      unknown: "Неизвестное действие"
 
   witness:
     header: "&6&lСтатистика свидетелей {player}"
@@ -230,9 +233,11 @@ commands:
     skip-leaving-creative: "Игрок выходит из творческого режима"
     skip-cooldown: "Активно ожидание"
     skip-moving-items: "Игрок всё ещё перемещает предметы"
+    skip-offline: "Игрок уже не в сети"
     skip-creative: "Игрок в творческом режиме"
     skip-failed: "Проверка не удалась, смотрите консоль"
     dupe-detected: "&c&lОБНАРУЖЕН ДЮП!"
+    minor-surplus: "&eНебольшой неучтённый остаток (ниже порога оповещения):"
     discrepancy: "  &c{material}: в наличии {actual}, должно быть {expected} (излишек: {excess})"
     tmar: "  &e{material}: {acquired}/{limit} за {window} мин"
     clean: "&aРасхождений нет - балансы игрока подтверждены"
@@ -286,6 +291,7 @@ commands:
   verify:
     start: "&7Проверяем целостность цепочки..."
     ok: "&a[OK] Целостность подтверждена: записей в порядке: {count}"
+    ok-with-resets: "&a[OK] Целостность подтверждена: записей в порядке: {count} (меток сброса цепочки: {resets})"
     fail-header: "&c&l[X] НАРУШЕНА ЦЕЛОСТНОСТЬ ЦЕПОЧКИ!"
     fail-error: "&c  Ошибка: {error}"
     error-hash-mismatch: "Не совпадает хеш записи {entry}"

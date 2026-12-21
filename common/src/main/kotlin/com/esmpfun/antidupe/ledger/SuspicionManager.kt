@@ -1,5 +1,8 @@
 package com.esmpfun.antidupe.ledger
 
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -19,13 +22,13 @@ class SuspicionManager(
     private val confirmedFile: java.io.File? = null
 ) {
 
-    private class Score {
-        @Volatile var floor: Double = 0.0
-        @Volatile var confirmed: Boolean = false
-        @Volatile var heat: Double = 0.0
-        @Volatile var lastSignal: Long = 0
-        @Volatile var lastFloorBump: Long = 0
-    }
+    private data class Score(
+        val floor: Double = 0.0,
+        val confirmed: Boolean = false,
+        val heat: Double = 0.0,
+        val lastSignal: Long = 0L,
+        val lastFloorBump: Long = 0L
+    )
 
     private val scores = ConcurrentHashMap<UUID, Score>()
 
@@ -34,7 +37,7 @@ class SuspicionManager(
         if (file != null && file.isFile) {
             runCatching { file.readLines() }.getOrDefault(emptyList())
                 .mapNotNull { runCatching { UUID.fromString(it.trim()) }.getOrNull() }
-                .forEach { scores.computeIfAbsent(it) { Score() }.confirmed = true }
+                .forEach { scores[it] = Score(confirmed = true) }
         }
     }
 
@@ -45,10 +48,14 @@ class SuspicionManager(
         file.parentFile?.mkdirs()
         val tmp = java.io.File(file.parentFile, file.name + ".tmp")
         tmp.writeText(ids.joinToString("\n", postfix = if (ids.isEmpty()) "" else "\n"))
-        java.nio.file.Files.move(
-            tmp.toPath(), file.toPath(),
-            java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE
-        )
+        try {
+            Files.move(
+                tmp.toPath(), file.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     companion object {
@@ -68,43 +75,72 @@ class SuspicionManager(
         return (floor + s.heat).coerceIn(0.0, MAX)
     }
 
-    fun floor(player: UUID): Double = scores[player]?.floor ?: 0.0
+    fun floor(player: UUID): Double {
+        val s = scores[player] ?: return 0.0
+        return if (s.confirmed) maxOf(s.floor, CONFIRM_FLOOR) else s.floor
+    }
 
     fun bumpFloor(player: UUID, amount: Double = DETERMINISTIC_FLOOR_BUMP, now: Long = System.currentTimeMillis()) {
-        val s = scores.computeIfAbsent(player) { Score() }
-        s.floor = (s.floor + amount).coerceIn(0.0, MAX)
-        s.lastSignal = now
-        s.lastFloorBump = now
+        scores.compute(player) { _, cur ->
+            val s = cur ?: Score()
+            s.copy(
+                floor = (s.floor + amount).coerceIn(0.0, MAX),
+                lastSignal = now,
+                lastFloorBump = now
+            )
+        }
     }
 
     /** An isolated burst adds nothing; only a signal repeated inside the window accrues heat. */
-    fun addHeat(player: UUID, amount: Double = HEAT_PER_SIGNAL) {
-        val s = scores.computeIfAbsent(player) { Score() }
-        val now = System.currentTimeMillis()
-        if (now - s.lastSignal <= HEAT_REPEAT_WINDOW_MS) {
-            s.heat = (s.heat + amount).coerceIn(0.0, MAX)
+    fun addHeat(player: UUID, amount: Double = HEAT_PER_SIGNAL, now: Long = System.currentTimeMillis()) {
+        scores.compute(player) { _, cur ->
+            val s = cur ?: Score()
+            val nextHeat = if (cur != null && s.lastSignal != 0L && now - s.lastSignal <= HEAT_REPEAT_WINDOW_MS) {
+                (s.heat + amount).coerceIn(0.0, MAX)
+            } else {
+                s.heat
+            }
+            s.copy(heat = nextHeat, lastSignal = now)
         }
-        s.lastSignal = now
     }
 
     fun decay(now: Long = System.currentTimeMillis()) {
-        scores.forEach { (_, s) ->
-            if (now - s.lastSignal >= IDLE_BEFORE_DECAY_MS && s.heat > 0) {
-                s.heat = (s.heat - HEAT_DECAY_PER_TICK).coerceAtLeast(0.0)
-            }
-            if (s.floor > 0 && now - s.lastFloorBump >= FLOOR_HALF_LIFE_MS) {
-                s.floor = if (s.floor < 1.0) 0.0 else s.floor / 2
-                s.lastFloorBump = now
+        for (player in scores.keys.toList()) {
+            scores.computeIfPresent(player) { _, s ->
+                val nextHeat = if (s.heat > 0.0 && now - s.lastSignal >= IDLE_BEFORE_DECAY_MS) {
+                    (s.heat - HEAT_DECAY_PER_TICK).coerceAtLeast(0.0)
+                } else s.heat
+
+                var nextFloor = s.floor
+                var nextLastFloorBump = s.lastFloorBump
+                if (nextFloor > 0.0 && now - nextLastFloorBump >= FLOOR_HALF_LIFE_MS) {
+                    val periods = ((now - nextLastFloorBump) / FLOOR_HALF_LIFE_MS).coerceAtMost(64L)
+                    repeat(periods.toInt()) {
+                        nextFloor = if (nextFloor < 1.0) 0.0 else nextFloor / 2.0
+                    }
+                    nextLastFloorBump += periods * FLOOR_HALF_LIFE_MS
+                }
+
+                val keepForRepeat = s.lastSignal != 0L && now - s.lastSignal <= HEAT_REPEAT_WINDOW_MS
+                if (!s.confirmed && nextFloor == 0.0 && nextHeat == 0.0 && !keepForRepeat) {
+                    null
+                } else {
+                    s.copy(floor = nextFloor, heat = nextHeat, lastFloorBump = nextLastFloorBump)
+                }
             }
         }
-        scores.entries.removeIf { !it.value.confirmed && it.value.floor == 0.0 && it.value.heat == 0.0 }
     }
 
     fun confirm(player: UUID) {
-        val s = scores.computeIfAbsent(player) { Score() }
-        if (s.confirmed) return
-        s.confirmed = true
-        saveConfirmed()
+        var changed = false
+        scores.compute(player) { _, cur ->
+            val s = cur ?: Score()
+            if (s.confirmed) s else {
+                changed = true
+                s.copy(confirmed = true)
+            }
+        }
+        if (changed) saveConfirmed()
     }
 
     fun clear(player: UUID) {
@@ -112,9 +148,13 @@ class SuspicionManager(
     }
 
     /** How much excess trips an alert. Higher sensitivity or suspicion both lower the bar. */
-    fun effectiveThreshold(player: UUID, base: Int): Double {
+    fun effectiveThreshold(player: UUID, base: Int): Double =
+        effectiveThresholdFor(suspicion(player), base)
+
+    /** Computes the threshold using a previously snapshotted suspicion score so a pass stays order-independent. */
+    fun effectiveThresholdFor(suspicionScore: Double, base: Int): Double {
         val sensFactor = (sensitivity.coerceIn(1, 100)) / 50.0
-        val suspFactor = 1.0 + suspicion(player) / 100.0
+        val suspFactor = 1.0 + suspicionScore.coerceIn(0.0, MAX) / 100.0
         return (base / sensFactor / suspFactor).coerceAtLeast(1.0)
     }
 }

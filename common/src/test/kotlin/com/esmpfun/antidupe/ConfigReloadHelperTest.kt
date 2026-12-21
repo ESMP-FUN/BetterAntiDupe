@@ -134,4 +134,15 @@ class ConfigReloadHelperTest {
         assertFalse(cleanReport.shadowOverridesDelete)
         assertEquals(emptyList(), cleanReport.warnings)
     }
+
+    @Test
+    fun `validateLiveConfig rejects unknown enforcement signals and negative crash pause`() {
+        val cfg = YamlConfiguration().apply {
+            set("enforcement.after_crash_pause_minutes", -5L)
+            set("enforcement.signals", listOf("entity-dupe", "not-a-signal"))
+        }
+        val report = validateLiveConfig(cfg)
+        assertTrue(report.warnings.any { it.contains("after_crash_pause_minutes") })
+        assertTrue(report.warnings.any { it.contains("not-a-signal") })
+    }
 }

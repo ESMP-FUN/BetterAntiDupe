@@ -170,4 +170,54 @@ class WorldStockTest {
         assertEquals(0, alerts.size)
         assertEquals(0, backing.adjustWorldStock(alice, block, 0))
     }
+
+    @Test
+    fun `seedIfNeeded respects cutoffMs so live entries are not double counted`() = runBlocking {
+        val storage = MemoryLedgerStorage(Logger.getAnonymousLogger())
+        storage.appendBuilt(alice, LedgerAction.CONTAINER_PUT, block, -5, LedgerMetadata())
+        val cutoff = System.currentTimeMillis() + 1L
+        kotlinx.coroutines.delay(5)
+        storage.appendBuilt(alice, LedgerAction.CONTAINER_PUT, block, -7, LedgerMetadata())
+        val ws = stock(storage, mutableListOf()).also { it.ready = false }
+
+        ws.seedIfNeeded(setOf(alice), cutoffMs = cutoff)
+        assertEquals(5, storage.adjustWorldStock(alice, block, 0))
+        assertEquals(true, ws.ready)
+    }
+
+    @Test
+    fun `seedIfNeeded waits while another server holds the seed lease`() = runBlocking {
+        val logger = Logger.getAnonymousLogger()
+        val backing = MemoryLedgerStorage(logger)
+        backing.appendBuilt(alice, LedgerAction.CONTAINER_PUT, block, -8, LedgerMetadata())
+        var calls = 0
+        val leased = object : LedgerStorage(logger) {
+            override fun close() = backing.close()
+            override suspend fun readPlayerTip(player: UUID): ChainTip? = null
+            override suspend fun getTip(): ChainTip? = backing.getTip()
+            override suspend fun getTrackedPlayers(): Set<UUID> = backing.getTrackedPlayers()
+            override suspend fun writeEntry(entry: LedgerEntry) = throw UnsupportedOperationException()
+            override suspend fun getEntry(id: UUID): LedgerEntry? = backing.getEntry(id)
+            override suspend fun readBalanceFromStorage(player: UUID, material: Material): Int = 0
+            override suspend fun getAllBalances(player: UUID): Map<Material, Int> = emptyMap()
+            override suspend fun getRecentAcquisitions(player: UUID, material: Material, windowMs: Long): Int = 0
+            override suspend fun getPlayerEntries(player: UUID, limit: Long, offset: Long): List<LedgerEntry> =
+                backing.getPlayerEntries(player, limit, offset)
+            override suspend fun getPlayerEntriesAscending(player: UUID, limit: Long, offset: Long): List<LedgerEntry> =
+                backing.getPlayerEntriesAscending(player, limit, offset)
+            override suspend fun pruneRecentWindows() {}
+            override suspend fun markEntityPickup(entityUuid: UUID, playerUuid: UUID, material: Material, amount: Int): PreviousPickup? = null
+            override suspend fun getEntityPickup(entityUuid: UUID): PreviousPickup? = null
+            override suspend fun getPlayerChainOrdered(player: UUID): List<LedgerEntry> =
+                backing.getPlayerEntriesAscending(player, Long.MAX_VALUE, 0)
+            override suspend fun tryClaimWorldStockSeed(leaseSeconds: Long): SeedClaim {
+                calls++
+                return if (calls < 3) SeedClaim.IN_PROGRESS else SeedClaim.ALREADY_DONE
+            }
+        }
+        val ws = stock(leased, mutableListOf()).also { it.ready = false }
+        ws.seedIfNeeded(setOf(alice), pollDelayMs = 1L, maxWaitAttempts = 5)
+        assertEquals(3, calls)
+        assertEquals(true, ws.ready)
+    }
 }

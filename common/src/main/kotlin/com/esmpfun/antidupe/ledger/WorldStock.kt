@@ -2,6 +2,7 @@ package com.esmpfun.antidupe.ledger
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,15 +46,7 @@ class WorldStock(
      */
     suspend fun drawDown(owner: UUID, material: Material, amount: Int): Int = opMutex.withLock {
         if (amount <= 0) return@withLock 0
-        val left = storage.adjustWorldStock(owner, material, -amount)
-        if (left >= 0) return@withLock amount
-        val had = left + amount
-        if (had <= 0) {
-            storage.adjustWorldStock(owner, material, amount)
-            return@withLock 0
-        }
-        storage.adjustWorldStock(owner, material, -left)
-        return@withLock had
+        storage.drawDownWorldStock(owner, material, amount)
     }
 
     /** [actor] took or picked up these, keyed by whose tag they carried. */
@@ -65,17 +58,10 @@ class WorldStock(
         for ((key, amount) in tally) {
             if (amount <= 0) continue
             val (owner, material) = key
-            val left = storage.adjustWorldStock(owner, material, -amount)
-            if (left >= 0) continue
-            if (!ready) {
-                storage.setWorldStock(owner, material, 0)
-                continue
+            val deficit = storage.consumeWorldStock(owner, material, amount, threshold(material).coerceAtLeast(1), ready)
+            if (deficit > 0) {
+                onDeficit(actor, owner, material, deficit, where)
             }
-            // A small gap stays negative and adds up until it is worth an alert.
-            val deficit = -left
-            if (deficit < threshold(material).coerceAtLeast(1)) continue
-            storage.setWorldStock(owner, material, 0)
-            onDeficit(actor, owner, material, deficit, where)
         }
     }
 
@@ -95,40 +81,70 @@ class WorldStock(
      * data, a put is assumed to be the putter's own items, and pickups of freshly mined or looted
      * items are left out, so an old dupe can be missed but no honest take reads as one.
      */
-    suspend fun seedIfNeeded(players: Set<UUID>) {
-        val claimed = storage.adjustWorldStock(SEED_MARKER, Material.AIR, 1) == 1
-        // A count cut short by a crash would read later takes as dupes; running it again only errs high.
-        val unfinished = !claimed && storage.adjustWorldStock(SEED_MARKER, SEED_PROGRESS, 0) == SEED_RUNNING
-        if (claimed || unfinished) {
-            storage.setWorldStock(SEED_MARKER, SEED_PROGRESS, SEED_RUNNING)
-            val totals = HashMap<Pair<UUID, Material>, Int>()
-            for (player in players) {
-                var offset = 0L
-                while (true) {
-                    val page = storage.getPlayerEntries(player, limit = PAGE, offset = offset)
-                    if (page.isEmpty()) break
-                    page.forEach { accumulate(it, totals) }
-                    offset += page.size
+    suspend fun seedIfNeeded(
+        players: Set<UUID>,
+        cutoffMs: Long = Long.MAX_VALUE,
+        pollDelayMs: Long = 2_000L,
+        maxWaitAttempts: Int = 180
+    ) {
+        var waits = 0
+        while (true) {
+            when (storage.tryClaimWorldStockSeed()) {
+                SeedClaim.ALREADY_DONE -> {
+                    ready = true
+                    return
+                }
+                SeedClaim.IN_PROGRESS -> {
+                    waits++
+                    if (waits >= maxWaitAttempts) {
+                        logger.warning("[Ledger] Another server is still counting stored items from history; storage dupe alerts will stay off until the next check.")
+                        return
+                    }
+                    delay(pollDelayMs)
+                }
+                SeedClaim.CLAIMED -> {
+                    try {
+                        val totals = HashMap<Pair<UUID, Material>, Int>()
+                        var processed = 0
+                        for (player in players) {
+                            if (processed > 0 && processed % 25 == 0) {
+                                storage.renewWorldStockSeedLease()
+                            }
+                            var offset = 0L
+                            while (true) {
+                                val page = storage.getPlayerEntriesAscending(player, limit = PAGE, offset = offset)
+                                if (page.isEmpty()) break
+                                for (entry in page) {
+                                    if (entry.timestamp < cutoffMs) accumulate(entry, totals)
+                                }
+                                offset += page.size
+                            }
+                            processed++
+                        }
+                        var seeded = 0
+                        opMutex.withLock {
+                            for ((key, amount) in totals) {
+                                if (amount <= 0) continue
+                                storage.adjustWorldStock(key.first, key.second, amount)
+                                seeded++
+                            }
+                            storage.completeWorldStockSeed()
+                        }
+                        logger.info("[Ledger] Counted items already stored away from existing history ($seeded owner and item pairs)")
+                        ready = true
+                        return
+                    } catch (e: Throwable) {
+                        runCatching { storage.releaseWorldStockSeedLease() }
+                        throw e
+                    }
                 }
             }
-            var seeded = 0
-            for ((key, amount) in totals) {
-                if (amount <= 0) continue
-                storage.adjustWorldStock(key.first, key.second, amount)
-                seeded++
-            }
-            storage.setWorldStock(SEED_MARKER, SEED_PROGRESS, SEED_DONE)
-            logger.info("[Ledger] Counted items already stored away from existing history ($seeded owner and item pairs)")
         }
-        ready = true
     }
 
     companion object {
         /** Claims the one-time history count for every server sharing the storage. */
         val SEED_MARKER: UUID = UUID(0L, 0L)
-        private val SEED_PROGRESS = Material.STONE
-        private const val SEED_RUNNING = 1
-        private const val SEED_DONE = 2
         private const val PAGE = 500L
         private val FRESH_SOURCES = listOf("MINE:", "MOB_DEATH:", "LOOT_TABLE")
 

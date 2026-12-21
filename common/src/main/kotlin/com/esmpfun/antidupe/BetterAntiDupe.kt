@@ -56,15 +56,20 @@ class BetterAntiDupe : JavaPlugin() {
                     alert.placeholders + ("source" to Messages.msgFor(recipient, "alerts.unknown-source"))
                 else -> alert.placeholders
             }
-            val details = if (alert.messageKey.isNotEmpty())
-                Messages.msgFor(recipient, alert.messageKey, resolved) else alert.details
+            val details = if (alert.messageKey.isNotEmpty()) {
+                Messages.msgFor(recipient, alert.messageKey, resolved) +
+                    if (alert.messageKey == "alerts.forged-mark") {
+                        val extra = alert.placeholders["extra_stacks"]?.toIntOrNull() ?: 0
+                        if (extra > 0) Messages.msgFor(recipient, "alerts.forged-mark-extra", "count" to "$extra") else ""
+                    } else ""
+            } else alert.details
             val typeKey = "alerts.types.${alert.type.name.lowercase().replace('_', '-')}"
             val typeLabel = Messages.msgOrNull(recipient, typeKey) ?: alert.type.name
             val format = if (alert.material.isAir) "alerts.broadcast-no-item" else "alerts.broadcast"
             return Messages.msgFor(recipient, format,
                 "player" to alert.playerName,
                 "type" to typeLabel,
-                "material" to alert.material.name,
+                "material" to humanizeEnumName(alert.material.name),
                 "details" to details
             ) + (if (alert.afterUncleanShutdown) Messages.msgFor(recipient, "alerts.after-crash-suffix") else "") +
                 if (includeCriticalSuffix && alert.severity == com.esmpfun.antidupe.ledger.Severity.CRITICAL)
@@ -139,6 +144,7 @@ class BetterAntiDupe : JavaPlugin() {
 
             saveDefaultConfig()
             refreshLiveSettings()
+            shutdownTracker?.crashNoteMinutes = config.getLong("enforcement.after_crash_pause_minutes", CRASH_NOTE_MINUTES).coerceIn(0L, 1440L)
             Messages.init(this, liveLanguage)
             materialsConfig = loadMaterialsConfig()
             bootConfigSnapshot = BootConfigSnapshot(restartOnlySnapshot(config), readMaterialsText(dataFolder))
@@ -506,6 +512,7 @@ class BetterAntiDupe : JavaPlugin() {
                 backupDir = File(dataFolder, "removed-items")
             )
             service.setChainOfCustody(coc)
+            coc.onClearVerdictHook = { service.clearPending(it) }
             this.enforcement = service
             adpCommand.setEnforcement(service)
             coc.onDupeAlert { dispatchAlert(it) }
@@ -549,8 +556,9 @@ class BetterAntiDupe : JavaPlugin() {
     private fun deliverAlert(raw: com.esmpfun.antidupe.ledger.DupeAlert) {
         // A crash rolls the world back past pickups and container moves the ledger already
         // saw, which produces these alerts by itself. Say so rather than suppress.
-        val alert = if (raw.messageKey in CRASH_SENSITIVE_ALERTS && recentlyCrashed())
-            raw.copy(afterUncleanShutdown = true) else raw
+        val alert = if (raw.messageKey in CRASH_SENSITIVE_ALERTS &&
+            shutdownTracker?.isCrashEligible(raw.originTimestamp) == true
+        ) raw.copy(afterUncleanShutdown = true) else raw
         if (!com.esmpfun.antidupe.integration.ApiEvents.alertAllowed(alert)) return
         com.esmpfun.antidupe.metrics.DetectionCounters
             .recordDetection(alert.type.name, alert.severity.name, alert.material.name)
@@ -629,6 +637,7 @@ class BetterAntiDupe : JavaPlugin() {
         validateYamlFile(File(dataFolder, "config.yml"))
         reloadConfig()
         refreshLiveSettings()
+        shutdownTracker?.crashNoteMinutes = config.getLong("enforcement.after_crash_pause_minutes", CRASH_NOTE_MINUTES).coerceIn(0L, 1440L)
         Messages.init(this, liveLanguage)
         applyLogLevel()
         val oldNotifier = notifier
@@ -685,13 +694,18 @@ class BetterAntiDupe : JavaPlugin() {
             logger.warning("Unknown enforcement.min_severity '$rawSeverity', using HIGH. Valid: LOW, MEDIUM, HIGH, CRITICAL")
             com.esmpfun.antidupe.ledger.Severity.HIGH
         }
+        val allowedSignals = config.getStringList("enforcement.signals")
+            .map { it.trim().lowercase() }
+            .filter { it in VALID_ENFORCEMENT_SIGNALS }
+            .toSet()
         return com.esmpfun.antidupe.enforce.EnforcementService.Settings(
             shadowMode = liveShadowMode,
             autoDelete = liveAutoDelete,
             minSeverity = minSeverity,
             maxItemsPerAction = config.getInt("enforcement.max_items_per_action", 0).coerceAtLeast(0),
             notifyPlayer = config.getBoolean("enforcement.notify_player", true),
-            takeFromBoxes = config.getBoolean("enforcement.take_from_boxes", true)
+            takeFromBoxes = config.getBoolean("enforcement.take_from_boxes", true),
+            allowedSignals = allowedSignals
         )
     }
 
@@ -945,6 +959,7 @@ class BetterAntiDupe : JavaPlugin() {
             fun onJoin(event: org.bukkit.event.player.PlayerJoinEvent) {
                 val coc = chainOfCustody ?: return
                 val player = event.player
+                enforcement?.onPlayerJoin(player)
                 pluginScope.launch {
                     val baselined = try {
                         coc.baselineIfNew(player)
