@@ -39,7 +39,7 @@ body:
     attributes:
       label: BetterAntiDupe version
       description: Shown in your startup log or with /version BetterAntiDupe.
-      placeholder: "4.11.0"
+      placeholder: "5.0.0"
     validations:
       required: true
 
