@@ -2,7 +2,7 @@
 
 All notable changes to BetterAntiDupe will be documented in this file.
 
-## [Unreleased] - 5.0.0
+## [5.0.0] - 2026-12-23
 
 ### Added
 - **Blocks the string duper from Minecraft 1.21 and 1.21.1.** Water or lava can no longer break a disarmed tripwire to copy string. The new setting `prevent-string-dupers` is on by default and does nothing on 1.21.2 and newer, where the game already fixed it.
