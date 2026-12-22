@@ -211,6 +211,7 @@ class HiddenMenuGuard(
         val session = sessions[id] ?: return
         val chatAt = System.currentTimeMillis()
         if (session.openedAt > chatAt) return
+        if (isSessionInGrace(id, chatAt, player.ping)) return
         val sched = scheduler ?: return
         sched.runForEntity(player, Runnable {
             if (sessions[id] !== session) return@Runnable
@@ -220,8 +221,8 @@ class HiddenMenuGuard(
                 return@Runnable
             }
             if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location, null, "menu=${menu.name},action=chat")) return@Runnable
-            player.closeInventory()
             sessions.remove(id, session)
+            player.closeInventory()
         })
     }
 
@@ -246,8 +247,8 @@ class HiddenMenuGuard(
             return
         }
         if (ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location, null, "menu=${menu.name},action=move")) return
-        player.closeInventory()
         sessions.remove(id, session)
+        player.closeInventory()
     }
 
     private fun check(
@@ -268,15 +269,15 @@ class HiddenMenuGuard(
         if (!mayClose(action, grace, ::fromClientPacket, {
                 ApiEvents.stepAside(Protection.HIDDEN_MENU, player, player.location, null, "menu=${menu.name},action=$action")
             }, closeInGrace)) return
+        // Forgotten before closing: closing can drop the cursor item, which would land here again.
+        sessions.remove(player.uniqueId, session)
         if (grace) {
             player.closeInventory()
-            sessions.remove(player.uniqueId, session)
             return
         }
 
         event.isCancelled = true
         player.closeInventory()
-        sessions.remove(player.uniqueId, session)
         com.esmpfun.antidupe.metrics.DetectionCounters.recordPreventionBlock("hidden_menu", action)
         if (cfg.notifyPlayer && playerNotifyThrottle.allow(player.uniqueId.toString(), now)) {
             player.sendMessage(Messages.msgFor(player, "guards.hidden-menu-closed"))

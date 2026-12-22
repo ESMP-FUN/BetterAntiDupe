@@ -8,6 +8,8 @@ body:
       value: |
         > **Found an active dupe bypass or security issue?** Do NOT post it here.
         > [Report it privately via GitHub Security Advisories](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new).
+        >
+        > Pasting a log or part of your config? Take out passwords, webhook URLs, keys and IP addresses first.
 
   - type: dropdown
     id: area

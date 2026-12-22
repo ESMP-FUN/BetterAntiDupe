@@ -288,6 +288,7 @@ commands:
     confirmed: "&e{player} &cpotwierdzony jako duper. Podejrzenie utrwalone."
     cleared: "&e{player}&a oznaczony jako fałszywy alarm. Podejrzenie wyzerowane."
     ran-command: "&7Wykonano komendę kary: &f/{command}"
+    unsafe-name: "&cNie wykonano: nazwa {player} zawiera spację lub symbol, który mógłby zmienić działanie komendy. Ukarz tego gracza ręcznie."
     confirm-prompt: "&ePotwierdzić &f{player}&e jako dupera? Uruchomi komendę konsoli: &f/{command}"
     confirm-prompt-console: "&eAby potwierdzić &f{player}&e i wykonać &f/{command}&e, użyj: &f/adp ledger confirm {player} --confirm"
     confirm-button: "&c&n[Potwierdź]"

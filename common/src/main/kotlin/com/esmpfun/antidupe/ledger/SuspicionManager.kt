@@ -39,6 +39,9 @@ class SuspicionManager(
     ) {
         fun isVerdictExpired(now: Long): Boolean = confirmed && expiresAt > 0L && now >= expiresAt
 
+        fun withoutVerdict(): Score =
+            copy(confirmed = false, confirmedBy = null, confirmedAt = 0L, expiresAt = 0L, reason = null)
+
         fun toRecord(playerId: UUID): SuspicionRecord = SuspicionRecord(
             playerId = playerId,
             floor = floor,
@@ -80,6 +83,11 @@ class SuspicionManager(
             )
             if (next.confirmed || next.floor > 0.0) {
                 scores[rec.playerId] = next
+            } else {
+                // The file knows no end date, so an ended verdict would come back as a permanent one.
+                scores.computeIfPresent(rec.playerId) { _, s ->
+                    if (s.confirmed && s.confirmedAt == 0L) null else s
+                }
             }
             if (expired) {
                 if (next.floor > 0.0) onPersist?.invoke(next.toRecord(rec.playerId))
@@ -278,7 +286,7 @@ class SuspicionManager(
         val expiresAt = if (effectiveTtlMs > 0L) now + effectiveTtlMs else 0L
         var changed = false
         val updated = scores.compute(player) { _, cur ->
-            val s = cur ?: Score()
+            val s = (cur ?: Score()).let { if (it.isVerdictExpired(now)) it.withoutVerdict() else it }
             if (s.confirmed && s.confirmedBy == confirmedBy && s.reason == reason && s.expiresAt == expiresAt) {
                 s
             } else {

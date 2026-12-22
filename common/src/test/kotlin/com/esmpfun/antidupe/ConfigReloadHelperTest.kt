@@ -270,4 +270,23 @@ class ConfigReloadHelperTest {
         assertTrue(report.warnings.any { it.contains("max_backups") })
         assertTrue(report.warnings.any { it.contains("interval_seconds") })
     }
+
+    @Test
+    fun `a broken file is described by position, never by its contents`(@TempDir tempDir: Path) {
+        val bad = File(tempDir.toFile(), "config.yml")
+        bad.writeText("redis:\n  password: \"hunter2\n  port: 1\n")
+        val message = assertFailsWith<InvalidConfigurationException> { validateYamlFile(bad) }.message.orEmpty()
+        assertFalse(message.contains("hunter2"), message)
+        assertTrue(Regex("line \\d+").containsMatchIn(message), message)
+    }
+
+    @Test
+    fun `a typo in the allowed signals never allows more`() {
+        fun signals(value: Any?) = configuredSignals(YamlConfiguration().apply { set("enforcement.signals", value) })
+        assertEquals(emptySet(), signals(emptyList<String>()))
+        assertEquals(setOf("entity-dupe"), signals(listOf(" Entity-Dupe ")))
+        assertEquals(setOf("entity-dupe", "drop-excess"), signals("entity-dupe, drop-excess"))
+        assertFalse(com.esmpfun.antidupe.enforce.EnforcementService.signalAllowed("alerts.entity-dupe", signals(listOf("entity_dupe"))))
+        assertFalse(com.esmpfun.antidupe.enforce.EnforcementService.signalAllowed("alerts.entity-dupe", signals(listOf(""))))
+    }
 }

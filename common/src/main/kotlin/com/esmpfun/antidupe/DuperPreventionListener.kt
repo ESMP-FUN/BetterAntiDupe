@@ -32,6 +32,7 @@ import org.bukkit.event.entity.EntityTransformEvent
 import org.bukkit.event.entity.ItemSpawnEvent
 import org.bukkit.event.inventory.InventoryCloseEvent
 import org.bukkit.event.inventory.InventoryOpenEvent
+import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerChangedWorldEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.event.player.PlayerTeleportEvent
@@ -370,18 +371,28 @@ class DuperPreventionListener(
         }
     }
 
+    /** With nothing open, the top inventory is the player's own crafting grid, which sits nowhere. */
+    private fun isOwnView(top: Inventory): Boolean =
+        top.type == InventoryType.CRAFTING || top.type == InventoryType.CREATIVE || top.type == InventoryType.PLAYER
+
+    // Reading a holder in another region throws on Folia; the inventory's own location still works.
+    private fun holderOf(top: Inventory): InventoryHolder? = try { top.holder } catch (_: Exception) { null }
+
     private fun openContainerLocation(top: Inventory): org.bukkit.Location? {
-        val holder = top.holder
+        if (isOwnView(top)) return null
+        val holder = holderOf(top)
         return when {
             holder is BlockInventoryHolder -> try { holder.block.location } catch (_: Exception) { null }
             holder is DoubleChest -> try { holder.location } catch (_: Exception) { null }
-            holder is Entity && holder !is Player -> holder.location
+            holder is Player -> null
+            holder is Entity -> holder.location
             else -> try { top.location } catch (_: Exception) { null }
         }
     }
 
     private fun chunkKeysOf(top: Inventory): Set<ChunkKey> {
-        val holder = top.holder
+        if (isOwnView(top)) return emptySet()
+        val holder = holderOf(top)
         fun keyForLoc(loc: org.bukkit.Location?): ChunkKey? {
             val world = loc?.world ?: return null
             return ChunkKey(world.uid, loc.blockX shr 4, loc.blockZ shr 4)
@@ -424,7 +435,7 @@ class DuperPreventionListener(
     fun seedOpenContainers(players: Collection<Player>) {
         if (!preventContainerDesync) return
         for (player in players) {
-            trackOpenInventory(player, player.openInventory.topInventory)
+            scheduler.runForEntity(player, Runnable { trackOpenInventory(player, player.openInventory.topInventory) })
         }
     }
 

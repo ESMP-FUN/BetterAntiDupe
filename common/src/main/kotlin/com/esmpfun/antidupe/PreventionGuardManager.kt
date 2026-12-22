@@ -134,10 +134,11 @@ internal class PreventionGuardManager(
                     pistonDuping = next.pistonDuping,
                     preventString = stringDuper
                 )
+                // Remembered first, so a failure below cannot leave a listener nobody can unregister.
+                coreListener = listener
                 registerListener(listener)
                 registerPaperHooks(listener)
                 if (desync) listener.seedOpenContainers(onlinePlayers())
-                coreListener = listener
             }
         }
 

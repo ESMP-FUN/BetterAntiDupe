@@ -24,6 +24,7 @@ Cutting a release happens by pushing a `v*` git tag to GitHub. The GitHub Action
 - [ ] Smoke-test the ProGuarded jar on:
   - [ ] Paper 1.21.x (`./gradlew runServer -PrunMc=1.21.11`)
   - [ ] Paper 26.x (`./gradlew runServer -PrunMc=26.3`)
+  - [ ] Paper 26.4 preview (`./gradlew runServer -PrunMc=26.4`)
   - [ ] Folia (confirm region scheduler starts cleanly with no errors)
   - [ ] Spigot (confirm no `VerifyError` or missing Paper-only class errors on enable)
 - [ ] Confirm `git status` is clean on `master`.
@@ -43,7 +44,7 @@ What `.github/workflows/release.yml` runs automatically:
 1. Checks that the tag matches `vX.Y.Z`, matches `version` in `build.gradle.kts`, and has a non-empty `## [X.Y.Z]` section in `CHANGELOG.md`.
 2. Runs `./gradlew check` using JDK 25 (with JDK 21 `jmods` for ProGuard) and writes `BetterAntiDupe-X.Y.Z.jar.sha256`.
 3. In the `publish` job, verifies the SHA-256 checksum, attaches a GitHub build provenance attestation, and creates a GitHub release titled `vX.Y.Z`.
-4. Uploads the same jar, changelog, loaders (`paper purpur folia spigot bukkit`), and `MC_VERSIONS` to Modrinth (project `dlVLKfYZ`). Tags containing `alpha`, `beta`, or `rc` are marked accordingly; everything else is published as a full `release`.
+4. Uploads the same jar, changelog, loaders (`paper purpur folia spigot bukkit`), and `MC_VERSIONS` to Modrinth (project `dlVLKfYZ`). Tags containing `alpha`, `beta`, or `rc` are marked as pre-releases on GitHub and as alpha or beta on Modrinth; everything else is published as a full `release`. If one half fails, re-run the job: what is already published is left alone.
 
 Note on older servers: servers running `4.8.0` or older `-mc26` / `-mc263` builds follow the newest version matching their suffix, and fall back to the plain version number once no matching suffixed release is newer.
 

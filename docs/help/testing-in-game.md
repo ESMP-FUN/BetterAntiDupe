@@ -61,6 +61,8 @@ These change the world, so use a test world or a spot nobody will miss. Each blo
 
 The piston moves and the carpet pops off as one carpet, never two. A rail in place of the carpet works the same way.
 
+On Paper and Folia, no `[DuperPrevention]` line appears for this one, because the server itself already stops the copy. The plugin only steps in on Spigot, or when `allow-piston-duplication` is `true` in `config/paper-global.yml`. Use the TNT test to see the line.
+
 </details>
 
 <details>
@@ -108,7 +110,9 @@ There is no safe way to fake a real dupe for this test. When a real one comes in
 
 1. Use a **non-OP** helper account and give them only `antidupe.alerts`.
 2. Have them run `/adp ledger suspects`. They are told they do not have permission.
-3. Run `/adp test alert` (or trigger a real alert). They still receive `[DUPE]` alerts in chat without the **[History]** and **[Stash]** buttons, because those buttons require `antidupe.ledger.view`.
+3. Trigger a small real alert, because `/adp test alert` only shows in the chat of whoever runs it. Set `leaving_creative_mode: ALERT` in `config.yml` and run `/adp reload`. Take a few diamond blocks in creative mode, then switch to survival.
+4. The helper sees the `[DUPE]` alert in chat without the **[History]** and **[Stash]** buttons, because those buttons require `antidupe.ledger.view`.
+5. Put `leaving_creative_mode` back to `RECORD` and run `/adp reload`.
 
 ## Quick checks for extra commands
 

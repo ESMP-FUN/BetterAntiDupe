@@ -111,7 +111,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
+          # A re-run after a failed Modrinth upload finds the release already there.
+          if [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2> /dev/null)" = "false" ]; then
+            echo "Release $GITHUB_REF_NAME already exists, leaving it as it is."
+            exit 0
+          fi
+          PRERELEASE=()
+          case "$VERSION" in
+            *alpha*|*beta*|*rc*) PRERELEASE=(--prerelease) ;;
+          esac
           gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" "${PRERELEASE[@]}" \
             "BetterAntiDupe-$VERSION.jar" \
             "BetterAntiDupe-$VERSION.jar.sha256" \
             --title "$GITHUB_REF_NAME" \
@@ -131,6 +141,13 @@ jobs:
             *beta*|*rc*) TYPE=beta ;;
             *) TYPE=release ;;
           esac
+          FOUND="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "User-Agent: ESMP-FUN/BetterAntiDupe release workflow" \
+            "https://api.modrinth.com/v2/project/$PROJECT_ID/version/$VERSION")"
+          if [ "$FOUND" = "200" ]; then
+            echo "Modrinth already has $VERSION, nothing to upload."
+            exit 0
+          fi
           upload() {
             python3 - "$1" "$2" "$3" > data.json <<'PY'
           import json, os, sys
@@ -143,7 +160,7 @@ jobs:
               "loaders": sys.argv[3].split(),
               "game_versions": os.environ["MC_VERSIONS"].split(),
               "dependencies": [],
-              "featured": True,
+              "featured": os.environ["TYPE"] == "release",
               "status": "listed",
               "file_parts": ["jar"],
               "primary_file": "jar",

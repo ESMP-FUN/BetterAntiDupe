@@ -256,7 +256,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                 var deferredMeta = baseMeta
                 if (untrackedSolo) {
                     deferredMeta = deferredMeta.copy(notes = "UNTRACKED_SOLO_PICKUP")
-                    core.logger.warning("[PoW] $capturedPlayerName picked up untracked $capturedMaterial with no witnesses")
+                    core.logger.fine("[PoW] $capturedPlayerName picked up untracked $capturedMaterial with no witnesses")
                 }
                 if (outerForgedMark != null) {
                     core.ownershipManager.reportForged(capturedPlayerId, outerForgedMark, originalStack ?: item)

@@ -480,8 +480,16 @@ class AdpCommandTest {
 
     @Test
     fun `tp parses spaced worlds, rejects invalid coords, awaits async result, and avoids unsafe fallback`() {
-        val eventWorld = proxy<World> { m, _ ->
+        // Solid ground up to and including the chest at y 64, open air above it.
+        val eventWorld = proxy<World> { m, a ->
             when (m) {
+                "getBlockAt" -> proxy<org.bukkit.block.Block> { bm, _ ->
+                    when (bm) {
+                        "isPassable" -> (a[1] as Int) > 64
+                        "isLiquid" -> false
+                        else -> null
+                    }
+                }
                 "getName" -> "Event World"
                 "getMinHeight" -> -64
                 "getMaxHeight" -> 320
@@ -493,10 +501,12 @@ class AdpCommandTest {
             val syncCalls = AtomicInteger(0)
             var nextFuture = CompletableFuture.completedFuture(true)
             var throwError: Throwable? = null
+            var landed: org.bukkit.Location? = null
             val (player, sent) = fakePlayer(
                 UUID.randomUUID(),
                 "Admin",
-                onTeleportAsync = {
+                onTeleportAsync = { loc ->
+                    landed = loc
                     throwError?.let { throw it }
                     nextFuture
                 },
@@ -516,6 +526,7 @@ class AdpCommandTest {
             h.command.onCommand(player, h.dummyCmd, "adp", arrayOf("ledger", "tp", "Event", "World", "10", "64", "20"))
             assertTrue(sent.any { it.contains("Could not teleport") })
             assertFalse(sent.any { it.contains("Teleported to") })
+            assertEquals(65.0, landed?.y, "stands on the chest, not inside it")
 
             // Non-NoSuchMethodError exception does not fall back to player.teleport().
             sent.clear()

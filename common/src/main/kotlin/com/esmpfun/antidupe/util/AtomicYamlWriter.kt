@@ -7,6 +7,9 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.FileAttribute
+import java.nio.file.attribute.PosixFilePermission
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.logging.Logger
 
 /**
@@ -14,6 +17,13 @@ import java.util.logging.Logger
  * so a crash or full disk mid-write cannot truncate the live file.
  */
 internal object AtomicYamlWriter {
+
+    /** An owner who made config.yml private keeps it private; null where there is nothing to keep. */
+    private fun permissionsOf(file: File): Set<PosixFilePermission>? =
+        if (!file.exists()) null else runCatching { Files.getPosixFilePermissions(file.toPath()) }.getOrNull()
+
+    private fun creationAttributes(permissions: Set<PosixFilePermission>?): Array<FileAttribute<*>> =
+        if (permissions == null) emptyArray() else arrayOf(PosixFilePermissions.asFileAttribute(permissions))
 
     fun writeAtomic(
         target: File,
@@ -27,12 +37,12 @@ internal object AtomicYamlWriter {
         }
         val tmp = File(parent ?: File("."), "${target.name}.tmp.${System.nanoTime()}")
         val bytes = content.toByteArray(Charsets.UTF_8)
+        val permissions = permissionsOf(target)
         try {
             FileChannel.open(
                 tmp.toPath(),
-                StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING,
-                StandardOpenOption.WRITE
+                setOf(StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE),
+                *creationAttributes(permissions)
             ).use { channel ->
                 val buffer = ByteBuffer.wrap(bytes)
                 while (buffer.hasRemaining()) {
@@ -40,13 +50,15 @@ internal object AtomicYamlWriter {
                 }
                 channel.force(true)
             }
+            if (permissions != null) Files.setPosixFilePermissions(tmp.toPath(), permissions)
             if (backup && target.exists()) {
                 val bak = File(parent ?: File("."), "${target.name}.bak")
                 try {
                     Files.copy(
                         target.toPath(),
                         bak.toPath(),
-                        StandardCopyOption.REPLACE_EXISTING
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.COPY_ATTRIBUTES
                     )
                 } catch (e: Exception) {
                     logger?.warning("[Config] Could not write backup ${bak.name}: ${e.message}")

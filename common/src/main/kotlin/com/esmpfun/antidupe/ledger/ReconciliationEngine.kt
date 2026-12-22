@@ -57,7 +57,7 @@ class ReconciliationEngine(
     private val activeReconciliations = ConcurrentHashMap<UUID, Long>()
     private val writers = ConcurrentHashMap<UUID, Mutex>()
     private val suspects = ConcurrentHashMap<UUID, SuspectProfile>()
-    private val alertListeners = CopyOnWriteArrayList<(DupeAlert) -> Unit>()
+    private val alertListeners = CopyOnWriteArrayList<(DupeAlert, () -> Unit) -> Unit>()
 
     @Volatile var healLogLevel: Level = Level.FINE
 
@@ -99,12 +99,18 @@ class ReconciliationEngine(
         const val WASH_HISTORY_SCAN_LIMIT = 100L
     }
 
-    fun addAlertListener(listener: (DupeAlert) -> Unit) {
+    fun addAlertListener(listener: (DupeAlert) -> Unit) = addAlertGate { alert, accepted ->
+        listener(alert)
+        accepted()
+    }
+
+    /** Like [addAlertListener], but the alert only counts against the player once `accepted` is called. */
+    fun addAlertGate(listener: (DupeAlert, accepted: () -> Unit) -> Unit) {
         alertListeners.add(listener)
     }
 
-    private fun emitAlert(alert: DupeAlert) {
-        alertListeners.forEach { it(alert) }
+    private fun emitAlert(alert: DupeAlert, accepted: () -> Unit = {}) {
+        alertListeners.forEach { it(alert, accepted) }
     }
 
     private class PlayerRetiredException : Exception()
@@ -405,6 +411,7 @@ class ReconciliationEngine(
             flagForgedMarks(playerId, player.name, eval.snapshot.forged, names)
         }
 
+        val acceptedAlerts = CopyOnWriteArrayList<Discrepancy>()
         for (item in eval.materials) {
             val material = item.material
             val key = playerId to material
@@ -460,14 +467,14 @@ class ReconciliationEngine(
                             "expected" to "${disc.expected}",
                             "excess" to "${disc.excess}"
                         )
-                    ))
+                    )) { acceptedAlerts.add(disc) }
                 }
             }
         }
 
         // Apply suspicion bumps/heat after evaluating every material against the frozen threshold
         // so alert decisions never depend on material iteration order.
-        for (d in eval.alertWorthy) {
+        for (d in acceptedAlerts) {
             suspicion.bumpFloor(playerId, SuspicionManager.DETERMINISTIC_FLOOR_BUMP / 2)
         }
         // Legitimate farms and shop buyouts burst hard, so a rate breach only nudges heat.
@@ -477,17 +484,17 @@ class ReconciliationEngine(
 
         if (eval.legacy) CountingRules.markCurrent(ledgerStorage, playerId)
 
-        val dupeDetected = eval.alertWorthy.isNotEmpty()
+        val dupeDetected = acceptedAlerts.isNotEmpty()
         if (dupeDetected) {
             val profile = suspects.computeIfAbsent(playerId) { SuspectProfile(playerId, player.name) }
-            profile.recordViolation(eval.alertWorthy, eval.tmarViolations)
+            profile.recordViolation(acceptedAlerts.toList(), eval.tmarViolations)
             onContested(playerId)
             ledgerStorage.appendBuilt(
                 player = playerId,
                 action = LedgerAction.RECONCILE,
-                material = eval.alertWorthy.first().material,
+                material = acceptedAlerts.first().material,
                 quantity = 0,
-                metadata = LedgerMetadata(notes = "Reconciliation: ${eval.alertWorthy.size} alert-worthy discrepancies")
+                metadata = LedgerMetadata(notes = "Reconciliation: ${acceptedAlerts.size} alert-worthy discrepancies")
             )
         }
 
@@ -695,10 +702,6 @@ class ReconciliationEngine(
     fun flagEntityDupe(player: Player, material: Material, amount: Int, previous: PreviousPickup) {
         val now = System.currentTimeMillis()
         activeReconciliations[player.uniqueId] = now
-        suspicion.bumpFloor(player.uniqueId)
-        val profile = suspects.computeIfAbsent(player.uniqueId) { SuspectProfile(player.uniqueId, player.name) }
-        profile.recordViolation(listOf(Discrepancy(material, 0, amount, amount)), emptyList())
-        onContested(player.uniqueId)
         val seconds = ((now - previous.pickedUpAt) / 1000).coerceAtLeast(0L)
         val friendly = humanizeEnumName(material.name)
         emitAlert(DupeAlert(
@@ -713,7 +716,7 @@ class ReconciliationEngine(
             messageKey = "alerts.entity-dupe",
             placeholders = mapOf("seconds" to "$seconds"),
             originTimestamp = previous.pickedUpAt
-        ))
+        )) { holdAgainst(player, material, amount, SuspicionManager.DETERMINISTIC_FLOOR_BUMP, now) }
     }
 
     /**
@@ -727,10 +730,6 @@ class ReconciliationEngine(
         if (excess < threshold) return
 
         activeReconciliations[player.uniqueId] = now
-        suspicion.bumpFloor(player.uniqueId, SuspicionManager.DETERMINISTIC_FLOOR_BUMP / 2, now)
-        val profile = suspects.computeIfAbsent(player.uniqueId) { SuspectProfile(player.uniqueId, player.name) }
-        profile.recordViolation(listOf(Discrepancy(material, 0, excess, excess)), emptyList())
-        onContested(player.uniqueId)
         val friendly = humanizeEnumName(material.name)
         emitAlert(DupeAlert(
             type = AlertType.BALANCE_DISCREPANCY,
@@ -745,7 +744,7 @@ class ReconciliationEngine(
             placeholders = mapOf(
                 "excess" to "$excess", "material" to friendly, "source" to source
             )
-        ))
+        )) { holdAgainst(player, material, excess, SuspicionManager.DETERMINISTIC_FLOOR_BUMP / 2, now) }
     }
 
     private suspend fun checkWashedSurplus(
@@ -789,10 +788,6 @@ class ReconciliationEngine(
         }
         if (alertedTotal <= 0) return
 
-        suspicion.bumpFloor(player.uniqueId, SuspicionManager.DETERMINISTIC_FLOOR_BUMP / 2, now)
-        val profile = suspects.computeIfAbsent(player.uniqueId) { SuspectProfile(player.uniqueId, player.name) }
-        profile.recordViolation(listOf(Discrepancy(material, 0, alertedTotal, alertedTotal)), emptyList())
-        onContested(player.uniqueId)
         ledgerStorage.appendBuilt(
             player = player.uniqueId,
             action = LedgerAction.RECONCILE,
@@ -813,7 +808,14 @@ class ReconciliationEngine(
             timestamp = now,
             messageKey = "alerts.washed-surplus",
             placeholders = mapOf("excess" to "$alertedTotal", "material" to friendly)
-        ))
+        )) { holdAgainst(player, material, alertedTotal, SuspicionManager.DETERMINISTIC_FLOOR_BUMP / 2, now) }
+    }
+
+    private fun holdAgainst(player: Player, material: Material, amount: Int, floorBump: Double, now: Long) {
+        suspicion.bumpFloor(player.uniqueId, floorBump, now)
+        val profile = suspects.computeIfAbsent(player.uniqueId) { SuspectProfile(player.uniqueId, player.name) }
+        profile.recordViolation(listOf(Discrepancy(material, 0, amount, amount)), emptyList())
+        onContested(player.uniqueId)
     }
 
     /**

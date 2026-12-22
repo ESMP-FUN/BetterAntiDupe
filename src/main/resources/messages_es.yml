@@ -288,6 +288,7 @@ commands:
     confirmed: "&e{player} &cconfirmado como duper. Sospecha fijada al máximo."
     cleared: "&e{player}&a marcado como falso positivo. Sospecha reiniciada."
     ran-command: "&7Comando de sanción ejecutado: &f/{command}"
+    unsafe-name: "&cNo ejecutado: el nombre {player} contiene un espacio o símbolo que podría cambiar lo que hace el comando. Sanciona a este jugador a mano."
     confirm-prompt: "&e¿Confirmar a &f{player}&e como duper? Ejecutará en consola: &f/{command}"
     confirm-prompt-console: "&ePara confirmar a &f{player}&e y ejecutar &f/{command}&e, usa: &f/adp ledger confirm {player} --confirm"
     confirm-button: "&c&n[Confirmar]"

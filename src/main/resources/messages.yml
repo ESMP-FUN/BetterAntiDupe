@@ -317,6 +317,7 @@ commands:
     confirmed: "&cConfirmed &e{player} &cas a duper. Suspicion pinned high."
     cleared: "&aCleared &e{player}&a (false positive). Suspicion reset."
     ran-command: "&7Ran punishment command: &f/{command}"
+    unsafe-name: "&cNot run: the name {player} has a space or symbol in it that could change what the command does. Punish this player by hand."
     confirm-prompt: "&eConfirm &f{player}&e as a duper? This will run console command: &f/{command}"
     confirm-prompt-console: "&eTo confirm &f{player}&e and run &f/{command}&e, use: &f/adp ledger confirm {player} --confirm"
     confirm-button: "&c&n[Confirm]"

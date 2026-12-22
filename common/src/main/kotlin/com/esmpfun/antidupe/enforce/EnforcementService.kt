@@ -2,6 +2,7 @@ package com.esmpfun.antidupe.enforce
 
 import com.esmpfun.antidupe.KeyedThrottle
 import com.esmpfun.antidupe.humanizeEnumName
+import com.esmpfun.antidupe.isSafeCommandName
 import com.esmpfun.antidupe.ledger.ChainOfCustody
 import com.esmpfun.antidupe.ledger.DupeAlert
 import com.esmpfun.antidupe.ledger.InventoryFlowHelper
@@ -44,9 +45,9 @@ class EnforcementService(
     /** Where a copy of every removal is written before anything else happens; null keeps none. */
     private val backupDir: java.io.File? = null,
     private val playerLookup: (UUID) -> Player? = { Bukkit.getPlayer(it) },
-    private val removalAllowedCheck: (Player, Material, Int, Severity) -> Boolean =
-        com.esmpfun.antidupe.integration.ApiEvents::removalAllowed,
-    private val removalAmountResolver: ((Player, Material, Int, Severity) -> Int)? = null,
+    /** How many of the wanted items listeners of the removal event let us take. */
+    private val removalAmountResolver: (Player, Material, Int, Severity) -> Int =
+        com.esmpfun.antidupe.integration.ApiEvents::resolveRemovalAmount,
     private val commandDispatcher: (String) -> Unit = { cmd ->
         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd)
     },
@@ -90,7 +91,8 @@ class EnforcementService(
     private class RemovalOutcome(val removed: Int, val removedFilledContainer: Boolean)
     /** [unreachable] is surplus that is still there but could not be taken. */
     data class ManualRemovalResult(val removed: Int, val caseId: String?, val unreachable: Int = 0)
-    private data class AutoRemovalResult(val removed: Int, val caseId: String?)
+    /** [finished] is false when the removal could not run to its end and should be tried again. */
+    private data class AutoRemovalResult(val removed: Int, val caseId: String?, val finished: Boolean = true)
 
     private class LooseCandidate(
         val slotKind: Int,
@@ -229,6 +231,14 @@ class EnforcementService(
     private fun maybeRunEscalationCommand(alert: DupeAlert, esc: EscalationConfig, removed: Int, caseId: String?) {
         val template = esc.command.trim().removePrefix("/")
         if (template.isEmpty()) return
+        if ("{player}" in template && !isSafeCommandName(alert.playerName)) {
+            logger.warning(
+                "[Enforce] Escalation command not run: the name '${alert.playerName}' has a space or symbol in it" +
+                    " that could change what the command does. Use {uuid} instead of {player} in" +
+                    " enforcement.escalation.command, or run it by hand."
+            )
+            return
+        }
         val cooldownMs = esc.commandCooldownSeconds.coerceAtLeast(10L) * 1000L
         val key = "${alert.player}:${cooldownMs}"
         val now = System.currentTimeMillis()
@@ -261,6 +271,8 @@ class EnforcementService(
             }
         val coc = chainOfCustody
         if (memEntries.isEmpty() && coc == null) return
+        // Armed before the storage lookup, or the first clicks after joining would slip past it.
+        joiningProtected[player.uniqueId] = now + JOIN_GUARD_MS
         scope.launch {
             val combined = LinkedHashMap<Material, PendingRemoval>()
             for ((mat, p) in memEntries) combined[mat] = p
@@ -284,11 +296,14 @@ class EnforcementService(
                     }
                 }
             }
-            if (combined.isEmpty()) return@launch
+            if (combined.isEmpty()) {
+                joiningProtected.remove(player.uniqueId)
+                return@launch
+            }
             joiningProtected[player.uniqueId] = System.currentTimeMillis() + JOIN_GUARD_MS
             try {
                 for ((material, pending) in combined) {
-                    executeAutomatic(
+                    val result = executeAutomatic(
                         playerId = player.uniqueId,
                         playerName = player.name,
                         material = material,
@@ -297,7 +312,7 @@ class EnforcementService(
                         messageKey = pending.messageKey,
                         fromJoin = true
                     )
-                    if (coc != null) {
+                    if (coc != null && result.finished) {
                         runCatching { coc.deletePendingEnforcement(player.uniqueId, material) }
                     }
                 }
@@ -350,7 +365,7 @@ class EnforcementService(
             throw e
         } catch (e: Exception) {
             logger.warning("[Enforce] Removal failed for $playerName: ${e.message}")
-            AutoRemovalResult(0, null)
+            AutoRemovalResult(0, null, finished = false)
         }
     }
 
@@ -391,7 +406,8 @@ class EnforcementService(
                                     if (cont.isActive) cont.resume(result)
                                     return@Runnable
                                 }
-                                val effectiveWanted = resolveEffectiveRemovalAmount(player, material, initialWanted, severity)
+                                val effectiveWanted = removalAmountResolver(player, material, initialWanted, severity)
+                                    .coerceIn(0, initialWanted)
                                 if (effectiveWanted <= 0) {
                                     logger.info("[Enforce] Another plugin kept ${player.name}'s ${material.name} from being removed")
                                     if (cont.isActive) cont.resume(result)
@@ -416,6 +432,7 @@ class EnforcementService(
                                 report(player, material, outcome.removed, effectiveWanted, severity.name, taken)
                             } catch (e: Exception) {
                                 logger.warning("[Enforce] Removal failed for ${player.name}: ${e.message}")
+                                result = result.copy(finished = false)
                             } finally {
                                 settle?.end(playerId)
                             }
@@ -442,18 +459,9 @@ class EnforcementService(
                         " player went offline again. Kept queued for their next join."
                 )
             }
-            return AutoRemovalResult(0, null)
+            return AutoRemovalResult(0, null, finished = false)
         }
         return executed
-    }
-
-    private fun resolveEffectiveRemovalAmount(player: Player, material: Material, wanted: Int, severity: Severity): Int {
-        val resolver = removalAmountResolver
-        if (resolver != null) return resolver(player, material, wanted, severity).coerceIn(0, wanted)
-        if (removalAllowedCheck !== com.esmpfun.antidupe.integration.ApiEvents::removalAllowed) {
-            return if (removalAllowedCheck(player, material, wanted, severity)) wanted else 0
-        }
-        return com.esmpfun.antidupe.integration.ApiEvents.resolveRemovalAmount(player, material, wanted, severity)
     }
 
     /**

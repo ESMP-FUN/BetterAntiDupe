@@ -25,7 +25,7 @@ FOOTER = (
 
 
 def convert_inline(text: str) -> str:
-    text = text.replace("<br>", "")
+    text = re.sub(r"\s*<br>\s*", "\n", text.strip()).strip("\n")
     # Inline code -> [ICODE]...[/ICODE] (protect code contents from bold/italic conversion)
     code_tokens = []
 
@@ -69,20 +69,17 @@ def convert_markdown_to_bbcode(md: str) -> str:
             while i < len(lines):
                 raw = lines[i]
                 if "</div>" in raw:
-                    before = raw.replace("</div>", "").strip()
+                    before = convert_inline(raw.replace("</div>", ""))
                     if before:
-                        intro_lines.append(convert_inline(before))
+                        intro_lines.append(before)
                     i += 1
                     break
                 if not raw.strip():
                     intro_lines.append("")
                 else:
-                    # Keep sentences split across <br> cleanly
-                    parts = raw.split("<br>")
-                    for part in parts:
-                        c = convert_inline(part)
-                        if c:
-                            intro_lines.append(c)
+                    converted = convert_inline(raw)
+                    if converted:
+                        intro_lines.append(converted)
                 i += 1
             if intro_lines:
                 # First non-empty line is headline size 5
@@ -91,7 +88,8 @@ def convert_markdown_to_bbcode(md: str) -> str:
                     intro_lines[first_idx] = f"[SIZE=5]{intro_lines[first_idx]}[/SIZE]"
                 out.append("")
                 out.extend(intro_lines)
-        out.append(DIVIDER + "[/CENTER]")
+        # The "---" after the intro draws the divider.
+        out.append("[/CENTER]")
     else:
         raise ValueError("MODRINTH.md must begin with the banner <img> tag")
 
@@ -115,7 +113,7 @@ def convert_markdown_to_bbcode(md: str) -> str:
         hm = re.match(r"^(#{2,3})\s+(.+)$", stripped)
         if hm:
             title = convert_inline(hm.group(2))
-            if out and out[-1] != "[CENTER]" + DIVIDER + "[/CENTER]" and out[-1] != DIVIDER + "[/CENTER]":
+            if out and out[-1] != "[CENTER]" + DIVIDER + "[/CENTER]":
                 out.append("")
             out.append(f"[SIZE=6][COLOR=#3b82f6][B]{title}[/B][/COLOR][/SIZE]")
             i += 1
@@ -191,7 +189,10 @@ def convert_markdown_to_bbcode(md: str) -> str:
                 table_rows.append(cells)
                 i += 1
             # Skip header and separator rows
-            data_rows = [r for idx, r in enumerate(table_rows) if idx >= 2 and len(r) == 2]
+            data_rows = table_rows[2:]
+            for row in data_rows:
+                if len(row) != 2:
+                    raise ValueError(f"MODRINTH.md tables need exactly two columns: {row}")
             out.append("[LIST]")
             for left, right in data_rows:
                 left_clean = left.strip()
@@ -252,6 +253,8 @@ def convert_markdown_to_bbcode(md: str) -> str:
             if out and not out[-1].endswith("[/SIZE]") and not out[-1].endswith("[/LIST]") and not out[-1].endswith("[/CENTER]") and not out[-1].endswith("[/SPOILER]"):
                 out.append("")
             out.extend(para_lines)
+        else:
+            raise ValueError(f"MODRINTH.md line {i + 1} is in a form this script cannot convert: {lines[i]!r}")
 
     out.append(FOOTER)
     result = "\n".join(out) + "\n"

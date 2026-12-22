@@ -44,7 +44,7 @@ Yes. The same single jar declares `folia-supported: true` and uses Folia's regio
 
 <summary><strong>What is the difference between Paper and Spigot?</strong></summary>
 
-The same download runs on Paper, Folia, Spigot and Paper forks such as Purpur. On Paper 1.21.7 and newer, `/adp setup` opens native Dialog screens; on Spigot and older builds, it uses clickable chat buttons. On Minecraft 26.2 and newer, inspecting items inside Sulfur Cube buckets requires Paper 26.2 or newer. Spigot also lacks Paper's `config/paper-global.yml` piston and portal dupe patches, so BetterAntiDupe's own blocking guards stop those machines directly.
+The same download runs on Paper, Folia, Spigot and Paper forks such as Purpur. On Paper 1.21.7 and newer, `/adp setup` opens native Dialog screens; on Spigot and older builds, it uses clickable chat buttons. On Minecraft 26.2 and newer, inspecting items inside Sulfur Cube buckets requires Paper 26.2 build 129 or newer. Spigot also lacks Paper's `config/paper-global.yml` piston and portal dupe patches, so BetterAntiDupe's own blocking guards stop those machines directly.
 
 </details>
 
@@ -68,7 +68,7 @@ Redis and Redis-compatible servers such as Valkey, KeyDB and Dragonfly that supp
 
 <summary><strong>How do I recover from a false alarm or an accidental auto-removal?</strong></summary>
 
-Start by checking `/adp ledger history <player>` and running a quiet preview with `/adp ledger remove <player>` (without `confirm`). If the player received legitimate items, run `/adp ledger accept <player> <item> [amount]` to record them and clear the alert in one step. If it was a noisy check with no extra balance to record, run `/adp ledger clear <player>` to reset suspicion. If `auto_delete_dupes` already removed items, check `plugins/BetterAntiDupe/removed-items/` for a YAML backup of the exact removed stacks (shulker box contents included).
+Start by checking `/adp ledger history <player>` and running a quiet preview with `/adp ledger remove <player>` (without `confirm`). If the player received legitimate items, run `/adp ledger accept <player> <item> [amount]` to record them and clear the alert in one step. If it was a noisy check with no extra balance to record, run `/adp ledger clear <player>` to reset suspicion. If `auto_delete_dupes` already removed items, find the case with `/adp ledger quarantine <player>`, look inside with `/adp ledger inspect <caseId>`, and give the items back with `/adp ledger restore <caseId>` while the player is online. The cases are kept in `plugins/BetterAntiDupe/removed-items/`.
 
 </details>
 
@@ -76,7 +76,7 @@ Start by checking `/adp ledger history <player>` and running a quiet preview wit
 
 <summary><strong>My shop or crate plugin gives out tracked items. Will that cause alerts?</strong></summary>
 
-No. The plugin does not see the item being given, but the next check notices the player has items it never recorded and quietly accepts them as theirs.
+No. Items from shops, auction houses, crates, graves and kits are recognized as they arrive, get the player's mark and are added to their record. Items it does not see arrive, such as `/give`, carry no mark, and the next check quietly accepts them as theirs. See [Auction houses, shops and other plugins](../using-it/other-plugins.md).
 
 </details>
 
@@ -84,7 +84,7 @@ No. The plugin does not see the item being given, but the next check notices the
 
 <summary><strong>Does one false alarm follow a player forever?</strong></summary>
 
-No. Every alert makes the plugin a little stricter with that player, but that extra strictness halves after each full day without a new alert. Only a duper you confirm with `/adp ledger confirm` stays under close watch until you clear them.
+No. Every alert makes the plugin a little stricter with that player, but that extra strictness halves after each full day without a new alert. Only a duper you confirm with `/adp ledger confirm` stays under close watch until you clear them, or until `detection.verdict_ttl_days` runs out if you set it.
 
 </details>
 
@@ -108,7 +108,7 @@ Not without it showing. Every record is sealed to the one before it, so editing 
 
 <summary><strong>Does it ever ban anyone?</strong></summary>
 
-No. It alerts you, and only takes items back if you turn that on. If you want a punishment when **you** confirm a duper, see `on_confirm_command` on [Watch only, or take dupes back](../getting-started/watch-or-remove.md).
+Not unless you set it up. It alerts you, and only takes items back if you turn that on. To run a command when **you** confirm a duper, see `on_confirm_command`. To run one automatically, see `enforcement.escalation`. Both are on [Watch only, or take dupes back](../getting-started/watch-or-remove.md).
 
 </details>
 
@@ -124,7 +124,7 @@ Optionally. Older versions stored extra per-item data that is no longer used. Th
 
 <summary><strong>Where do I report a bug?</strong></summary>
 
-On [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe/issues). Include your server software and version, the plugin version, which storage you use (`SQLITE` or `REDIS`), and the console lines around the problem. Never paste `redis.password`, Discord/Telegram/Slack webhook URLs or tokens, or `mark-signing.key` into a public issue.
+On [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe/issues). Include your server software and version, the plugin version, which storage you use (`SQLITE` or `REDIS`), and the console lines around the problem. Never paste `redis.password`, webhook URLs or tokens, `notifications.generic.signing_secret`, or `mark-signing.key` into a public issue, and take out IP addresses.
 
 Found a dupe the plugin misses, or a way around it? Please [report it privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new) instead, so the trick does not spread before a fix is out.
 

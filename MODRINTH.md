@@ -27,7 +27,7 @@ Install it and you are protected.<br>The defaults are sensible, and nothing is e
 | | |
 |---|---|
 | **Server software** | Paper, Folia, Spigot, or a Paper fork |
-| **Minecraft** | 1.21.x and 26.x (up to 26.4 preview builds), all with the same download |
+| **Minecraft** | 1.21.x and 26.x, all with the same download (26.4 on Paper preview builds) |
 | **Java** | 21+ for `1.21.x` or 25+ for `26.x` |
 | **Anything else** | Nothing. Uses the server's built-in SQLite; Redis is optional. |
 
@@ -130,6 +130,7 @@ Every command starts with `/adp`.
 | Command | What it does |
 |---|---|
 | `/adp setup` | Guided tour of the main settings (`/adp setup continue` resumes, `chat` uses chat buttons) |
+| `/adp status` / `stats` | Summary of the plugin, and what was caught since the last start |
 | `/adp ledger status` | Mode, storage, tracked item count, chain tip, suspects and session block counts |
 | `/adp ledger balance <player>` | How many of each tracked item their record says they should have |
 | `/adp ledger suspects [page]` | Everyone currently suspected, worst first (paginated with action buttons) |
@@ -139,18 +140,21 @@ Every command starts with `/adp`.
 | `/adp ledger stash <player> [page]` | Paginated stash locations with click-to-teleport |
 | `/adp ledger export <player> [csv or json]` | Export a player's ledger history to file |
 | `/adp ledger quarantine [player]` | List saved quarantine cases |
+| `/adp ledger inspect <caseId>` | Look inside a quarantine case |
 | `/adp ledger restore <caseId>` | Return a quarantined false positive to its owner |
 | `/adp ledger remove <player> [confirm]` | Preview and take back only the extras |
 | `/adp ledger accept <player> <item> [amount]` | Record an item they earned fairly and clear its alert |
-| `/adp ledger confirm <player>` | Mark a real duper |
+| `/adp ledger confirm <player> [reason]` | Mark a real duper |
 | `/adp ledger clear <player>` | Mark a false alarm |
 | `/adp ledger verify [player]` | Check nobody has edited the records |
 | `/adp inspect` | Inspect the held item's tracking state and owner mark |
 | `/adp pause [minutes]` | Temporarily pause automatic removal |
 | `/adp resume` | Resume automatic removal |
 | `/adp fixstacks [player]` | Re-mark items so identical stacks merge again |
-| `/adp marks` | Check owner mark signing status |
-| `/adp reload` | Reload messages, alerts, removal, detection, hopper, witness and threshold settings |
+| `/adp marks` | Check owner mark signing, and replace a signing key |
+| `/adp backup [file]` | Save a copy of the records while the server runs (SQLite) |
+| `/adp diag hoppers` | See how busy your hoppers are |
+| `/adp reload` | Apply changed settings without a restart, blocking switches and item limits included |
 | `/adp test alert` | Send a test alert to chat and enabled channels |
 | `/adp update check` / `download` | Check for updates and stage the next version |
 
@@ -165,7 +169,7 @@ More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/bette
 
 ## Free and source available
 
-This release is free, with no licence key required. <br>
+This release is free, with no license key required. <br>
 The source is on [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe), and issues and pull requests are welcome.
 
 <details>
@@ -177,7 +181,7 @@ Knowing that helps me fight dupes on those versions first.
 - **Sent:** your settings, versions, and counts of dupes caught, removed and blocked.
 - **Never sent:** addresses, server names, player names, or anything from your records.
 - **Kept private.** Public numbers would help dupers pick unprotected servers.
-- **Error reports** are cleaned of passwords, tokens and ids before they leave your server.
+- **Error reports** are on by default too. When the plugin hits an error it sends the technical details, cleaned of passwords, tokens and ids first.
 
 Turn statistics off with `metrics.enabled: false`. <br>
 Turn error reporting off separately with `metrics.error_reporting: false`. <br>
@@ -197,5 +201,5 @@ More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/bette
 - **Troubleshooting**: [common problems](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/help/troubleshooting)
 - **Developer API**: [API docs](https://esmp-fun.gitbook.io/plugins/better-anti-dupe/developers/api)
 - **Source and issues**: [github.com/ESMP-FUN/BetterAntiDupe](https://github.com/ESMP-FUN/BetterAntiDupe)
-- **Security / dupe bypass reports**: [report privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new)
+- **Security / dupe bypass reports**: [report privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new), please not in a review or discussion
 - **Changelog**: [CHANGELOG.md](https://github.com/ESMP-FUN/BetterAntiDupe/blob/master/CHANGELOG.md)

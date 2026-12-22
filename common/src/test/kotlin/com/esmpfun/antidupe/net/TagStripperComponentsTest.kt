@@ -90,6 +90,16 @@ class TagStripperComponentsTest {
     private class NarrowCtorPacket(items: ArrayList<FakeItem>) {
         val items: List<FakeItem> = items
     }
+    // Extends a JDK class like Minecraft's own list does, whose fields Java keeps closed.
+    private class NonNullList(private val list: List<Any?>, private val defaultValue: Any?) : AbstractMutableList<Any?>() {
+        fun fallback() = defaultValue
+        override val size: Int get() = list.size
+        override fun get(index: Int): Any? = list[index]
+        override fun set(index: Int, element: Any?): Any? = throw UnsupportedOperationException()
+        override fun add(index: Int, element: Any?) = throw UnsupportedOperationException()
+        override fun removeAt(index: Int): Any? = throw UnsupportedOperationException()
+    }
+    private class NonNullListPacket(val items: NonNullList)
     private class FakeTagPacket(val tag: FakeCompound)
 
     private class FakeChunkPacket(val data: ClientboundLevelChunkPacketData)
@@ -104,7 +114,7 @@ class TagStripperComponentsTest {
         val rewriter = PacketGraphRewriter(
             nmsItemClass = FakeItem::class.java,
             compoundTagClass = FakeCompound::class.java,
-            targetPackets = setOf("NarrowCtorPacket"),
+            targetPackets = setOf("NarrowCtorPacket", "NonNullListPacket"),
             tagPackets = setOf("FakeTagPacket", "FakeChunkPacket"),
             unstrippedUnlessStrict = emptySet(),
             stripAll = false,
@@ -132,6 +142,13 @@ class TagStripperComponentsTest {
         assertTrue(rebuiltList !== dirtyListPacket)
         assertFalse(rebuiltList.items[0].marked)
         assertTrue(dirtyListPacket.items[0].marked)
+
+        val fallback = FakeItem("air", false)
+        val rebuiltNonNull = rewriter.rewriteOutgoing(
+            NonNullListPacket(NonNullList(listOf(FakeItem("a", true)), fallback))
+        ) as NonNullListPacket
+        assertFalse((rebuiltNonNull.items[0] as FakeItem).marked)
+        assertSame(fallback, rebuiltNonNull.items.fallback())
 
         // Nested ClientboundBundlePacket parity (using exact route name).
         val tagPacket = FakeTagPacket(FakeCompound(mutableMapOf("mark" to true, "keep" to 1)))

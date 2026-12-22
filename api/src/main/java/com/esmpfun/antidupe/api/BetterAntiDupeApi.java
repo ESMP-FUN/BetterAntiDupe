@@ -33,7 +33,9 @@ public interface BetterAntiDupeApi {
     int apiLevel();
 
     /**
-     * True when the installed BetterAntiDupe implements at least the given API level.
+     * True when the installed BetterAntiDupe implements at least the given API level. Missing on
+     * installs below level 4, where calling it throws {@link NoSuchMethodError}; compare
+     * {@link #apiLevel()} when those must work too.
      *
      * @since API level 4
      */

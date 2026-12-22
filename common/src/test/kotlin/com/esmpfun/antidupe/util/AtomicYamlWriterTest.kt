@@ -24,4 +24,18 @@ class AtomicYamlWriterTest {
         val leftovers = tempDir.toFile().list().orEmpty().filter { it.contains(".tmp.") }
         assertTrue(leftovers.isEmpty(), "Expected no leftover temp files, found: $leftovers")
     }
+
+    @Test
+    fun `a file made private stays private, and so does its backup`(@TempDir tempDir: Path) {
+        val target = File(tempDir.toFile(), "config.yml").apply { writeText("a: 1\n") }
+        val private = java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")
+        try {
+            java.nio.file.Files.setPosixFilePermissions(target.toPath(), private)
+        } catch (_: UnsupportedOperationException) {
+            return
+        }
+        AtomicYamlWriter.writeAtomic(target, "a: 2\n", backup = true)
+        assertEquals(private, java.nio.file.Files.getPosixFilePermissions(target.toPath()))
+        assertEquals(private, java.nio.file.Files.getPosixFilePermissions(File(tempDir.toFile(), "config.yml.bak").toPath()))
+    }
 }

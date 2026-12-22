@@ -129,7 +129,11 @@ class MarkSigner(
         val first = signature.indexOf(':')
         if (first <= 0) return Verdict.FORGED
         val second = signature.indexOf(':', first + 1)
-        if (second < 0) return if (acceptV1) verify(owner, signature) else Verdict.FORGED
+        if (second < 0) {
+            val verdict = verify(owner, signature)
+            // A real mark in the old format is not trusted here, but nobody faked it either.
+            return if (verdict == Verdict.VALID && !acceptV1) Verdict.RETIRED_KEY else verdict
+        }
         if (!looksSignedV2(signature, first, second)) return Verdict.FORGED
         val keyId = signature.substring(0, first)
         val matching = ring.filter { it.id == keyId }
@@ -685,6 +689,14 @@ object MarkKeyring {
         )
     }
 
+    /** Another server may have changed the shared keys since this one last read them. */
+    private suspend fun withSharedKeys(local: MarkKeyFile.Contents, storage: LedgerStorage): MarkKeyFile.Contents =
+        mergeRemoteKeyring(
+            local,
+            storage.readSharedValue(SHARED_KEYRING_NAME),
+            remoteActiveFallback = storage.readSharedValue(SHARED_NAME)
+        ).first
+
     suspend fun rotate(
         dataFolder: File,
         storage: LedgerStorage,
@@ -693,11 +705,13 @@ object MarkKeyring {
         flagUnknownKeysAsForged: Boolean = false
     ): RotateResult {
         val keyFile = MarkKeyFile(File(dataFolder, FILE_NAME))
-        val current = keyFile.load(logger)
+        val local = keyFile.load(logger)
             ?: throw IllegalStateException("$FILE_NAME is missing or unreadable")
+        val current = withSharedKeys(local, storage)
         val oldActive = current.keys.first()
         val oldId = MarkSigner.idOf(oldActive)
-        val newActive = MarkSigner.newSecret()
+        val takenIds = current.keys.mapTo(HashSet(current.retiredKeyIds)) { MarkSigner.idOf(it) }
+        val newActive = generateSequence { MarkSigner.newSecret() }.first { MarkSigner.idOf(it) !in takenIds }
         val newId = MarkSigner.idOf(newActive)
         val nowIso = Instant.now().toString()
         val nextAddedAt = LinkedHashMap(current.previousAddedAt).apply { put(oldId, nowIso) }
@@ -734,8 +748,9 @@ object MarkKeyring {
     ): RetireResult {
         val normalized = keyId.trim().lowercase()
         val keyFile = MarkKeyFile(File(dataFolder, FILE_NAME))
-        val current = keyFile.load(logger)
+        val local = keyFile.load(logger)
             ?: return RetireResult.Rejected("$FILE_NAME is missing or unreadable.")
+        val current = withSharedKeys(local, storage)
         val activeId = MarkSigner.idOf(current.keys.first())
         if (normalized == activeId) {
             return RetireResult.Rejected("Cannot retire the active signing key ($activeId). Rotate first.")

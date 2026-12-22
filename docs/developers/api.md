@@ -162,8 +162,16 @@ if (delivered > 0) {
 If you hand out a shulker box or bundle containing tracked items, pass the `ItemStack` overload (API level 4) so nested tracked contents are marked and credited automatically, or record separate grants for its tracked contents:
 
 ```java
-api.ledger().recordGrant(player.getUniqueId(), deliveredStack, "MyShop");
+ItemStack box = template.clone();
+api.ownership().strip(box);
+int slot = player.getInventory().firstEmpty();
+if (slot >= 0) {
+    api.ledger().recordGrant(player.getUniqueId(), box, "MyShop");
+    player.getInventory().setItem(slot, box);
+}
 ```
+
+The order matters. `recordGrant` marks the stack you pass in, and `addItem(...)` and `setItem(...)` store a copy. Call it **before** the item goes into the inventory, and only when you know the whole stack fits. Called afterwards, the item the player holds stays unmarked. For stackable items that may only partly fit, use the count version above.
 
 For multiple materials at once, use `api.ledger().recordGrants(player.getUniqueId(), amountsByMaterial, "MyShop")`. `source` should be a short static plugin or feature label (never raw player input or sensitive data); formatting and control codes are stripped and it is capped at 64 characters. Untracked materials and an amount of `0` are ignored.
 
@@ -243,7 +251,7 @@ This event always arrives off the main thread. Cancel it synchronously (`event.s
 
 <summary><strong>A protection gets in the way of your plugin</strong></summary>
 
-`DupeBlockedEvent` fires just before a protection stops something. Cancel it to let that one action through. Note that `getPlayer()` is `@Nullable` and is `null` for machine protections (`RAIL_DUPER`, `CARPET_DUPER`, `TNT_DUPER`, `GRAVITY_DUPER`, `STRING_DUPER`):
+`DupeBlockedEvent` fires just before a protection stops something. Cancel it to let that one action through. Note that `getPlayer()` is `@Nullable`. It is `null` for machine protections (`RAIL_DUPER`, `CARPET_DUPER`, `TNT_DUPER`, `GRAVITY_DUPER`, `STRING_DUPER`), and can be `null` for `REVERTED_PLACEMENT` and `CONTAINER_DESYNC`:
 
 ```java
 import com.esmpfun.antidupe.api.event.DupeBlockedEvent;
@@ -266,7 +274,7 @@ public void onBlocked(DupeBlockedEvent event) {
 
 <summary><strong>You want to stop automatic removal for a player</strong></summary>
 
-With `auto_delete_dupes` on, `DupeRemovalEvent` fires on the player's owning thread just before duped items are taken. Cancel it to leave the items where they are:
+With `auto_delete_dupes: true` and `shadow_mode: false`, `DupeRemovalEvent` fires on the player's owning thread just before duped items are taken. Cancel it to leave the items where they are:
 
 ```java
 import com.esmpfun.antidupe.api.event.DupeRemovalEvent;
@@ -288,25 +296,27 @@ public void onRemoval(DupeRemovalEvent event) {
 | Event | Thread | Cancellation effect | Key getters |
 | --- | --- | --- | --- |
 | `DupeAlertEvent` | Always async (background worker thread) | Drops alert, webhook, and automatic removal | `getPlayerId()`, `getPlayerName()`, `getMaterial()` (`Material.AIR` when non-item), `getKind()`, `getSeverity()`, `getExcess()`, `getDetails()`, `isAfterUncleanShutdown()` |
-| `DupeBlockedEvent` | Paper/Spigot: main thread. Folia: location's region thread for machine guards; player's entity thread for `HIDDEN_MENU`, `DISCONNECT`, and teleport/world-change `CONTAINER_DESYNC` | Lets that one blocked action through | `getProtection()`, `@Nullable getPlayer()`, `getLocation()` (defensive copy), `getMaterial()` (level 4), `getDetail()` (level 4) |
+| `DupeBlockedEvent` | Paper/Spigot: main thread. Folia: location's region thread for machine guards and `REVERTED_PLACEMENT`; player's entity thread for `HIDDEN_MENU`, `DISCONNECT`, and `CONTAINER_DESYNC` | Lets that one blocked action through | `getProtection()`, `@Nullable getPlayer()`, `getLocation()` (defensive copy), `getMaterial()` (level 4), `getDetail()` (level 4) |
 | `DupeRemovalEvent` | Player's owning thread (main thread outside Folia; entity thread on Folia) | Skips automatic removal for that player/material (or adjusts amount with `setAmount(int)`) | `getPlayer()`, `getMaterial()`, `getAmount()`, `getOriginalAmount()` (level 4), `setAmount(int)` (level 4), `getSeverity()` |
 
 For `CONTAINER_DESYNC` on Folia, `event.getLocation()` may belong to a different region or world. Check `Bukkit.isOwnedByCurrentRegion(event.getLocation())` before reading blocks there.
 
 ## Trust boundaries and thread safety
 
-* **ServicesManager trust boundary:** any installed Bukkit plugin runs inside the same trusted server process and can call `BetterAntiDupeProvider.find()` with no per-plugin ACL. Treat `recordGrant`, `strip`, and event cancellations as privileged actions.
+* **ServicesManager trust boundary:** any installed Bukkit plugin runs inside the same trusted server process and can call `BetterAntiDupeProvider.find()` with no per-plugin ACL. Treat every `record...` method, `strip`, and event cancellations as privileged actions.
 * **Delivered-quantity rule:** `recordGrant(...)` should only be called with the exact amount that actually entered the player's inventory. Over-granting inflates their expected balance and can hide future dupes.
-* **In-place mutation and owning thread:** `ownership().strip(stack)` modifies `stack` directly, so always clone live player items first. `recordRemoval(...)` and all `ownership()` methods read `ItemMeta` and nested containers synchronously on the calling thread; pass live inventory stacks only from their owning thread (main thread on Paper/Spigot, entity or region thread on Folia), or clone them on that thread first.
+* **In-place mutation and owning thread:** `ownership().strip(stack)`, `recordGrant(UUID, ItemStack, String)` and `recordTransfer(...)` modify the stacks you pass. Never `strip` a live player item, clone it first. `recordRemoval(...)` and all `ownership()` methods read `ItemMeta` and nested containers synchronously on the calling thread; pass live inventory stacks only from their owning thread (main thread on Paper/Spigot, entity or region thread on Folia), or clone them on that thread first.
 * **Async alert handling:** `DupeAlertEvent` always runs off the main and region threads. Never touch Bukkit worlds, entities or inventories directly inside `onAlert`. Decide whether to call `event.setCancelled(true)` synchronously before scheduling follow-up work, because cancellation is read as soon as the event returns. To hop back onto a thread for world changes, use `Bukkit.getScheduler().runTask(...)` on Paper/Spigot, or `player.getScheduler().run(...)` / `Bukkit.getRegionScheduler().execute(...)` on Folia.
 
 ## API reference
 
+Before calling anything marked with a level, check `api.apiLevel() >= 4` (or the level it names). That works on every version. `supports(int)` itself only exists since level 4, so on an older install calling it throws `NoSuchMethodError`.
+
 * **`BetterAntiDupeProvider`**: `find()` (returns `Optional<BetterAntiDupeApi>`), `get()` (throws if absent), `isAvailable()`. Call `find()` when needed or refresh on `ServiceRegisterEvent` / `ServiceUnregisterEvent` instead of caching across reloads.
-* **`BetterAntiDupeApi`**: `API_LEVEL` (currently `4`), `API_LEVEL_1` through `API_LEVEL_4`, `apiLevel()`, `supports(int)` (runtime capability check), `pluginVersion()`, `isTracking()`, `ledger()`, `ownership()`, `suspects()`. See `com.esmpfun.antidupe.api` Javadoc (`package-info.java`) for the full stability and deprecation policy.
+* **`BetterAntiDupeApi`**: `API_LEVEL` (currently `4`), `API_LEVEL_1` through `API_LEVEL_4`, `apiLevel()`, `supports(int)` (level 4), `pluginVersion()`, `isTracking()`, `ledger()`, `ownership()`, `suspects()`. See `com.esmpfun.antidupe.api` Javadoc (`package-info.java`) for the full stability and deprecation policy.
 * **`ItemLedger`**:
   * `isTracked(Material)` and `trackedMaterials()` (unmodifiable snapshot)
-  * `recordGrant(UUID, Material, int, String)`, `recordGrant(UUID, ItemStack, String)` (level 4, deep-marks tracked items), `recordGrants(UUID, Map<Material, Integer>, String)` (level 4)
+  * `recordGrant(UUID, Material, int, String)`, `recordGrant(UUID, @Nullable ItemStack, String)` (level 4, deep-marks tracked items), `recordGrants(UUID, Map<Material, Integer>, String)` (level 4)
   * `recordRemoval(UUID, Collection<@Nullable ItemStack>, String)` and `recordRemoval(UUID, Material, int, String)` (level 4)
   * `recordTransfer(UUID, UUID, Collection<@Nullable ItemStack>, String)` (level 4, debit sender, re-mark stacks, credit recipient)
   * `balance(UUID, Material)` and `balances(UUID)` (unmodifiable snapshot), returning `CompletableFuture`s that complete off the main thread

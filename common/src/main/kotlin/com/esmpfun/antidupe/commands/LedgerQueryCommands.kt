@@ -9,16 +9,23 @@ import com.esmpfun.antidupe.util.Messages
 import org.bukkit.Bukkit
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.World
 import org.bukkit.command.CommandSender
 import org.bukkit.entity.Player
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.floor
 
 internal class LedgerQueryCommands(private val support: CommandSupport) {
 
     companion object {
         private const val MAX_WORLD_COORD = 30_000_000.0
+        private const val MAX_PAGE = 100_000
+        private val SHOWN_NOTE_PREFIXES = listOf(
+            "PLUGIN_DELIVERY", "PLUGIN_RETURN", "PLUGIN_SALE", "SYSTEM_GRANT:", "SYSTEM_REMOVAL:",
+            "ENFORCED_REMOVAL:", "WASHED_SURPLUS_ALERT:", "AUTOMATED_", "quarantine"
+        )
     }
 
     private val fullVerifyRunning = AtomicBoolean(false)
@@ -53,7 +60,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                     if (arg2AsPage != null && args.size == 3) {
                         ledgerHistory(sender, coc, args[1], filterRaw = null, page = arg2AsPage)
                     } else {
-                        val page = args.getOrNull(3)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                        val page = args.getOrNull(3)?.toIntOrNull()?.coerceIn(1, MAX_PAGE) ?: 1
                         ledgerHistory(sender, coc, args[1], filterRaw = arg2, page = page)
                     }
                 }
@@ -82,7 +89,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
             name = "suspects",
             permission = "antidupe.ledger.view",
             execute = { sender, coc, args ->
-                val page = args.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                val page = args.getOrNull(1)?.toIntOrNull()?.coerceIn(1, MAX_PAGE) ?: 1
                 ledgerSuspects(sender, coc, page)
             }
         ),
@@ -92,7 +99,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
             execute = { sender, coc, args ->
                 if (args.size < 2) support.usage(sender, "/adp ledger stash <player> [page]")
                 else {
-                    val page = args.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    val page = args.getOrNull(2)?.toIntOrNull()?.coerceIn(1, MAX_PAGE) ?: 1
                     ledgerStash(sender, coc, args[1], page)
                 }
             },
@@ -338,10 +345,11 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                         val note = entry.metadata.notes.orEmpty().lowercase()
                         val action = entry.action.name.lowercase()
                         when (filter) {
-                            "plugin" -> note.contains("plugin") || note.contains("source=") || note.contains("via=") || note.contains("system_grant:")
+                            "plugin" -> note.contains("plugin") || note.contains("system_grant:") || note.contains("system_removal:")
                             "grant" -> note.contains("system_grant") || action == "admin_give"
                             "container" -> action.startsWith("container_") || action.startsWith("frame_") || action.startsWith("entity_")
-                            "hopper" -> action == "hopper_transfer" || note.contains("hopper")
+                            "hopper" -> note.startsWith("automated_") || note.contains("hopper") ||
+                                entry.metadata.containerType.equals("HOPPER", ignoreCase = true)
                             "creative" -> action == "left_creative"
                             "reconcile" -> action == "reconcile"
                             "dupe" -> note.contains("enforced_removal") || note.contains("washed_surplus") || action == "reconcile"
@@ -364,7 +372,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                         else Messages.msgFor(sender, "commands.history.qty-loss", "n" to entry.quantity)
                         val witness = entry.metadata.witnessCount
                             ?.let { Messages.msgFor(sender, "commands.history.witness-suffix", "count" to it) } ?: ""
-                        val attribution = entry.metadata.notes?.takeIf { it.isNotBlank() && (it.contains("source=") || it.contains("via=") || it.startsWith("SYSTEM_GRANT:") || it.startsWith("ENFORCED_REMOVAL:") || it.startsWith("quarantine")) }
+                        val attribution = entry.metadata.notes?.takeIf { note -> SHOWN_NOTE_PREFIXES.any { note.startsWith(it) } }
                             ?.let { Messages.msgFor(sender, "commands.history.attribution", "note" to it.take(64)) } ?: ""
                         sender.sendMessage(Messages.msgFor(sender, "commands.history.line",
                             "time" to time, "action" to support.actionLabel(sender, entry.action), "qty" to qty,
@@ -727,22 +735,47 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
             })
         }
         support.scheduler.runForEntity(player, Runnable {
-            val loc = Location(world, x + 0.5, y, z + 0.5, player.location.yaw, player.location.pitch)
-            try {
-                val future: CompletableFuture<Boolean>? =
-                    player.teleportAsync(loc)  // Paper only, and safe from any thread
-                if (future != null) {
-                    future.whenComplete { ok, err -> reportResult(err == null && ok == true) }
-                } else {
-                    reportResult(false)
-                }
-            } catch (_: NoSuchMethodError) {
-                reportResult(runCatching { player.teleport(loc) }.getOrDefault(false))
-            } catch (e: Exception) {
-                support.plugin.logger.warning("[Ledger] Teleport failed for ${player.name}: ${e.message}")
+            val view = player.location
+            support.scheduler.runAtLocation(Location(world, x, y, z), Runnable {
+                val spot = findStandingSpot(world, floor(x).toInt(), floor(y).toInt(), floor(z).toInt())
+                spot.yaw = view.yaw
+                spot.pitch = view.pitch
+                support.scheduler.runForEntity(player, Runnable { teleportTo(player, spot, ::reportResult) })
+            })
+        })
+    }
+
+    /** Next to or on top of the target, because the coordinates are usually those of a solid chest. */
+    private fun findStandingSpot(world: World, x: Int, y: Int, z: Int): Location {
+        fun open(bx: Int, by: Int, bz: Int) = world.getBlockAt(bx, by, bz).let { it.isPassable && !it.isLiquid }
+        fun fits(bx: Int, by: Int, bz: Int) = by >= world.minHeight && open(bx, by, bz) && open(bx, by + 1, bz)
+        fun at(bx: Int, by: Int, bz: Int) = Location(world, bx + 0.5, by.toDouble(), bz + 0.5)
+        if (fits(x, y, z)) return at(x, y, z)
+        if (fits(x, y + 1, z)) return at(x, y + 1, z)
+        for ((dx, dz) in listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)) {
+            // Stay inside the chunk, which on Folia is the part this thread may read.
+            if ((x + dx) shr 4 != x shr 4 || (z + dz) shr 4 != z shr 4) continue
+            if (fits(x + dx, y, z + dz) && !open(x + dx, y - 1, z + dz)) return at(x + dx, y, z + dz)
+        }
+        for (by in (y + 2)..world.maxHeight) if (fits(x, by, z)) return at(x, by, z)
+        return at(x, world.maxHeight, z)
+    }
+
+    private fun teleportTo(player: Player, loc: Location, reportResult: (Boolean) -> Unit) {
+        try {
+            val future: CompletableFuture<Boolean>? =
+                player.teleportAsync(loc)  // Paper only, and safe from any thread
+            if (future != null) {
+                future.whenComplete { ok, err -> reportResult(err == null && ok == true) }
+            } else {
                 reportResult(false)
             }
-        })
+        } catch (_: NoSuchMethodError) {
+            reportResult(runCatching { player.teleport(loc) }.getOrDefault(false))
+        } catch (e: Exception) {
+            support.plugin.logger.warning("[Ledger] Teleport failed for ${player.name}: ${e.message}")
+            reportResult(false)
+        }
     }
 
     private fun parseContainerCoords(loc: String?): Coords? {
@@ -759,7 +792,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
         val x = entry.metadata.x ?: return null
         val y = entry.metadata.y ?: return null
         val z = entry.metadata.z ?: return null
-        return Coords(w, x.toInt(), y.toInt(), z.toInt())
+        return Coords(w, floor(x).toInt(), floor(y).toInt(), floor(z).toInt())
     }
 
     private fun ledgerTrust(sender: CommandSender, coc: ChainOfCustody, playerName: String) {

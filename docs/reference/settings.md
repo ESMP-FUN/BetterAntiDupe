@@ -2,7 +2,7 @@
 
 `config.yml` explains every setting right above its line, and opens with a short menu so you can jump to the part you need. This page lists the ones people change most.
 
-After editing, run `/adp reload`. Messages, language, alerts, removal settings, blocking switches, `detection.*`, hopper tuning, `ledger.witness.*`, `ledger.reconciliation` triggers (`cooldown_ms`, `on_pickup`, `on_inventory_close`, `on_join`), `setup.*`, `console_log_level`, `observability.*`, and `materials.yml` `alert_thresholds`/`tmar_limits` apply straight away. For anything else, the reload tells you which of your changes still need a restart.
+After editing, run `/adp reload`. Messages, language, alerts, removal settings, blocking switches, `detection.*`, hopper tuning, `ledger.witness.*`, `ledger.reconciliation` triggers (`cooldown_ms`, `on_pickup`, `on_inventory_close`, `on_join`), `hidden_menu.*`, `leaving_creative_mode`, `block_collect_to_cursor`, `on_confirm_command`, `setup.*`, `console_log_level`, `observability.*`, and `materials.yml` `alert_thresholds`/`tmar_limits` apply straight away. For anything else, the reload tells you which of your changes still need a restart.
 
 {% hint style="info" %}
 **Searching this page?** Your browser's Ctrl+F cannot see inside closed sections. Use the search bar at the top of the docs (or Ctrl+K) instead.
@@ -314,7 +314,7 @@ NBT is the extra data Minecraft stores on an item, such as its enchantments or c
 
 The strict version of the setting above: hide **every** plugin's hidden item data from players' games, not just this plugin's mark. Strict mode pauses automatically while a player is in Creative mode so their client cannot overwrite other plugins' item data on the server.
 
-Off by default, because resource packs that change an item's look based on that data, and client mods that sort or price items, will see those items as plain. To keep other plugins working, list their names:
+Off by default, because resource packs that change an item's look based on that data, and client mods that sort or price items, will see those items as plain. To keep other plugins working, list the short name each one puts in front of its item data, in lowercase. That is usually the plugin's name, but not always:
 
 ```yaml
 strip_whitelist: ["itemsadder", "mmoitems"]
@@ -424,7 +424,7 @@ Restart the server after changing these settings. Two plugins need a setting of 
 
 ### What to back up together
 
-Stop the server first so SQLite finishes writing, then back up these files from `plugins/BetterAntiDupe/` together:
+Stop the server first so SQLite finishes writing, then back up these files from `plugins/BetterAntiDupe/` together. To copy the records while the server runs, use `/adp backup`. It saves `ledger.db` into `backups/` and nothing else, so copy the other files yourself:
 
 * `ledger.db` (plus `ledger.db-wal` and `ledger.db-shm` if present)
 * `mark-signing.key`
@@ -432,16 +432,18 @@ Stop the server first so SQLite finishes writing, then back up these files from 
 * `confirmed-dupers.txt` (if present)
 * `config.yml` and `materials.yml`
 
-Never paste `mark-signing.key` or `config.yml` containing passwords or webhook URLs into public tickets or git repositories.
+Keep the copies somewhere private. Never paste `mark-signing.key`, or a `config.yml` with passwords, webhook URLs or `notifications.generic.signing_secret` in it, into public tickets or git repositories.
 
 ### Rotating `mark-signing.key`
+
+The easy way is `/adp marks rotate confirm`. It makes a new key, keeps the old one for checking older items, and tells your other servers over Redis. When the old key must stop counting, run `/adp marks retire <keyId> confirm`. The steps below do the same by hand.
 
 Owner marks support multiple keys in `plugins/BetterAntiDupe/mark-signing.key`: the first `key=` line signs new marks, and any `previous=` lines continue verifying older marks and automatically re-signing them as players move them.
 
 1. Generate a new 32-byte Base64 secret (for example, `openssl rand -base64 32`).
 2. Stop the server (on a Redis network, stop every server sharing that Redis).
 3. Open `plugins/BetterAntiDupe/mark-signing.key`, change the existing `key=...` line to `previous=...`, and add the new `key=...` line above it. Keep file permissions owner-only (`chmod 600`).
-4. **If using Redis:** delete the shared key entry (`ledger:secret:mark-signing-key`, or `<key_prefix>:ledger:secret:mark-signing-key` if you set `redis.key_prefix`) while all servers are stopped, then copy the updated `mark-signing.key` to every server over SFTP or SCP (`chmod 600`).
+4. **If using Redis:** delete both shared key entries, `ledger:secret:mark-signing-key` and `ledger:secret:mark-signing-keyring`, while all servers are stopped (with `redis.key_prefix` set, both names start with `<key_prefix>:`). If you leave the second one, the servers take the old key back from it. Then then copy the updated `mark-signing.key` to every server over SFTP or SCP (`chmod 600`).
 5. Start the server(s). Run `/adp marks` to confirm the new key ID is active and older keys are listed as previous.
 6. After a few weeks, once old items have been re-signed, you may remove the `previous=` line on the next restart.
 
@@ -484,11 +486,11 @@ How much the plugin writes to your console: `CRITICAL`, `ERROR`, `WARNING`, `INF
 
 **Defaults:** `notify` and `6`
 
-Controls automatic update checks against Modrinth (falling back to GitHub Releases). Modes:
+Controls automatic update checks against Modrinth (falling back to GitHub Releases). In every mode except `off` the plugin also asks `api.esmp.fun` whether a newer Better Anti-Dupe Plus, the paid edition, exists. It only shows a notice and never downloads Plus. `/adp update plus ignore <version>` hides that notice until the next Plus release. Modes:
 
 * `notify`: tell admins in game and in the console when a newer release exists.
 * `check-only`: only check when an admin runs `/adp update check`.
-* `download`: notify and allow `/adp update download`.
+* `download`: the same as `notify`. In both, `/adp update download` fetches the new version.
 * `auto-stage`: download and stage new releases automatically for the next restart. Downloads are verified against the release hash provided by Modrinth or GitHub, not a separate pinned signature, so only enable this if you accept unattended updates under that trust model.
 * `off`: disable all update checks (for offline or air-gapped servers).
 

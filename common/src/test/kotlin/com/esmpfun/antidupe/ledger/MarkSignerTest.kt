@@ -158,7 +158,11 @@ class MarkSignerTest {
         val secret = MarkSigner.newSecret()
         val v1Sig = MarkSigner(listOf(secret)).sign(alice)
         val strict = MarkSigner(listOf(secret), acceptV1 = false)
-        assertEquals(MarkSigner.Verdict.FORGED, strict.verify(alice, Material.DIAMOND_BLOCK, v1Sig))
+        // Not trusted, but a mark this server really made is not a fake one.
+        assertEquals(MarkSigner.Verdict.RETIRED_KEY, strict.verify(alice, Material.DIAMOND_BLOCK, v1Sig))
+        assertEquals(MarkSigner.Verdict.FORGED, strict.verify(bob, Material.DIAMOND_BLOCK, v1Sig))
+        val otherServer = MarkSigner(listOf(MarkSigner.newSecret())).sign(alice)
+        assertEquals(MarkSigner.Verdict.OTHER_KEY, strict.verify(alice, Material.DIAMOND_BLOCK, otherServer))
         assertFalse(strict.hasMatchingKeyId(v1Sig))
 
         val fresh = MarkKeyring.load(Files.createTempDirectory("fresh-v1").toFile(), MemoryLedgerStorage(logger), logger)
@@ -401,5 +405,27 @@ class MarkSignerTest {
         val hints = OwnershipManager.evaluateReadinessGuidance(unknownDiag)
         assertTrue(hints.any { it.contains("abcd") })
         assertTrue(hints.any { it.contains("retired key") })
+    }
+
+    @Test
+    fun `changing keys on a server that missed an update keeps the keys other servers added`() = runBlocking {
+        val shared = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val dirA = Files.createTempDirectory("stale-a").toFile()
+        val dirB = Files.createTempDirectory("stale-b").toFile()
+        val storageA = MemoryLedgerStorage(logger, shared)
+        val storageB = MemoryLedgerStorage(logger, shared)
+        val first = MarkKeyring.load(dirA, storageA, logger).signer.currentKeyId
+        MarkKeyring.load(dirB, storageB, logger)
+
+        val fromA = MarkKeyring.rotate(dirA, storageA, logger)
+        // B still has only the first key on disk.
+        val fromB = MarkKeyring.rotate(dirB, storageB, logger)
+        val sigA = fromA.signer.sign(alice, Material.DIAMOND_BLOCK)
+        assertEquals(MarkSigner.Verdict.VALID, fromB.signer.verify(alice, Material.DIAMOND_BLOCK, sigA))
+
+        assertTrue(MarkKeyring.retire(dirA, storageA, logger, first) is MarkKeyring.RetireResult.Retired)
+        val again = MarkKeyring.load(dirA, storageA, logger)
+        assertEquals(fromB.newKeyId, again.signer.currentKeyId)
+        assertTrue(first in again.signer.retiredIds)
     }
 }

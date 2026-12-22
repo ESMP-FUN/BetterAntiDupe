@@ -827,4 +827,37 @@ class LedgerHandlersTest {
             h.close()
         }
     }
+
+    @Test
+    fun `quitting before a put is verified still settles it once`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            slots[0] = FakeStack(Material.DIAMOND_BLOCK, 1)
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            var accepted = true
+            var confirmed = 0
+            fun put() = h.core.sideDiffCoordinator.scheduleVerifiedPut(
+                player, setOf(Material.DIAMOND_BLOCK), targetLocation = h.loc,
+                verify = { accepted }, onConfirmed = { _, _, _ -> confirmed++ }
+            )
+            put()
+            assertTrue(h.settle.isSettling(alice))
+            h.core.sideDiffCoordinator.flushAll(player, fromQuit = true)
+            assertEquals(1, confirmed)
+            assertFalse(h.settle.isSettling(alice))
+            h.backend.runAllLater()
+            assertEquals(1, confirmed)
+            assertFalse(h.settle.isSettling(alice))
+
+            accepted = false
+            put()
+            h.core.sideDiffCoordinator.flushAll(player, fromQuit = true)
+            assertEquals(1, confirmed)
+            assertFalse(h.settle.isSettling(alice))
+        } finally {
+            h.close()
+        }
+    }
 }

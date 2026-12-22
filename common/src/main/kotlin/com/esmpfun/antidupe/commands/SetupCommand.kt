@@ -234,7 +234,10 @@ class SetupCommand(
             for (name in REQUIRED_DIALOG_CLASSES.drop(1)) {
                 Class.forName(name)
             }
-            Player::class.java.getMethod("showDialog", dialogClass)
+            // Declared for Adventure's DialogLike, which Paper's Dialog implements.
+            if (Player::class.java.methods.none { m ->
+                    m.name == "showDialog" && m.parameterCount == 1 && m.parameterTypes[0].isAssignableFrom(dialogClass)
+                }) return null
             val tourClass = Class.forName("com.esmpfun.antidupe.setup.SetupTourDialog")
             val ctor = tourClass.getConstructor(PlatformScheduler::class.java, SetupController::class.java)
             ctor.newInstance(scheduler, controller) as SetupTour

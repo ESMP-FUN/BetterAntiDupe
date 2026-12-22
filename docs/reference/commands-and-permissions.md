@@ -55,6 +55,8 @@ Not sure how these fit together? [When an alert comes in](../using-it/when-an-al
 | `/adp update check`      | `antidupe.admin.update`| Check for newer Core and Better Anti-Dupe Plus releases |
 | `/adp update download`   | `antidupe.admin.update`| Download the Core update, ready for the next restart |
 | `/adp update [plus] ignore <version>` | `antidupe.admin.update`| Hide notifications for a specific Core or Plus version until a newer release |
+| `/adp update [plus] unignore <version>` | `antidupe.admin.update`| Show notifications for that version again |
+| `/adp update plus [check\|status]` | `antidupe.admin.update`| Only check or show Better Anti-Dupe Plus |
 | `/adp update restore`    | `antidupe.admin.update`| Go back to the version you had before |
 | `/adp update status`     | `antidupe.admin.update`| Show the current Core and Better Anti-Dupe Plus update state |
 
@@ -63,20 +65,20 @@ Not sure how these fit together? [When an alert comes in](../using-it/when-an-al
 | Permission                | Default | What it does |
 | ------------------------- | ------- | ------------ |
 | `antidupe.alerts`         | op      | See dupe alerts in chat. No commands. |
-| `antidupe.ledger.view`    | op      | Read-only ledger commands (`status`, `balance`, `history`, `witness`, `suspects`, `stash`, `trust`, `help`) and alert buttons |
-| `antidupe.ledger.manage`  | op      | Ledger actions (`reconcile`, `confirm`, `clear`, `accept`) |
-| `antidupe.ledger.remove`  | op      | Preview and remove surplus items from online players (`/adp ledger remove`) |
+| `antidupe.ledger.view`    | op      | Read-only ledger commands (`status`, `balance`, `history`, `witness`, `suspects`, `stash`, `trust`, `quarantine`, `inspect`, `export`), plus `/adp status`, `/adp stats`, `/adp inspect`, `/adp diag hoppers` and alert buttons |
+| `antidupe.ledger.manage`  | op      | Ledger actions (`reconcile`, `audit`, `confirm`, `clear`, `accept`) |
+| `antidupe.ledger.remove`  | op      | Preview and remove surplus items from online players (`/adp ledger remove`), and give removed items back (`/adp ledger restore`) |
 | `antidupe.ledger.verify`  | op      | Verify ledger hash-chain integrity (`/adp ledger verify [player]`) |
 | `antidupe.ledger.tp`      | op      | Teleport to stash coordinates from clickable links (`/adp ledger tp`) |
 | `antidupe.ledger`         | op      | All five ledger permissions above |
 | `antidupe.admin.setup`    | op      | Only `/adp setup`, and the reminder about it when joining |
-| `antidupe.admin.update`   | op      | Only `/adp update` (check, download, restore, status) |
-| `antidupe.admin`          | op      | Everything above, plus `/adp reload`, `/adp marks`, `/adp fixstacks` and `/adp test` |
+| `antidupe.admin.update`   | op      | Only `/adp update` (check, download, ignore, unignore, restore, status, plus) |
+| `antidupe.admin`          | op      | Everything above, plus `/adp reload`, `/adp marks`, `/adp fixstacks`, `/adp backup`, `/adp pause`, `/adp resume` and `/adp test` |
 | `antidupe.witness.exempt` | nobody  | Never counted as someone who saw a player gain something. Give it to vanished staff. |
 | `antidupe.tag.view`       | nobody  | See the plugin's hidden mark on items in your own game. Changes apply within a few seconds without relogging. For troubleshooting. |
 
 {% hint style="warning" %}
-**`antidupe.ledger` is not read-only.** It allows removing items even in shadow mode (`remove ... confirm`), modifying records and clearing alerts (`accept` / `clear`), triggering your console `on_confirm_command` (`confirm`), and teleporting to any valid world and coordinates (`tp`). Likewise, `antidupe.admin` allows changing live enforcement settings (`/adp setup`) and downloading/staging plugin jars (`/adp update`). Reserve full `antidupe.ledger` and `antidupe.admin` for trusted senior staff and server owners.
+**`antidupe.ledger` is not read-only.** It allows removing items even in shadow mode (`remove ... confirm`), giving removed items back (`restore`), modifying records and clearing alerts (`accept` / `clear`), triggering your console `on_confirm_command` (`confirm`), and teleporting to any valid world and coordinates (`tp`). Likewise, `antidupe.admin` allows changing live enforcement settings (`/adp setup`), downloading plugin jars (`/adp update`), pausing automatic removal (`/adp pause`), changing the signing keys (`/adp marks`) and adding unmarked items to a player's record (`/adp fixstacks`). Reserve full `antidupe.ledger` and `antidupe.admin` for trusted senior staff and server owners.
 {% endhint %}
 
 {% hint style="info" %}

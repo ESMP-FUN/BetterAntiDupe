@@ -118,4 +118,17 @@ class PlaceNestedAccountingTest {
         assertEquals(mapOf((alice to Material.DIAMOND_BLOCK) to 2), result.stockOut)
         assertEquals(mapOf((Material.SHULKER_BOX to Material.DIAMOND_BLOCK) to 2), result.debitsByOuterAndMaterial)
     }
+
+    @Test
+    fun `a box that came back does not use up the slot of one that really left`() {
+        val reverted = PlacedNestedSpec(Material.SHULKER_BOX, true, mapOf((alice to Material.BEACON) to 1))
+        val placed = PlacedNestedSpec(Material.SHULKER_BOX, true, mapOf((alice to Material.DIAMOND_BLOCK) to 5))
+        val result = PlaceNestedAccounting.settle(
+            listOf(reverted, placed),
+            totalDecrease = mutableMapOf(Material.SHULKER_BOX to 1),
+            remainingDebit = mutableMapOf(Material.DIAMOND_BLOCK to 5),
+            remainingOwnerDecrease = mutableMapOf((alice to Material.DIAMOND_BLOCK) to 5)
+        )
+        assertEquals(mapOf((alice to Material.DIAMOND_BLOCK) to 5), result.stockOut)
+    }
 }

@@ -47,6 +47,8 @@ internal class SideDiffCoordinator(private val core: LedgerFlowCore) {
         val creative: Boolean,
         val creativePolicy: CreativePolicy,
         val onConfirmed: (player: Player, pre: InventoryFlowHelper.SideSnapshot, window: LedgerFlowCore.SideWindow) -> Unit,
+        /** Verifies right away when the player quits first; false where this thread may not look. */
+        val verifyOnQuit: () -> Boolean = { false },
     ) : LedgerFlowCore.SideWindow() {
         @Volatile var settled = false
         override fun acceptsMaterial(material: Material): Boolean = material in trackedMats
@@ -218,7 +220,14 @@ internal class SideDiffCoordinator(private val core: LedgerFlowCore) {
         val id = player.uniqueId
         val preSnap = core.snapshotSide(player, trackedMats)
         val creative = player.gameMode == GameMode.CREATIVE
-        val pending = PendingVerifiedPut(id, trackedMats, preSnap, creative, creativePolicy, onConfirmed)
+        val pending = PendingVerifiedPut(id, trackedMats, preSnap, creative, creativePolicy, onConfirmed, verifyOnQuit = {
+            val reachable = when {
+                targetLocation != null -> core.scheduler.isOwnedByCurrentRegion(targetLocation)
+                targetEntity != null -> core.scheduler.isOwnedByCurrentRegion(targetEntity)
+                else -> true
+            }
+            reachable && verify()
+        })
         pendingVerifiedPuts.compute(id) { _, set -> (set ?: ConcurrentHashMap.newKeySet()).also { it.add(pending) } }
         core.openWindow(id, pending)
         core.settle.begin(id)
@@ -237,8 +246,8 @@ internal class SideDiffCoordinator(private val core: LedgerFlowCore) {
                 if (pending.settled) return@Runnable
                 if (!verify()) return@Runnable
                 val finish = Runnable {
+                    if (pending.settled) return@Runnable
                     try {
-                        if (pending.settled) return@Runnable
                         pending.settled = true
                         pendingVerifiedPuts.computeIfPresent(id) { _, set -> set.remove(pending); if (set.isEmpty()) null else set }
                         core.closeWindow(id, pending)
@@ -314,18 +323,23 @@ internal class SideDiffCoordinator(private val core: LedgerFlowCore) {
         }
     }
 
+    private fun settleVerifiedPutOnQuit(player: Player, pending: PendingVerifiedPut) {
+        if (pending.settled) return
+        pending.settled = true
+        core.closeWindow(pending.playerId, pending)
+        try {
+            if (runCatching(pending.verifyOnQuit).getOrDefault(false)) {
+                pending.onConfirmed(player, pending.preSnap, pending)
+            }
+        } finally {
+            core.settle.end(pending.playerId)
+        }
+    }
+
     fun flushAll(player: Player, fromQuit: Boolean) {
         val id = player.uniqueId
         pendingSides[id]?.let { settleSideDiffNow(player, it, fromQuit = fromQuit) }
         pendingCloseSpills[id]?.toList()?.forEach { settleCloseSpillNow(player, it, fromQuit = fromQuit) }
-        // Verified puts wait on external world/entity verification; close their windows cleanly on quit.
-        if (fromQuit) {
-            pendingVerifiedPuts.remove(id)?.forEach { pending ->
-                if (!pending.settled) {
-                    pending.settled = true
-                    core.closeWindow(id, pending)
-                }
-            }
-        }
+        if (fromQuit) pendingVerifiedPuts.remove(id)?.forEach { settleVerifiedPutOnQuit(player, it) }
     }
 }

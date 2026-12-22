@@ -7,6 +7,7 @@ import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.util.Messages
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -120,6 +121,15 @@ class AlertNotifier internal constructor(
     private val digestLock = Any()
     private val digestBuffer = ArrayList<DigestItem>()
     private var digestFlushScheduled = false
+    private var digestTimer: Job? = null
+    @Volatile private var shuttingDown = false
+
+    /** Sends what the digest still holds and stops collecting. Call while the scope still runs. */
+    fun flushForShutdown() {
+        shuttingDown = true
+        synchronized(digestLock) { digestTimer?.cancel() }
+        flushDigestNow()
+    }
 
     override fun close() {
         flushDigestNow()
@@ -157,7 +167,7 @@ class AlertNotifier internal constructor(
         if (!allowed) return
         maybeCleanupRateMap(now)
 
-        if (digestWindowMs > 0L) {
+        if (digestWindowMs > 0L && !shuttingDown) {
             enqueueDigest(DigestItem(alert, suppressedCount))
         } else {
             scope.launch { sendAll(alert, suppressedCount = suppressedCount, isTest = false) }
@@ -182,10 +192,12 @@ class AlertNotifier internal constructor(
             val batch = immediate!!
             scope.launch { sendDigestOrSingle(batch) }
         } else if (shouldSchedule) {
-            scope.launch {
+            val timer = scope.launch {
                 delay(digestWindowMs)
                 flushDigestNow()
             }
+            synchronized(digestLock) { digestTimer = timer }
+            if (shuttingDown) flushForShutdown()
         }
     }
 
@@ -492,6 +504,10 @@ class AlertNotifier internal constructor(
     private fun safeRedactedPlaceholder(): String =
         runCatching { Messages.msg("commands.test.redacted-url") }.getOrDefault("<the address you set>")
 
+    /** The HTTP client wraps network errors, which hid them from the retry above. */
+    private fun unwrap(error: Throwable): Throwable =
+        (error as? java.util.concurrent.CompletionException)?.cause ?: error
+
     private suspend fun sendHttpAsync(url: String, body: String, extraHeaders: Map<String, String> = emptyMap()): HttpOutcome {
         val builder = HttpRequest.newBuilder(URI.create(url))
             .timeout(Duration.ofSeconds(10))
@@ -506,7 +522,7 @@ class AlertNotifier internal constructor(
             cont.invokeOnCancellation { future.cancel(true) }
             future.whenComplete { resp, err ->
                 if (!cont.isActive) return@whenComplete
-                if (err != null) cont.resumeWithException(err) else cont.resume(resp)
+                if (err != null) cont.resumeWithException(unwrap(err)) else cont.resume(resp)
             }
         }
         val retryAfter = response.headers().firstValue("Retry-After").orElse(null)

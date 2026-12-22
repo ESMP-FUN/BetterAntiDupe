@@ -2,6 +2,8 @@ package com.esmpfun.antidupe.ledger
 
 import java.util.UUID
 import kotlin.test.Test
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.test.assertEquals
 
 class SuspicionManagerTest {
@@ -121,6 +123,30 @@ class SuspicionManagerTest {
             assertEquals("NodeB", manager.recordOf(player, now = now)?.confirmedBy)
             manager.applyRemoteClear(player)
             assertEquals(0.0, manager.suspicion(player, now = now))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `an ended verdict does not come back as a permanent one`() {
+        val file = java.io.File.createTempFile("confirmed", ".txt")
+        try {
+            val id = UUID.randomUUID()
+            file.writeText("$id\n")
+            val now = 1_000_000L
+            val manager = SuspicionManager(confirmedFile = file)
+            val toMigrate = manager.hydrate(
+                listOf(SuspicionRecord(id, 0.0, 0L, confirmed = true, confirmedBy = "Mod", confirmedAt = 1L, expiresAt = now - 1, reason = "old")),
+                now = now
+            )
+            assertTrue(toMigrate.isEmpty())
+            assertEquals(0.0, manager.suspicion(id, now))
+            assertEquals("", file.readText())
+
+            manager.confirm(id, "Mod", "first", ttlMs = 10L, now = now)
+            manager.confirm(id, "Mod", null, ttlMs = 1_000L, now = now + 100L)
+            assertNull(manager.recordOf(id, now + 100L)?.reason, "the reason of the ended verdict must not carry over")
         } finally {
             file.delete()
         }

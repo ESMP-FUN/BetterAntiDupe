@@ -200,4 +200,63 @@ class AlertNotifierTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `a waiting digest is sent at shutdown without its timer holding things up`() = runBlocking {
+        val cfg = YamlConfiguration().apply {
+            set("digest_window_seconds", 300)
+            set("generic.enabled", true)
+            set("generic.url", "https://example.invalid/hook")
+        }
+        val bodies = CopyOnWriteArrayList<String>()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val notifier = AlertNotifier(
+                config = cfg, scope = scope, logger = CapturingLogger(),
+                httpPost = { _, body -> bodies.add(body); AlertNotifier.HttpOutcome(200) }
+            )
+            notifier.handle(sampleAlert())
+            notifier.handle(sampleAlert())
+            notifier.flushForShutdown()
+            kotlinx.coroutines.withTimeout(5_000) {
+                scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.join() }
+            }
+            assertEquals("DIGEST", JSONObject(bodies.single()).getString("type"))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a dropped connection is tried again`() = runBlocking {
+        val requests = AtomicInteger(0)
+        val server = java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
+        val thread = Thread {
+            runCatching {
+                while (true) server.accept().use { socket ->
+                    val reader = socket.getInputStream().bufferedReader()
+                    while (!reader.readLine().isNullOrEmpty()) Unit
+                    // The first connection is closed without an answer.
+                    if (requests.incrementAndGet() > 1) {
+                        socket.getOutputStream().write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray())
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        val cfg = YamlConfiguration().apply {
+            set("generic.enabled", true)
+            set("generic.url", "http://127.0.0.1:${server.localPort}/hook")
+        }
+        val logger = CapturingLogger()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            AlertNotifier(cfg, scope, logger).sendAll(sampleAlert())
+            assertFalse(logger.records.any { it.message.contains("failed") }, logger.records.joinToString { it.message })
+            assertTrue(requests.get() >= 2)
+        } finally {
+            scope.cancel()
+            server.close()
+            thread.join(1_000)
+        }
+    }
 }

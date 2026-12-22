@@ -14,9 +14,9 @@ import org.jspecify.annotations.Nullable;
  * Fired when a protection is about to stop something. Cancel it to let that one action through,
  * for example an action your own menu plugin performs on purpose.
  *
- * <p>Outside Folia, this always fires on the main thread. On Folia, machine guards fire on the
- * thread that owns {@link #getLocation()}, while {@code HIDDEN_MENU}, {@code DISCONNECT}, and
- * teleport/world-change {@code CONTAINER_DESYNC} fire on the thread that owns {@link #getPlayer()}.
+ * <p>Outside Folia, this always fires on the main thread. On Folia, machine guards and
+ * {@code REVERTED_PLACEMENT} fire on the thread that owns {@link #getLocation()}, while
+ * {@code HIDDEN_MENU}, {@code DISCONNECT}, and {@code CONTAINER_DESYNC} fire on the thread that owns {@link #getPlayer()}.
  * For {@code CONTAINER_DESYNC}, {@link #getLocation()} may belong to a different region or world,
  * so check {@code Bukkit.isOwnedByCurrentRegion(Location)} before reading blocks there.
  *

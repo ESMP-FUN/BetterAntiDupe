@@ -198,7 +198,7 @@ class EnforcementServiceTest {
             logger = logger,
             backupDir = null,
             playerLookup = { onlinePlayer },
-            removalAllowedCheck = { _, _, _, _ -> true }
+            removalAmountResolver = { _, _, wanted, _ -> wanted }
         )
 
         fun player(id: UUID, name: String, slots: Array<ItemStack?>, cursorInit: ItemStack = FakeStack(Material.AIR, 0)): Triple<Player, () -> Boolean, () -> ItemStack> {
@@ -408,7 +408,7 @@ class EnforcementServiceTest {
             logger = logger,
             backupDir = null,
             playerLookup = { online },
-            removalAllowedCheck = { _, _, _, _ -> allowRemoval },
+            removalAmountResolver = { _, _, wanted, _ -> if (allowRemoval) wanted else 0 },
             commandDispatcher = { commands.add(it) }
         )
         try {

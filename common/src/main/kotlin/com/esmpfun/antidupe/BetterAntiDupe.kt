@@ -152,6 +152,13 @@ class BetterAntiDupe : JavaPlugin() {
             com.esmpfun.antidupe.ledger.SulfurCubeAccess.install(adapter, logger)
 
             saveDefaultConfig()
+            for (name in listOf("config.yml", "materials.yml")) {
+                try {
+                    validateYamlFile(File(dataFolder, name))
+                } catch (e: Exception) {
+                    logger.severe("${e.message}. The built-in default settings are used until you fix it and restart.")
+                }
+            }
             refreshLiveSettings()
             shutdownTracker?.crashNoteMinutes = config.getLong("enforcement.after_crash_pause_minutes", CRASH_NOTE_MINUTES).coerceIn(0L, 1440L)
             Messages.init(this, liveLanguage)
@@ -337,11 +344,13 @@ class BetterAntiDupe : JavaPlugin() {
         // protection exists to cover.
         runDisableStep("stop background jobs") { chainOfCustody?.stopBackgroundJobs() }
         runDisableStep("cancel timers") { timerScope.cancel() }
-        runDisableStep("drain pending writes") { drainPendingWork() }
+        // Both run timers in the worker scope, which the drain below would wait for in vain.
         runDisableStep("prometheus exporter close") {
             prometheusExporter?.close()
             prometheusExporter = null
         }
+        runDisableStep("send waiting notifications") { notifier?.flushForShutdown() }
+        runDisableStep("drain pending writes") { drainPendingWork() }
         alertAuditLog = null
         runDisableStep("item tracking shutdown") {
             chainOfCustody?.shutdown()
@@ -607,7 +616,7 @@ class BetterAntiDupe : JavaPlugin() {
             }
             this.enforcement = service
             adpCommand.setEnforcement(service)
-            coc.onDupeAlert { dispatchAlert(it) }
+            coc.gateDupeAlerts { alert, accepted -> dispatchAlert(alert, accepted) }
             adpCommand.setChainOfCustody(coc)
             coc.reconciliationEngine.healLogLevel = Level.FINE
             coc.reconciliationEngine.alertOnLeavingCreative = alertOnLeavingCreative()
@@ -636,23 +645,24 @@ class BetterAntiDupe : JavaPlugin() {
     fun getChainOfCustody(): ChainOfCustody? = chainOfCustody
 
     /** Every alert, from the ledger or a blocking guard, goes to staff, webhooks and enforcement here. */
-    private fun dispatchAlert(raw: com.esmpfun.antidupe.ledger.DupeAlert) {
+    private fun dispatchAlert(raw: com.esmpfun.antidupe.ledger.DupeAlert, accepted: () -> Unit = {}) {
         // The public alert event is asynchronous, and Bukkit refuses those on the main thread.
         // During shutdown, deliver directly so alerts are not dropped when pluginScope closes.
         if (Bukkit.isPrimaryThread() && isEnabled && ::pluginScope.isInitialized && pluginScope.isActive) {
-            pluginScope.launch { deliverAlert(raw) }
+            pluginScope.launch { deliverAlert(raw, accepted) }
         } else {
-            deliverAlert(raw)
+            deliverAlert(raw, accepted)
         }
     }
 
-    private fun deliverAlert(raw: com.esmpfun.antidupe.ledger.DupeAlert) {
+    private fun deliverAlert(raw: com.esmpfun.antidupe.ledger.DupeAlert, accepted: () -> Unit) {
         // A crash rolls the world back past pickups and container moves the ledger already
         // saw, which produces these alerts by itself. Say so rather than suppress.
         val alert = if (raw.messageKey in CRASH_SENSITIVE_ALERTS &&
             shutdownTracker?.isCrashEligible(raw.originTimestamp) == true
         ) raw.copy(afterUncleanShutdown = true) else raw
         if (!com.esmpfun.antidupe.integration.ApiEvents.alertAllowed(alert)) return
+        accepted()
         com.esmpfun.antidupe.metrics.DetectionCounters
             .recordDetection(alert.type.name, alert.severity.name, alert.material.name)
         notifier?.handle(alert)
@@ -869,10 +879,7 @@ class BetterAntiDupe : JavaPlugin() {
             logger.warning("Unknown enforcement.min_severity '$rawSeverity', using HIGH. Valid: LOW, MEDIUM, HIGH, CRITICAL")
             com.esmpfun.antidupe.ledger.Severity.HIGH
         }
-        val allowedSignals = config.getStringList("enforcement.signals")
-            .map { it.trim().lowercase() }
-            .filter { it in VALID_ENFORCEMENT_SIGNALS }
-            .toSet()
+        val allowedSignals = configuredSignals(config)
         fun parseEscAction(path: String, fallback: com.esmpfun.antidupe.enforce.EnforcementService.EscalationAction) =
             config.getString(path)?.trim()?.uppercase()
                 ?.let { runCatching { com.esmpfun.antidupe.enforce.EnforcementService.EscalationAction.valueOf(it) }.getOrNull() }

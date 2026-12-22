@@ -382,7 +382,10 @@ internal class PacketGraphRewriter(
                 val ctor = c.declaredConstructors.first {
                     it.parameterCount == 2 && it.parameterTypes[0] == List::class.java
                 }.apply { isAccessible = true }
-                val fallbackField = collectInstanceFields(c).firstOrNull { it.type == Any::class.java }
+                // Its own fields only: Java refuses access to those of the JDK class it extends.
+                val fallbackField = c.declaredFields
+                    .firstOrNull { !Modifier.isStatic(it.modifiers) && it.type == Any::class.java }
+                    ?.apply { isAccessible = true }
                 NonNullListAccess(ctor, fallbackField)
             }
             val fallback = access.defaultField?.get(original)

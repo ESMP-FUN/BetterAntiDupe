@@ -14,8 +14,21 @@ Find the problem that matches yours and open it for the fix. Most things can be 
 
 The lines right after it say why. The usual causes:
 
-* **Redis cannot be reached.** You set `storage.backend: REDIS` but the server cannot connect. Start Redis, fix the `host`, `port` or `password`, or switch back to `SQLITE`. See [More than one server: share records](../getting-started/storage.md).
 * **A mistake in `config.yml`.** Usually indentation: every line inside a section must start with the same number of spaces as the line above it, and never with a tab.
+* **A setting with a value that does not exist,** such as a misspelled `storage.backend`.
+
+</details>
+
+<details>
+
+<summary><strong>The console says "started in DEGRADED MODE: item tracking is OFF"</strong></summary>
+
+The records could not be opened, so nothing is tracked and no player is checked. Dupe machines are still blocked. The line `Failed to start item tracking` above it says why. The usual causes:
+
+* **Redis cannot be reached.** You set `storage.backend: REDIS` but the server cannot connect. Start Redis, fix the `host`, `port` or `password`, or switch back to `SQLITE`. See [More than one server: share records](../getting-started/storage.md).
+* **`ledger.db` cannot be opened or written.** Check that the disk is not full and that the server may write to `plugins/BetterAntiDupe/`.
+
+Fix it and restart the server.
 
 </details>
 
@@ -46,7 +59,7 @@ BetterAntiDupe already sets a 5-second SQLite busy timeout and enables WAL mode 
 
 1. Keep `ledger.db` on fast local disk rather than NFS or shared network storage.
 2. Make sure no second server process or open DB browser is holding a write lock on the file.
-3. Always stop the server before copying or backing up `ledger.db` (along with `ledger.db-wal` and `ledger.db-shm` if present).
+3. Back up with `/adp backup`, which is safe while the server runs. To copy the file by hand, stop the server first (and copy it along with `ledger.db-wal` and `ledger.db-shm` if present).
 
 </details>
 
@@ -57,7 +70,7 @@ BetterAntiDupe already sets a 5-second SQLite busy timeout and enables WAL mode 
 Check these in `config.yml` under `redis:`:
 
 1. **Authentication:** for Redis 6+ ACL logins or hosted Redis, set both `redis.username` and `redis.password`. Passwords with special characters like `@`, `#`, `/` or spaces are safe as typed.
-2. **Encryption:** set `redis.tls: true` for hosted Redis or Redis on another machine that expects TLS.
+2. **Encryption:** set `redis.tls: true` for hosted Redis or Redis on another machine that expects TLS. Do not switch it off to get past an error when the connection crosses the internet: your password and records would then travel as plain text.
 3. **Protocol and forks:** the client negotiates RESP3 and falls back to RESP2 automatically, so Valkey, KeyDB and Dragonfly work as long as standard commands and Lua scripts are enabled.
 4. **Memory policy:** make sure Redis uses `maxmemory-policy noeviction` so records and the shared signing key are never evicted.
 5. **Brief disconnects:** the client reconnects automatically after short network blips. Sustained outages fail writes loudly in the console; restore Redis connectivity and check `/adp ledger status`.
@@ -91,7 +104,7 @@ Items from shop, kit or crate plugins do not cause alerts, and neither do items 
 
 If the server crashed after the player picked the item up but before the world saved, the world rolls back on restart, the item lies on the ground again, and they pick up the very same item a second time.
 
-For 30 minutes after a server start that follows a crash, these alerts say so themselves: "the server did not shut down cleanly shortly before this". The same goes for "Has 20 but ledger shows 12" alerts, because a crash can hand a player back items they had already put away. While that note is showing, the plugin never takes items away from anyone, even with `auto_delete_dupes` on.
+For 30 minutes after a server start that follows a crash (`enforcement.after_crash_pause_minutes`), these alerts say so themselves: "the server did not shut down cleanly shortly before this". The same goes for "Carrying 20, but only 12 are accounted for" alerts, because a crash can hand a player back items they had already put away. While that note is showing, the plugin never takes items away from anyone, even with `auto_delete_dupes` on.
 
 **To tell them apart:**
 
@@ -103,7 +116,7 @@ For 30 minutes after a server start that follows a crash, these alerts say so th
 
 <details>
 
-<summary><strong>An alert says someone's items "came out of storage beyond what was ever put in"</strong></summary>
+<summary><strong>An alert says someone's items "came out of storage beyond what was put in"</strong></summary>
 
 **What it means:** more of one player's items came back out of chests, frames or the ground than that player ever put there. The alert names whose items they were, who took the last of them, and where.
 
@@ -118,11 +131,11 @@ The player who took the items may simply have been given them by a duper, so the
 
 <details>
 
-<summary><strong>An alert says items were "stored away and written off"</strong></summary>
+<summary><strong>An alert says items "had no recorded source and were stored away before a balance check"</strong></summary>
 
 **What it means:** the player carried more of an item than their record explains, then stored those items so their record dropped below zero and was written off. The plugin adds these up over a day and alerts once they reach the item's alert threshold.
 
-**Is it a false alarm?** Unlikely. Items from shops, kits and `/give` carry no ownership mark, so they never count here. Check `/adp ledger history <player>` and `/adp ledger stash <player>` around the time of the alert.
+**Is it a false alarm?** Unlikely. Items from `/give` carry no mark, and items from shops and kits are added to the record when they arrive, so neither counts here. Check `/adp ledger history <player>` and `/adp ledger stash <player>` around the time of the alert.
 
 </details>
 
@@ -169,7 +182,7 @@ Check these in order:
 2. Copy `plugins/BetterAntiDupe/mark-signing.key` from the server the items come from over SFTP or SCP (never paste it into tickets, chat or git), with owner-only file permissions (`chmod 600`).
 3. Put it in the same place on this server, replacing the one there, and restart. Do the same on every server that shares items.
 
-Servers that share a Redis database do this by themselves. For full rotation and recovery steps, see [Backups, recovery and rotating the signing key](../reference/settings.md#backups-recovery-and-rotating-the-signing-key).
+Do not turn `ownership.signed_marks` off to make the message stop, because then anybody with an item editor can fake a mark. Servers that share a Redis database do this by themselves. For full rotation and recovery steps, see [Backups, recovery and rotating the signing key](../reference/settings.md#backups-recovery-and-rotating-the-signing-key).
 
 </details>
 
@@ -185,11 +198,11 @@ Servers that share a Redis database do this by themselves. For full rotation and
 
 <details>
 
-<summary><strong>The console says "The server sends item data in a way this version does not recognise"</strong></summary>
+<summary><strong>The console says "This server sends some item data in a packet type this version of BetterAntiDupe does not recognize yet"</strong></summary>
 
 **What it means:** a server update changed how item data is sent to players, and the plugin cannot hide its ownership mark in that part yet. Players with a mod that shows hidden item data might see the mark there. Detection is not affected.
 
-**What to do:** nothing urgent. Report it on [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe/issues) with your server version and the packet name in brackets. With `strip_all_custom_data` turned on, this warning also appears once when someone opens a villager trade, because trade offers are not stripped yet.
+**What to do:** nothing urgent. Report it on [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe/issues) with your server version and the packet name at the end of the message. With `strip_all_custom_data` turned on, this warning also appears once when someone opens a villager trade, because trade offers are not stripped yet.
 
 </details>
 
@@ -270,4 +283,4 @@ See [Auction houses, shops and other plugins](../using-it/other-plugins.md).
 
 </details>
 
-Still stuck? Open an issue on [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe/issues) with your server software and version, the plugin version, your storage backend (`SQLITE` or `REDIS`), and the console lines around the problem. Never paste `redis.password`, webhook URLs or tokens, or `mark-signing.key` into public issues. Found a dupe bypass? [Report it privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new) instead.
+Still stuck? Open an issue on [GitHub](https://github.com/ESMP-FUN/BetterAntiDupe/issues) with your server software and version, the plugin version, your storage backend (`SQLITE` or `REDIS`), and the console lines around the problem. Never paste `redis.password`, webhook URLs or tokens, `notifications.generic.signing_secret`, or `mark-signing.key` into public issues, and take out IP addresses. Found a dupe bypass? [Report it privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new) instead.

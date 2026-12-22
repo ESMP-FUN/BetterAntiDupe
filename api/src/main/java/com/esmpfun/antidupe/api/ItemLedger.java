@@ -14,7 +14,7 @@ import org.jspecify.annotations.Nullable;
 /**
  * The record of what each player earned. Items that reach a player through normal play are
  * recorded automatically; only items your plugin hands out or takes away outside of that need
- * the two record methods below.
+ * the record methods below.
  *
  * <p>Futures complete off the main thread and complete exceptionally if the underlying storage
  * backend fails. Hop back before touching the world.
@@ -60,6 +60,10 @@ public interface ItemLedger {
      * tracked items nested inside shulker boxes, bundles, block containers, or sulfur cube
      * buckets) to {@code player} in place, and credits all tracked counts in the ledger.
      *
+     * <p>Call this before the stack goes into an inventory: {@code Inventory.addItem} and
+     * {@code setItem} store a copy, so marking your own stack afterwards leaves the player's item
+     * unmarked. When only part of a stack may fit, use the amount overload with what was added.
+     *
      * <p>Reads and modifies {@code stack} synchronously on the calling thread, so pass a live
      * inventory stack only from its owning thread (main thread on Paper/Spigot, or owning
      * entity/region thread on Folia). {@code null} and air stacks are ignored. Forged marks are
@@ -85,7 +89,7 @@ public interface ItemLedger {
     /**
      * Declares items your plugin took out of a player's inventory (a sell shop, a custom recipe,
      * a tax). Pass the stacks exactly as they were removed: only items marked as this player's
-     * are counted, including ones inside shulker boxes and bundles. {@code null} and air entries
+     * are counted, including ones nested inside other items. {@code null} and air entries
      * are safely ignored, so {@code Arrays.asList(inventory.getContents())} can be passed
      * directly. Reads the stacks synchronously on the calling thread, so live inventory stacks
      * must be passed from their owning thread (the main thread on Paper/Spigot, or the owning
@@ -118,8 +122,8 @@ public interface ItemLedger {
      * non-forged tracked stacks (to credit {@code to}), re-marks non-forged tracked items and
      * nested contents to {@code to} in place, and skips forged marks without overwriting them,
      * reporting them against {@code from}. Stacks that still carry a third player's mark come off
-     * that player's record as far as they are on it. Call on the stacks' owning thread for live inventory stacks. When {@code from} equals
-     * {@code to}, this validates {@code source} and does nothing.
+     * that player's record as far as they are on it. Call on the stacks' owning thread for live
+     * inventory stacks. When {@code from} equals {@code to}, this validates {@code source} and does nothing.
      *
      * @param source short label that shows in both players' histories
      * @throws IllegalArgumentException if {@code source} is blank after sanitization

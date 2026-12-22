@@ -189,12 +189,14 @@ internal class SerialQueue(private val scope: CoroutineScope) {
 
     private fun startDrain() {
         scope.launch {
+            var released = false
             try {
                 while (true) {
                     val next = pending.poll()
                     if (next == null) {
                         running.set(0)
                         if (pending.isNotEmpty() && running.compareAndSet(0, 1)) continue
+                        released = true
                         break
                     }
                     try {
@@ -206,9 +208,10 @@ internal class SerialQueue(private val scope: CoroutineScope) {
                     }
                 }
             } finally {
-                running.set(0)
-                if (pending.isNotEmpty() && running.compareAndSet(0, 1)) {
-                    startDrain()
+                // After a normal end another drain may already own the flag, so leave it alone.
+                if (!released) {
+                    running.set(0)
+                    if (pending.isNotEmpty() && running.compareAndSet(0, 1)) startDrain()
                 }
             }
         }

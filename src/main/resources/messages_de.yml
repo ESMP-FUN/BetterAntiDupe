@@ -288,6 +288,7 @@ commands:
     confirmed: "&e{player} &cals Duper bestätigt. Verdacht dauerhaft fixiert."
     cleared: "&e{player}&a entlastet (Fehlalarm). Verdacht zurückgesetzt."
     ran-command: "&7Strafbefehl ausgeführt: &f/{command}"
+    unsafe-name: "&cNicht ausgeführt: Der Name {player} enthält ein Leer- oder Sonderzeichen, das den Befehl verändern könnte. Bestrafe diesen Spieler von Hand."
     confirm-prompt: "&e&f{player}&e als Duper bestätigen? Führt Konsolenbefehl aus: &f/{command}"
     confirm-prompt-console: "&eZum Bestätigen von &f{player}&e und Ausführen von &f/{command}&e: &f/adp ledger confirm {player} --confirm"
     confirm-button: "&c&n[Bestätigen]"

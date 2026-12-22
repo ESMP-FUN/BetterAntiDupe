@@ -1,6 +1,7 @@
 package com.esmpfun.antidupe
 
 import org.bukkit.Material
+import org.bukkit.configuration.InvalidConfigurationException
 import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.configuration.file.FileConfiguration
 import org.bukkit.configuration.file.YamlConfiguration
@@ -74,7 +75,27 @@ internal fun readTrackedMaterialsList(dataFolder: File): List<String>? {
  */
 internal fun validateYamlFile(file: File) {
     if (!file.exists()) return
-    YamlConfiguration().apply { load(file) }
+    try {
+        YamlConfiguration().apply { load(file) }
+    } catch (e: InvalidConfigurationException) {
+        // The parser quotes the broken line, which can hold a password or webhook address.
+        throw InvalidConfigurationException("${file.name} has a typing mistake ${describeYamlPosition(e.message)}")
+    }
+}
+
+private val YAML_POSITION = Regex("line (\\d+), column (\\d+)")
+
+private fun describeYamlPosition(message: String?): String {
+    val (line, column) = YAML_POSITION.findAll(message.orEmpty()).lastOrNull()?.destructured
+        ?: return "somewhere. Check the quotes, colons and spaces at the start of the lines you changed last"
+    return "at or just above line $line, position $column"
+}
+
+/** An empty list allows every signal; anything unknown is kept so a typo allows less, never more. */
+internal fun configuredSignals(config: ConfigurationSection): Set<String> {
+    val path = "enforcement.signals"
+    val raw = if (config.isString(path)) config.getString(path).orEmpty().split(",") else config.getStringList(path)
+    return raw.mapTo(LinkedHashSet()) { it.trim().lowercase() }
 }
 
 internal class BootConfigSnapshot(
@@ -183,10 +204,12 @@ internal fun validateLiveConfig(
         warnings += "enforcement.after_crash_pause_minutes ($crashPauseMinutes) must be between 0 and 1440; clamping."
     }
 
-    val signals = config.getStringList("enforcement.signals")
+    val signals = configuredSignals(config)
+    if (signals.isNotEmpty() && signals.none { it in VALID_ENFORCEMENT_SIGNALS }) {
+        warnings += "None of the entries in enforcement.signals are valid, so nothing will be removed automatically until you fix them."
+    }
     for (sig in signals) {
-        val normalized = sig.trim().lowercase()
-        if (normalized.isNotEmpty() && normalized !in VALID_ENFORCEMENT_SIGNALS) {
+        if (sig.isNotEmpty() && sig !in VALID_ENFORCEMENT_SIGNALS) {
             warnings += "Unknown entry '$sig' in enforcement.signals. Valid values: ${VALID_ENFORCEMENT_SIGNALS.joinToString(", ")}."
         }
     }

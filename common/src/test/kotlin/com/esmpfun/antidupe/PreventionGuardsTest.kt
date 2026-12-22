@@ -300,6 +300,26 @@ class PreventionGuardsTest {
             manager.shutdown()
             assertEquals(4, unregistered.size)
             assertTrue(manager.activeGuardLabels.isEmpty())
+
+            // A failure halfway through must not leave a listener that nobody can unregister.
+            registered.clear()
+            unregistered.clear()
+            val failing = PreventionGuardManager(
+                plugin = plugin,
+                scheduler = scheduler,
+                logger = java.util.logging.Logger.getLogger("test"),
+                alert = {},
+                serverRoot = tempRoot,
+                platform = ServerConfigAuditor.ServerPlatform.PAPER,
+                onlineMode = true,
+                registerListener = { registered += it },
+                unregisterListener = { unregistered += it },
+                registerPaperHooks = {},
+                onlinePlayers = { error("wrong region") }
+            )
+            assertTrue(runCatching { failing.apply(initial) }.isFailure)
+            failing.shutdown()
+            assertEquals<List<Any>>(registered, unregistered)
         } finally {
             tempRoot.deleteRecursively()
         }

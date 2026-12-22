@@ -234,8 +234,10 @@ internal class AdminCommands(
         }
         val safeName = if (rawName.endsWith(".db", ignoreCase = true)) rawName else "$rawName.db"
         val target = java.io.File(backupsDir, safeName)
-        val rootPath = backupsDir.canonicalFile.toPath()
-        if (!target.canonicalFile.toPath().startsWith(rootPath)) {
+        val insideBackups = runCatching {
+            target.canonicalFile.toPath().startsWith(backupsDir.canonicalFile.toPath())
+        }.getOrDefault(false)
+        if (!insideBackups) {
             sender.sendMessage(Messages.msgFor(sender, "commands.backup.invalid-name"))
             return
         }

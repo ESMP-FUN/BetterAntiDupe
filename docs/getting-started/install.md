@@ -51,8 +51,14 @@ Inside `plugins/BetterAntiDupe/`:
 | `materials.yml` | Which items are watched, and how many of each is too many. See [Choosing what gets tracked](../using-it/what-gets-tracked.md). |
 | `messages.yml`  | Every message players and admins see. See [Language and messages](../using-it/language-and-messages.md). |
 | `ledger.db`        | The records themselves. Leave it alone, and back it up with `mark-signing.key` while the server is stopped. See [Backups, recovery and rotating the signing key](../reference/settings.md#backups-recovery-and-rotating-the-signing-key). |
-| `mark-signing.key` | The secret used to sign item owner marks. Back it up alongside `ledger.db` and never delete it, share it publicly, or commit it to git. See [Backups, recovery and rotating the signing key](../reference/settings.md#backups-recovery-and-rotating-the-signing-key). |
+| `mark-signing.key` | The secret used to sign item owner marks. Back it up somewhere private alongside `ledger.db` and never delete it, share it publicly, or commit it to git. If somebody else got hold of it, run `/adp marks rotate confirm` and then `/adp marks retire <keyId> confirm` with the old key's ID. See [Backups, recovery and rotating the signing key](../reference/settings.md#backups-recovery-and-rotating-the-signing-key). |
 | `ownership-key`    | Remembers old owner mark names if you rename `ownership.namespace` or `ownership.key` in `config.yml`. Leave it alone. |
+
+More appears once it is needed: `removed-items/` (items taken off players), `backups/`, `archives/`, `exports/`, and `confirmed-dupers.txt`. `logs/` and `metrics/` only appear if you turn on `observability` in `config.yml`.
+
+{% hint style="info" %}
+**On Linux, keep two files to yourself.** `config.yml` holds your webhook links and Redis password once you fill them in. Run `chmod 600 config.yml mark-signing.key` in that folder so other accounts on the machine cannot read them.
+{% endhint %}
 
 ## Updating
 

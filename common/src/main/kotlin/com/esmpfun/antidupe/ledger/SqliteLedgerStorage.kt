@@ -32,6 +32,7 @@ class SqliteLedgerStorage private constructor(
     companion object {
         private const val VERIFY_BATCH_SIZE = 1000
         private const val CLOSE_TIMEOUT_MS = 2_000L
+        private const val SEVERITY_ORDER = "LOW MEDIUM HIGH CRITICAL"
 
         suspend fun create(plugin: JavaPlugin, logger: Logger): SqliteLedgerStorage {
             val name = plugin.config.getString("storage.sqlite_ledger_file", "ledger.db") ?: "ledger.db"
@@ -196,7 +197,9 @@ class SqliteLedgerStorage private constructor(
          * never rewritten so historical hashes stay verifiable via materialRaw.
          */
         private fun migrateRenamedMaterials(conn: Connection, logger: Logger) {
+            // Only names this server version knows count as done, so the rest still move after an upgrade.
             val renames = LedgerEntry.renamedMaterialMap()
+                .filterValues { new -> runCatching { Material.valueOf(new) }.isSuccess }
             if (renames.isEmpty()) return
             val signature = renames.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }
             val current = conn.prepareStatement("SELECT v FROM ledger_meta WHERE k='renamed_materials_migrated'").use { st ->
@@ -209,7 +212,6 @@ class SqliteLedgerStorage private constructor(
             conn.autoCommit = false
             try {
                 for ((oldName, newName) in renames) {
-                    if (runCatching { Material.valueOf(newName) }.getOrNull() == null) continue
                     conn.prepareStatement(
                         "INSERT INTO ledger_balance(player, material, balance) " +
                             "SELECT player, ?, balance FROM ledger_balance WHERE material=? " +
@@ -235,6 +237,11 @@ class SqliteLedgerStorage private constructor(
                     conn.prepareStatement("DELETE FROM world_stock WHERE material=?").use { st ->
                         st.setString(1, oldName)
                         st.executeUpdate()
+                    }
+                    conn.prepareStatement("UPDATE OR REPLACE pending_enforcement SET material=? WHERE material=?").use { st ->
+                        st.setString(1, newName)
+                        st.setString(2, oldName)
+                        movedRows += st.executeUpdate()
                     }
                 }
                 conn.prepareStatement(
@@ -825,7 +832,8 @@ class SqliteLedgerStorage private constructor(
                 "ON CONFLICT(player, material) DO UPDATE SET " +
                 "player_name = excluded.player_name, " +
                 "wanted = MAX(pending_enforcement.wanted, excluded.wanted), " +
-                "severity = excluded.severity, " +
+                "severity = CASE WHEN instr('$SEVERITY_ORDER', pending_enforcement.severity) > " +
+                "instr('$SEVERITY_ORDER', excluded.severity) THEN pending_enforcement.severity ELSE excluded.severity END, " +
                 "message_key = excluded.message_key, " +
                 "created_at = MAX(pending_enforcement.created_at, excluded.created_at)"
         ).use { st ->
@@ -958,13 +966,18 @@ class SqliteLedgerStorage private constructor(
 
     override suspend fun backupTo(targetFile: java.io.File): BackupResult = withContext(db) {
         val started = System.currentTimeMillis()
+        val partial = java.io.File(targetFile.absoluteFile.parentFile, "${targetFile.name}.partial")
         try {
-            targetFile.parentFile?.mkdirs()
-            if (targetFile.exists()) targetFile.delete()
+            targetFile.absoluteFile.parentFile?.mkdirs()
+            java.nio.file.Files.deleteIfExists(partial.toPath())
             conn.prepareStatement("VACUUM INTO ?").use { st ->
-                st.setString(1, targetFile.canonicalPath)
+                st.setString(1, partial.canonicalPath)
                 st.execute()
             }
+            // An older backup with this name is only replaced once the new one is complete.
+            java.nio.file.Files.move(
+                partial.toPath(), targetFile.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
             val elapsed = System.currentTimeMillis() - started
             BackupResult(
                 success = true,
@@ -973,6 +986,7 @@ class SqliteLedgerStorage private constructor(
                 durationMs = elapsed
             )
         } catch (e: Exception) {
+            runCatching { java.nio.file.Files.deleteIfExists(partial.toPath()) }
             BackupResult(success = false, file = targetFile, error = e.message ?: e.javaClass.simpleName)
         }
     }

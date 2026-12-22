@@ -69,6 +69,8 @@ Possible outcomes:
 
 <figure><img src="../.gitbook/assets/ledger-history.png" alt="The history lines with + and - entries"><figcaption></figcaption></figure>
 
+To narrow it down, add one of `plugin`, `grant`, `container`, `hopper`, `creative`, `reconcile` or `dupe` as the filter, or any word such as `diamond_block`.
+
 Shows 15 records per page, newest first, with **[< Prev]** and **[Next >]** buttons when more pages exist. A `+` is something gained, a `-` something lost. A `RECONCILE +0 AIR` line marks a routine balance check that came back clean with no items gained or lost. When other players were nearby during a gain, a tag like `[3W]` appears at the end (here, three witnesses).
 
 ## 4. Find the stash
@@ -97,7 +99,7 @@ Recent stashes by R4gnar95 (newest first, click coords to TP)
   /adp ledger confirm R4gnar95
   ```
 
-  From now on the plugin reacts to far smaller amounts from this player, and that stays until you clear them, restarts included. On a network, confirm them on each server. If `on_confirm_command` is set, the command shows a preview with **[Confirm]** and **[Cancel]** buttons (or pass `--confirm` from console) before running the configured console command. See [Watch only, or take dupes back](../getting-started/watch-or-remove.md).
+  From now on the plugin reacts to far smaller amounts from this player, and that stays until you clear them, restarts included (or until it runs out, if you set `detection.verdict_ttl_days`). Servers that share Redis pass it on to each other. Servers with their own records each need it. If `on_confirm_command` is set, the command shows a preview with **[Confirm]** and **[Cancel]** buttons (or pass `--confirm` from console) before running the configured console command. See [Watch only, or take dupes back](../getting-started/watch-or-remove.md).
 * **It is a false alarm:**
 
   ```
@@ -125,7 +127,7 @@ If they are online:
 
 <figure><img src="../.gitbook/assets/ledger-remove.png" alt="The list of extras with the [Remove] button"><figcaption></figcaption></figure>
 
-This lists what they carry beyond their record, and nothing is touched yet. Click **[Remove]** to take back only those extras. From console, RCON, or when typing directly instead of clicking, run `/adp ledger remove R4gnar95 confirm`. It counts again at the moment you confirm, so it never takes more than is extra right then.
+This lists what they carry beyond their record, and nothing is touched yet. Click **[Remove]** to take back only those extras. From console, RCON, or when typing directly instead of clicking, run `/adp ledger remove R4gnar95 confirm`. It counts again at the moment you confirm, so it never takes more than is extra right then. `enforcement.max_items_per_action` does not limit this command.
 
 Extras packed inside a shulker box or bundle are taken out too, unless `enforcement.take_from_boxes` is off; then they are left alone and you are told how many. Every removal shows in their history, and when quarantine is enabled the output prints the saved `#caseId` alongside a clickable **[Restore]** button in case you ever need to return false positives. This works in shadow mode too, because it is you deciding, not the plugin.
 
@@ -142,7 +144,7 @@ Neither is proof on its own. They help you decide.
 
 ## Other alerts you may see
 
-Most alerts are the "Has 20 but ledger shows 12" kind above. A few others read differently.
+Most alerts are the "Carrying 20, but only 12 are accounted for" kind above. A few others read differently.
 
 <details>
 
@@ -154,7 +156,15 @@ The exact same dropped item was picked up a second time, so it was copied. This 
 
 <details>
 
-<summary><strong>"carried without explanation, then stored away and written off"</strong></summary>
+<summary><strong>"Picked up ... extra ... beyond what nearby sources produced"</strong></summary>
+
+A block was broken or an item frame was knocked down, and the player picked up more of that item there than it should have dropped. Look at what was broken there and who was around, then follow steps 2 to 5 as usual.
+
+</details>
+
+<details>
+
+<summary><strong>"... had no recorded source and were stored away before a balance check"</strong></summary>
 
 The player carried extra items that carry their own mark, then stored them so their record dropped below zero and was written off. That is how small dupes get hidden. Check their history (step 3) and stash (step 4) around the time of the alert.
 
@@ -162,7 +172,7 @@ The player carried extra items that carry their own mark, then stored them so th
 
 <details>
 
-<summary><strong>"belonging to ... came out of storage beyond what was ever put in"</strong></summary>
+<summary><strong>"belonging to ... came out of storage beyond what was put in"</strong></summary>
 
 More of one player's items came out of chests, frames, pots or the ground than that player ever put there, so copies were made in storage. The alert names whose items they were, who took the last of them, and where.
 

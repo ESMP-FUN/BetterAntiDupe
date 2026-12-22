@@ -584,16 +584,19 @@ observability:
     interval_seconds: 60
 
 # Automatic update checks (via Modrinth, with GitHub Releases as fallback).
+# The plugin also asks api.esmp.fun whether a newer Better Anti-Dupe Plus (the
+# paid edition) exists, and tells you once per version. It never downloads it.
+# Hide that notice with /adp update plus ignore <version>.
 # Restart the server after changing these settings.
 update:
   # What to do when a newer version is released:
   #   notify     - tell admins in game and in the console (default)
   #   check-only - only check when you run /adp update check
-  #   download   - notify and let admins run /adp update download
+  #   download   - the same as notify; /adp update download works in both
   #   auto-stage - download and stage the new jar automatically for the next
   #                restart. Only use this if you accept unattended updates
   #                verified by the release hash from Modrinth or GitHub.
-  #   off        - never check for updates (for offline or air-gapped servers)
+  #   off        - never check for updates, Plus included (for offline or air-gapped servers)
   mode: notify
 
   # How often to check for updates, in hours.

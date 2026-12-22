@@ -88,7 +88,7 @@ How many minutes after an unclean shutdown to pause automatic removal for alerts
 
 **Default:** `0` (no cap)
 
-The most items taken in one go. For example `64` means one stack at most, however large the extra is.
+The most items taken in one go. For example `64` means one stack at most, however large the extra is. It does not limit `/adp ledger remove <player> confirm`, which you run yourself.
 
 </details>
 
@@ -128,7 +128,11 @@ When enabled, removed items are saved inside `removed-items/` as numbered quaran
 
 **Default:** `enabled: false`
 
-Instead of a single `min_severity` cutoff, turn on `enforcement.escalation.enabled` to choose an action (`ALERT`, `QUARANTINE`, or `QUARANTINE_AND_COMMAND`) for each tier (`medium`, `high`, `critical`). When using `QUARANTINE_AND_COMMAND`, `command` runs on the console only when items were actually removed, with `command_cooldown_seconds` (default `300`) preventing repeat runs. Supported placeholders: `{player}`, `{uuid}`, `{severity}`, `{material}`, `{excess}`, `{amount}`, `{case_id}`.
+Instead of a single `min_severity` cutoff, turn on `enforcement.escalation.enabled` to choose an action (`ALERT`, `QUARANTINE`, or `QUARANTINE_AND_COMMAND`) for each tier. Out of the box `medium` is `ALERT`, and `high` and `critical` are `QUARANTINE`. When using `QUARANTINE_AND_COMMAND`, `command` runs on the console only when items were actually removed, with `command_cooldown_seconds` (default `300`) preventing repeat runs. Supported placeholders: `{player}`, `{uuid}`, `{severity}`, `{material}`, `{excess}`, `{amount}`, `{case_id}`.
+
+{% hint style="warning" %}
+**This command runs by itself, with nobody checking first,** and with full console rights. Run with `QUARANTINE` for a while before you pick `QUARANTINE_AND_COMMAND`, and choose something you can undo, such as a temporary ban or a message to staff. Like all automatic removal it needs `shadow_mode: false` and `auto_delete_dupes: true`.
+{% endhint %}
 
 </details>
 
@@ -144,7 +148,7 @@ When you run `/adp ledger confirm <player>`, this console command runs too. `{pl
 on_confirm_command: "tempban {player} 7d Item duplication"
 ```
 
-This only runs when **you** confirm someone, and shows a **[Confirm]** / **[Cancel]** preview first (use `--confirm` from console). The plugin never bans anyone on its own.
+This only runs when **you** confirm someone, and shows a **[Confirm]** / **[Cancel]** preview first (use `--confirm` from console). The plugin never bans anyone on its own, unless you set up a ban command under `enforcement.escalation` above.
 
 {% hint style="warning" %}
 **Console privilege warning:** `on_confirm_command` executes with full server console privileges, bypassing normal player permissions. Keep it simple, never place untrusted commands here, and only grant `antidupe.ledger.manage` to trusted staff.

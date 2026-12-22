@@ -553,6 +553,7 @@ class ChainOfCustody private constructor(
     suspend fun forgetCachedBalances(player: UUID) = ledgerStorage.forgetCachedBalances(player)
 
     fun onDupeAlert(listener: (DupeAlert) -> Unit) = reconciliationEngine.addAlertListener(listener)
+    fun gateDupeAlerts(listener: (DupeAlert, accepted: () -> Unit) -> Unit) = reconciliationEngine.addAlertGate(listener)
     fun getSuspects(): List<SuspectProfile> = reconciliationEngine.getAllSuspects()
     fun getSuspect(player: UUID): SuspectProfile? = reconciliationEngine.getSuspect(player)
     fun clearSuspect(player: UUID) = reconciliationEngine.clearSuspect(player)

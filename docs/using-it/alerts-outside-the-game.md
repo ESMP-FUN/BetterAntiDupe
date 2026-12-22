@@ -25,7 +25,7 @@ Alerts arrive as coloured boxes, red for the most serious.
 
 1. In Telegram, message **@BotFather**, send `/newbot`, and follow its steps. At the end it gives you a **bot token**, which looks like `123456:ABC-DEF...`.
 2. Add your new bot to the group or channel where alerts should appear.
-3. Add **@getidsbot** to that same group. It replies with the chat id (group ids usually start with `-100`). Remove **@getidsbot** from the group right after copying the id.
+3. Add **@getidsbot** to that same group. It replies with the chat id (group ids usually start with `-100`). Remove **@getidsbot** from the group right after copying the id. It is somebody else's bot and can read along while it is there, so use a new group rather than one your staff already talk in.
 4. In `config.yml`:
 
    ```yaml
@@ -105,7 +105,7 @@ When set above `0` (up to `3600`), alerts arriving inside that window are combin
 
 <summary>Anything else: n8n, Zapier, your own bot</summary>
 
-Turn on `generic` and set `url`. Always use `https://` and include an unguessable secret path or token in the URL, because no separate authentication header is sent:
+Turn on `generic` and set `url`. Always use `https://`. Set a `signing_secret` so your receiver can tell a real alert from a fake one, or put a long random part in the URL if it cannot check signatures:
 
 ```yaml
 notifications:
@@ -134,6 +134,8 @@ Every alert is sent there as a POST with this body:
 }
 ```
 
+With `notifications.server_name` filled in, the body also has a `"server"` line with that name.
+
 </details>
 
 <details>
@@ -148,5 +150,13 @@ A UUID is the permanent id Minecraft gives every account. A player can change th
 
 * **It cannot slow your server.** Alerts are sent in the background. If Discord or Telegram is down, the game carries on, and the console warns you once a minute until it works again.
 * **Alerts follow your language.** The text comes from your `messages.yml`, with colour codes removed.
+
+<details>
+
+<summary>Alerts in a file, or numbers for Prometheus (<code>observability</code>)</summary>
+
+Both are off by default and stay on your own machine. `observability.alert_log` writes every alert as one line in `logs/alerts.jsonl`, and `observability.prometheus` writes counts to `metrics/betterantidupe.prom` for a monitoring tool to read. See [Settings](../reference/settings.md).
+
+</details>
 
 Next: [What it blocks and catches](what-it-blocks-and-catches.md).

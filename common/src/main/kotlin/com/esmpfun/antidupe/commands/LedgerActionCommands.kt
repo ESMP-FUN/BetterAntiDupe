@@ -1,6 +1,8 @@
 package com.esmpfun.antidupe.commands
 
+import com.esmpfun.antidupe.KeyedThrottle
 import com.esmpfun.antidupe.humanizeEnumName
+import com.esmpfun.antidupe.isSafeCommandName
 import com.esmpfun.antidupe.ledger.ChainOfCustody
 import com.esmpfun.antidupe.util.Chat
 import com.esmpfun.antidupe.util.Chat.sendChat
@@ -28,6 +30,9 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
     private val restoring: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val auditRunning = AtomicBoolean(false)
+
+    /** A second click on the same confirm button must not punish twice. */
+    private val confirmCommandThrottle = KeyedThrottle(10_000L)
 
     fun subcommands(): List<LedgerSubcommand> = listOf(
         LedgerSubcommand(
@@ -183,7 +188,9 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                 }
                 coc.confirmSuspect(uuid, confirmedBy = sender.name, reason = reason)
                 sender.sendMessage(Messages.msgFor(sender, "commands.verdict.confirmed", "player" to resolvedName))
-                if (cmd.isNotEmpty()) {
+                if (cmd.isNotEmpty() && "{player}" in cmd && !isSafeCommandName(resolvedName)) {
+                    sender.sendMessage(Messages.msgFor(sender, "commands.verdict.unsafe-name", "player" to resolvedName))
+                } else if (cmd.isNotEmpty() && confirmCommandThrottle.allow(uuid.toString())) {
                     val resolved = cmd.replace("{player}", resolvedName)
                     support.scheduler.runMain(Runnable {
                         support.plugin.server.dispatchCommand(support.plugin.server.consoleSender, resolved)

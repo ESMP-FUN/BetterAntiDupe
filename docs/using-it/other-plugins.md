@@ -54,6 +54,10 @@ Out of the box, EconomyShopGUI will not buy items that carry another plugin's da
    ```
 3. Restart the server.
 
+{% hint style="warning" %}
+**Do you sell custom items (ItemsAdder, Nexo, Oraxen, MMOItems, crate keys)?** Those plugins keep their data in `custom_data` too, so EconomyShopGUI may now treat such an item as the plain one it is made from. Try selling one first, before your players do.
+{% endhint %}
+
 ## Did you rename the mark?
 
 `antidupepro` in step 1 is the standard name of the mark. If you changed `ownership.namespace` in BetterAntiDupe's `config.yml`, use your name there instead. For example, with `namespace: "data"`:
@@ -82,6 +86,19 @@ Step 2 does not change. `custom_data` covers every name.
 * **Items that sit in a plugin are still on the seller's record.** An auction listing or an order delivery comes off the seller's record once someone else receives it. If nobody ever collects it, it stays on.
 * **Older stacks that still will not stack** can be fixed with `/adp fixstacks [player]`. See [Commands & permissions](../reference/commands-and-permissions.md).
 * **Packet and chat plugins:** ViaVersion works out of the box, while ProtocolLib/PacketEvents listeners closer to the encoder run after mark hiding. See [Settings](../reference/settings.md#hiding-the-plugin-from-players) for details.
+
+<details>
+
+<summary>Leave out one plugin or command (<code>ownership.plugin_deliveries</code>)</summary>
+
+* `ignored_plugins`: plugins whose menus are never watched, for example `["MyKits"]`.
+* `trusted_plugins`: watch only these plugins. Empty means all of them.
+* `command_mode`: `DENYLIST` (default) watches every command except the ones in `commands`, `ALLOWLIST` watches only those, and `ALL` watches everything.
+* `commands`: the commands for that list, without the `/`.
+
+Restart the server after changing these.
+
+</details>
 
 <details>
 

@@ -9,7 +9,7 @@
 
 ## 1. Have a Redis running
 
-Your host may offer one, or you can run your own. Note its address, port and password if it has one.
+Your host may offer one, or you can run your own. Note its address, port and password. If it has no password yet, set one first.
 
 ## 2. Point every server at it
 
@@ -28,13 +28,14 @@ redis:
   port: 6379
   database: 1
   password: "REPLACE-WITH-STRONG-PASSWORD"
+  # tls: true   # turn on when Redis runs on another machine and accepts encrypted connections
   timeout: 10
 ```
 
 Use the same `host`, `port` and `database` on all of them. `database` is just a number that keeps these records apart from anything else on that Redis. `redis.timeout` (default `10` seconds) sets how long to wait before giving up on a stalled Redis command, so an unreachable Redis cannot hang the server.
 
 * **Redis Cluster caveat:** standalone Redis and Redis Sentinel support numbered databases like `database: 1`. Redis Cluster only supports `database: 0`; if you use Redis Cluster and share it with another app, set `database: 0` and set a `redis.key_prefix` (for example `"adp"`) on every server.
-* **Single-server SQLite filename:** on one server using `backend: SQLITE`, the records file defaults to `storage.sqlite_ledger_file: "ledger.db"` inside `plugins/BetterAntiDupe/`. Run `/adp backup [file]` to save a consistent live backup under `backups/` without stopping the server.
+* **Single-server SQLite filename:** on one server using `backend: SQLITE`, the records file defaults to `storage.sqlite_ledger_file: "ledger.db"` inside `plugins/BetterAntiDupe/`. Run `/adp backup [file]` to save a consistent live backup under `backups/` without stopping the server. It holds the records only, so keep a private copy of `mark-signing.key` with it.
 * **Optional history retention:** set `storage.retention_days` above `0` to prune entries older than that many days behind a hash-chain checkpoint so verification stays valid. With `storage.archive_pruned: true` (default), pruned entries are written to compressed JSONL files under `archives/` before deletion.
 * **Live Redis Pub/Sub sync:** `redis.pubsub_sync` (default `true`) broadcasts alerts, suspicion verdict updates, and signing-key updates across connected servers in real time.
 
@@ -42,7 +43,7 @@ Use the same `host`, `port` and `database` on all of them. `database` is just a 
 
 <summary>Redis on another machine, or a hosted Redis</summary>
 
-Give Redis a password, and set `tls: true` if it accepts encrypted connections (most hosted Redis services do). That keeps the password and the item records from crossing the network as plain text. If your host gave you a username as well as a password, put it in `username`.
+Give Redis a password, and set `tls: true` if it accepts encrypted connections (most hosted Redis services do). That keeps the password and the item records from crossing the network as plain text. If your host gave you a username as well as a password, put it in `username`. On your own Redis 6 or newer, a separate user just for this plugin is safer than `default`.
 
 ```yaml
 redis:
@@ -58,7 +59,7 @@ redis:
 
 ## 3. Restart each server
 
-The console says it connected. If it could not reach Redis, the plugin does not start and the console says so. See [Troubleshooting](../help/troubleshooting.md).
+The console says it connected. If it could not reach Redis, the console says `started in DEGRADED MODE: item tracking is OFF`: dupe machines are still blocked, but nothing is recorded until you fix it and restart. See [Troubleshooting](../help/troubleshooting.md).
 
 {% hint style="warning" %}
 **Switching does not bring your old records along.** Records already in `ledger.db` stay there. Players simply start fresh in Redis, which is harmless: anything they already own is counted the first time they are checked.

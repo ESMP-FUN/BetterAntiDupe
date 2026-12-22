@@ -154,7 +154,7 @@ When a block is broken or an item frame is knocked down, the plugin knows how mu
 
 When a player's record for an item drops below zero, the plugin normally assumes it missed an honest gain, like a shop purchase, and accepts what they hold. A duper could use that: dupe a few items, store everything so the record drops below zero and is forgiven, then take it all back.
 
-Extra items that carry the player's own mark cannot come from a shop, so the plugin remembers them for a day. If they are stored away and written off like that, it adds them up and alerts once they reach the item's alert threshold. Items from shops and `/give` carry no mark and are still accepted quietly.
+Extra items that carry the player's own mark cannot come from a shop, so the plugin remembers them for a day. If they are stored away and written off like that, it adds them up and alerts once they reach the item's alert threshold. Items from `/give` carry no mark and are still accepted quietly, and shop purchases are added to the record as they arrive.
 
 </details>
 
@@ -194,9 +194,13 @@ Dupers sometimes drop duped goods into a chest and let hoppers carry them away, 
 
 | Setting | What happens |
 | ------- | ------------ |
-| `LOG` (default) | The route is recorded. Nothing changes for players. |
+| `LOG` (default) | The route is recorded, with repeated moves into the same container grouped per minute. Nothing changes for players. |
+| `LOG_ENDPOINTS` | A lighter record: only the start of the route and the places where a player can take the items out. |
 | `BLOCK` | Hoppers, droppers and hopper minecarts cannot move tracked items between containers or pick them up from the ground. Dispensers ejecting into the world and crafters are not blocked. This changes how the game plays. |
+| `BLOCK_SHULKERS` | Hoppers may move normal items, but not shulker boxes and other filled containers. |
 | `OFF` | Machine-moved items are ignored. For very redstone-heavy servers. |
+
+`/adp diag hoppers` shows how busy your hoppers are.
 
 On Minecraft 26.4 a jukebox with a chest on top plays the music discs in that chest by itself. That is allowed with every setting, because the discs only swap between those two blocks and keep their mark.
 

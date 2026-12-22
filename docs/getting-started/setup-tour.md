@@ -42,38 +42,38 @@ Every question looks the same:
 * **Pause** (or pressing **Escape** in a Paper Dialog) saves your place and prints a clickable **[Resume tour]** button in chat. `/adp setup continue` resumes too. **Stop** ends the tour.
 
 {% hint style="info" %}
-**On Spigot, or Paper older than Minecraft 1.21.7?** The game has no such
+**On Spigot, or Paper or Folia older than Minecraft 1.21.7?** The game has no such
 windows there, so the tour runs in chat instead, with the same questions and
 the same buttons as clickable text.
 {% endhint %}
 
 ## Step 2 - Watch first
 
-Questions 2 and 3 decide whether the plugin ever takes items off a player.
+Question 2 decides whether the plugin ever takes items off a player.
 
 **Only watch, never take items back?** Click **Turn on**. The plugin records
 and alerts you, and never removes anything.
 
 <figure><img src="../.gitbook/assets/tour-watch-only.png" alt="Question 2 of 10, 'Only watch, never take items back?', Currently: On"><figcaption></figcaption></figure>
 
-**Take duped items back automatically?** Click **Turn off** for now.
-
-<figure><img src="../.gitbook/assets/tour-take-back.png" alt="Question 3 of 10, 'Take duped items back automatically?', Currently: Off"><figcaption></figcaption></figure>
+With **Turn on**, the tour skips the 4 questions about automatic removal: take items back automatically, how sure the plugin must be, how many items at once, and whether the player is told.
 
 {% hint style="success" %}
 **That is the safe start.** Watch the alerts for a week or two. Once you trust
-what they find, come back and turn removal on. [Watch only, or take dupes
+what they find, run the tour again and click **Turn off** here. [Watch only, or take dupes
 back](watch-or-remove.md) explains both switches.
 {% endhint %}
 
-When Watch-only is **On**, the 4 auto-removal follow-up questions (take back automatically, how sure it must be, how many items at once, whether the player is told) are skipped automatically so you finish faster.
+With **Turn off**, the next question is **Take duped items back automatically?**
+
+<figure><img src="../.gitbook/assets/tour-take-back.png" alt="Question 3 of 10, 'Take duped items back automatically?', Currently: Off"><figcaption></figcaption></figure>
 
 ## Step 3 - Sensitivity and alert channels
 
 The next questions cover balance-check sensitivity and alerts in Discord, Telegram or Slack:
 
 * **How sensitive should balance checks be?** **Balanced (50)** suits most servers. Higher alerts on smaller unexplained amounts and reloads live.
-* **Connect a Discord alert webhook?** On Paper 1.21.7+ Dialogs, you can paste a Discord webhook URL right into the input box (it is validated and never written to your server logs). In chat mode, it points you to `config.yml` so secrets stay out of chat logs. Leave blank to skip.
+* **Connect a Discord alert webhook?** In the windows on Paper and Folia 1.21.7 or newer, you can paste a Discord webhook URL right into the input box (it is checked first and never written to your server logs). It is saved in `config.yml`, so keep that file private. In chat mode, it points you to `config.yml` so secrets stay out of chat logs. Leave blank to skip.
 
 <figure><img src="../.gitbook/assets/tour-alert-level.png" alt="Question 7 of 10, 'Which alerts go to Discord, Telegram or Slack?', four choice buttons"><figcaption></figcaption></figure>
 

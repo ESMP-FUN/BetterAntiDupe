@@ -10,7 +10,7 @@ import org.bukkit.event.HandlerList;
 
 /**
  * Fired just before automatic removal takes duped items from a player (only when
- * {@code auto_delete_dupes} is on). Cancel it to leave the items where they are, or lower the
+ * {@code auto_delete_dupes} is on and {@code shadow_mode} is off). Cancel it to leave the items where they are, or lower the
  * quantity with {@link #setAmount(int)}.
  *
  * <p>Fired on the player's own thread (the main thread outside Folia).

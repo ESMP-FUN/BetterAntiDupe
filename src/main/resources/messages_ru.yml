@@ -288,6 +288,7 @@ commands:
     confirmed: "&e{player} &cподтверждён как дюпер. Подозрение зафиксировано."
     cleared: "&aПодозрение с &e{player}&a снято (ложное срабатывание)."
     ran-command: "&7Выполнена команда наказания: &f/{command}"
+    unsafe-name: "&cНе выполнено: в имени {player} есть пробел или символ, который может изменить действие команды. Накажите этого игрока вручную."
     confirm-prompt: "&eПодтвердить &f{player}&e как дюпера? Выполнится команда консоли: &f/{command}"
     confirm-prompt-console: "&eЧтобы подтвердить &f{player}&e и выполнить &f/{command}&e, используйте: &f/adp ledger confirm {player} --confirm"
     confirm-button: "&c&n[Подтвердить]"

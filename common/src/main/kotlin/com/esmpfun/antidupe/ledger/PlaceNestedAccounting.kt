@@ -32,6 +32,12 @@ internal object PlaceNestedAccounting {
             if (spec.outerTracked) {
                 val availContainers = totalDecrease[spec.outer] ?: 0
                 if (availContainers <= 0) continue
+                // A container whose contents are all still held is the one that came back, so it
+                // must not use up the slot of another one that really left.
+                val contentsLeft = spec.nestedTally.isEmpty() || spec.nestedTally.any { (key, count) ->
+                    count > 0 && (remainingOwnerDecrease[key] ?: 0) > 0 && (remainingDebit[key.second] ?: 0) > 0
+                }
+                if (!contentsLeft) continue
                 totalDecrease[spec.outer] = availContainers - 1
             }
             val sorted = spec.nestedTally.entries.sortedWith(

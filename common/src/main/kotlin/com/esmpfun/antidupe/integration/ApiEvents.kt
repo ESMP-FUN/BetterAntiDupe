@@ -48,10 +48,6 @@ object ApiEvents {
         }
     }
 
-    /** Runs on the player's thread. Returns false when another plugin cancelled the removal or set amount to 0. */
-    fun removalAllowed(player: Player, material: Material, amount: Int, severity: Severity): Boolean =
-        resolveRemovalAmount(player, material, amount, severity) > 0
-
     /**
      * Runs on the player's thread. Returns how many items may be removed after listeners run
      * (0 if cancelled or lowered to 0, clamped to 0..[amount]).

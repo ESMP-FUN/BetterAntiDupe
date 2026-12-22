@@ -583,4 +583,19 @@ class GuardListenersTest {
         assertFalse(HiddenMenuGuard.closesFreshMenu(fake(org.bukkit.entity.Villager::class.java)))
         assertFalse(HiddenMenuGuard.closesFreshMenu(fake(org.bukkit.entity.Player::class.java)))
     }
+
+    @Test
+    fun `teleporting with no container open is not treated as leaving one`() {
+        val world = fakeWorld()
+        val listener = DuperPreventionListener(true, true, true, true, true, PlatformScheduler(fakePlugin(), FakeBackend()), CapturingLogger())
+        fun teleport(player: Player) = listener.onPlayerTeleport(
+            org.bukkit.event.player.PlayerTeleportEvent(player, Location(world, 0.0, 64.0, 0.0), Location(world, 500.0, 64.0, 0.0))
+        )
+        var closed = 0
+        val here = Location(world, 0.0, 64.0, 0.0)
+        teleport(fakePlayer(world = world, topType = InventoryType.CRAFTING, topLocation = here, onClose = { closed++ }))
+        assertEquals(0, closed)
+        teleport(fakePlayer(world = world, topType = InventoryType.CHEST, topLocation = here, onClose = { closed++ }))
+        assertEquals(1, closed)
+    }
 }

@@ -351,6 +351,7 @@ class SqliteLedgerStorageContractTest : LedgerStorageContract() {
                 st.execute("INSERT INTO ledger_balance(player, material, balance) VALUES ('$player', 'GRASS', 4)")
                 st.execute("INSERT INTO ledger_balance(player, material, balance) VALUES ('$player', 'SHORT_GRASS', 3)")
                 st.execute("INSERT INTO world_stock(owner, material, amount) VALUES ('$player', 'SCUTE', 5)")
+                st.execute("INSERT INTO pending_enforcement(player, player_name, material, wanted, severity, message_key, created_at) VALUES ('$player', 'Al', 'SCUTE', 2, 'HIGH', 'k', 1)")
                 st.execute("INSERT INTO pickup_history(entity_uuid, player_uuid, material, amount, picked_up_at) VALUES ('$entity', '$player', 'SCUTE', 2, ${System.currentTimeMillis()})")
             }
         }
@@ -359,6 +360,8 @@ class SqliteLedgerStorageContractTest : LedgerStorageContract() {
         assertEquals(7, reopened.getBalance(player, Material.SHORT_GRASS))
         assertEquals(mapOf(Material.SHORT_GRASS to 7), reopened.getAllBalances(player))
         assertEquals(5, reopened.adjustWorldStock(player, Material.TURTLE_SCUTE, 0))
+        reopened.deletePendingEnforcement(player, Material.TURTLE_SCUTE)
+        assertTrue(reopened.getPendingEnforcements(player).isEmpty())
         val pickup = assertNotNull(reopened.getEntityPickup(entity))
         assertEquals(Material.TURTLE_SCUTE, pickup.material)
         assertEquals(2, pickup.amount)
@@ -419,6 +422,8 @@ class SqliteLedgerStorageContractTest : LedgerStorageContract() {
         assertEquals(1, pending.size)
         assertEquals(7, pending.single().wanted)
         assertEquals(Severity.CRITICAL, pending.single().severity)
+        s.savePendingEnforcement(PendingEnforcement(p, "Alice", Material.DIAMOND_BLOCK, 1, Severity.MEDIUM, "alerts.entity-dupe", now + 2))
+        assertEquals(Severity.CRITICAL, s.getPendingEnforcements(p).single().severity)
         s.deletePendingEnforcement(p, Material.DIAMOND_BLOCK)
         assertTrue(s.getPendingEnforcements(p).isEmpty())
 
@@ -436,6 +441,15 @@ class SqliteLedgerStorageContractTest : LedgerStorageContract() {
         val backupRes = s.backupTo(backupFile)
         assertTrue(backupRes.success, backupRes.error)
         assertTrue(backupFile.isFile && backupRes.sizeBytes > 0L)
+        assertTrue(s.backupTo(backupFile).success, "a second backup replaces the first")
+
+        // A backup that fails leaves the previous one alone.
+        val before = backupFile.readBytes()
+        val inTheWay = File(file.parentFile, "backup-test.db.partial").apply { mkdirs() }
+        File(inTheWay, "x").writeText("x")
+        assertTrue(!s.backupTo(backupFile).success)
+        assertTrue(before.contentEquals(backupFile.readBytes()))
+        inTheWay.deleteRecursively()
 
         // Checkpoint-preserving compaction + archive + idempotency
         val oldTs = 1_000_000L
