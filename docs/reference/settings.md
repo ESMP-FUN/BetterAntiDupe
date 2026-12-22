@@ -200,7 +200,7 @@ Fine-tuning for `prevent-hidden-menu-dupers` (reloads live). `base_grace_ms` (50
 
 **Default:** `RECORD`
 
-What happens when someone switches out of creative mode. What they carry becomes their new record, and the change shows up in their history as `LEFT_CREATIVE`. `ALERT` also alerts staff when they carry out more of an item than their record showed. `/adp reload` applies it.
+What happens when someone switches out of creative mode. What they carry becomes their new record, and the change shows up in their history as `Left creative`. `ALERT` also alerts staff when they carry out more of an item than their record showed. `/adp reload` applies it.
 
 </details>
 

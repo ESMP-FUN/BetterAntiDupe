@@ -3,12 +3,12 @@
 An alert in chat looks like this:
 
 ```
-[DUPE] Steve (Item count mismatch) DIAMOND_BLOCK: Carrying 20, but only 12 are accounted for (8 extra) [CRITICAL]
+[DUPE] Steve (Item count mismatch) Diamond Block: Carrying 20, but only 12 are accounted for (8 extra) [CRITICAL]
 ```
 
 In game it is a red line with two buttons (see [Your first alert](../getting-started/first-alert.md#step-2---read-the-line) for a breakdown of each part and what the `[CRITICAL]` badge means):
 
-<figure><img src="../.gitbook/assets/alert-chat.png" alt="A real BALANCE_DISCREPANCY alert in chat with the [History] and [Stash] buttons"><figcaption></figcaption></figure>
+<figure><img src="../.gitbook/assets/alert-chat.png" alt="A real 'Item count mismatch' alert in chat with the [History] and [Stash] buttons"><figcaption></figcaption></figure>
 
 Steve is carrying 20 diamond blocks, but the plugin only saw them gain 12. The 8 extra are what you are looking into. Here is how to go from that line to a decision, in about five minutes.
 
@@ -16,9 +16,9 @@ If you can use the `/adp ledger` commands, the alert ends with two buttons: **[H
 
 <details>
 
-<summary>What is <code>DIAMOND_BLOCK</code>?</summary>
+<summary>Why does it sometimes say <code>DIAMOND_BLOCK</code>?</summary>
 
-That is the item's Material name, the name Minecraft itself uses in commands like `/give`. It is always in capitals with underscores, for example `ENCHANTED_GOLDEN_APPLE`.
+Alerts name the item in plain words. The lists below, and the commands you type, use its Material name, the name Minecraft itself uses in commands like `/give`. It is always in capitals with underscores, for example `ENCHANTED_GOLDEN_APPLE`.
 
 </details>
 
@@ -71,7 +71,7 @@ Possible outcomes:
 
 To narrow it down, add one of `plugin`, `grant`, `container`, `hopper`, `creative`, `reconcile` or `dupe` as the filter, or any word such as `diamond_block`.
 
-Shows 15 records per page, newest first, with **[< Prev]** and **[Next >]** buttons when more pages exist. A `+` is something gained, a `-` something lost. A `RECONCILE +0 AIR` line marks a routine balance check that came back clean with no items gained or lost. When other players were nearby during a gain, a tag like `[3W]` appears at the end (here, three witnesses).
+Shows 15 records per page, newest first, with **[< Prev]** and **[Next >]** buttons when more pages exist. A `+` is something gained, a `-` something lost. A line that only says `Checked` is a note the plugin made for itself, such as when the player's record was started or cleared. `Checked +0` with an item name means extras of that item were found or taken back at that moment. When other players were nearby during a gain, a tag like `[3W]` appears at the end (here, three witnesses).
 
 ## 4. Find the stash
 

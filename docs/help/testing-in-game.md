@@ -32,7 +32,7 @@ Manual `/adp ledger reconcile <your name>` ignores the automatic balance-check c
 
 1. In creative, take a stack of diamond blocks from the creative menu.
 2. Switch to survival (`/gamemode survival`).
-3. Run `/adp ledger history <your name>`. The newest lines include `LEFT_CREATIVE` with `DIAMOND_BLOCK`.
+3. Run `/adp ledger history <your name>`. The newest lines include `Left creative` with `DIAMOND_BLOCK`.
 4. Run `/adp ledger reconcile <your name>`. It comes back clean, because what you carried out became your record.
 
 ## Can you find a stash?
@@ -117,6 +117,9 @@ There is no safe way to fake a real dupe for this test. When a real one comes in
 ## Quick checks for extra commands
 
 * **Inspect a held item (`/adp inspect`):** hold a tracked diamond block in survival and run `/adp inspect`. It shows whether the item is tracked, its signed owner mark status, owner UUID, and any nested tracked counts.
+
+  <figure><img src="../.gitbook/assets/inspect-item.png" alt="The Held Item Inspection lines for 8 diamond blocks, tracked, signed and owned by the test player"><figcaption></figcaption></figure>
+
 * **Check owner mark signing (`/adp marks`):** run `/adp marks` to confirm the active signing key ID, unsigned/v1 policy, and check counters.
 * **Guided setup tour (`/adp setup`):** run `/adp setup` (or `/adp setup chat`), press `Escape` or click **Pause**, and confirm the chat prints a clickable **[Resume tour]** button.
 * **Tag hiding (non-OP account):** log in on a **non-OP** account without `antidupe.tag.view`, carry a tracked diamond block, and inspect it with an item-data viewer mod. The owner mark should be stripped from the client while `/adp inspect` still sees it on the server.
