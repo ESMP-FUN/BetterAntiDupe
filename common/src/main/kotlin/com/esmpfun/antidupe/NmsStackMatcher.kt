@@ -48,11 +48,21 @@ internal object NmsStackMatcher {
         "ServerboundEditBookPacket", "PacketPlayInBEdit", "ServerboundSignUpdatePacket", "PacketPlayInUpdateSign"
     )
 
-    private val HOES = setOf("HoeItem", "ItemHoe")
-    private val PORTAL_SOURCES = setOf(
-        "EnderEyeItem", "ItemEnderEye", "EndDragonFight",
-        "EnderDragonBattle", "DragonRespawnAnimation", "EnumDragonRespawn", "EndPodiumFeature"
+    private const val ITEM_PACKAGE = "net.minecraft.world.item"
+    private const val END_PACKAGE = "net.minecraft.world.level.dimension.end"
+
+    // From 26.3 a hoe has no class of its own; every tool that changes a block goes through BlockTransformer.
+    private val HOE_CLASSES = listOf(
+        "$ITEM_PACKAGE.HoeItem", "$ITEM_PACKAGE.ItemHoe", "net.minecraft.core.component.BlockTransformer"
     )
+    private val ENDER_EYE_CLASSES = listOf("$ITEM_PACKAGE.EnderEyeItem", "$ITEM_PACKAGE.ItemEnderEye")
+    private val DRAGON_FIGHT_CLASSES = listOf(
+        "$END_PACKAGE.EndDragonFight", "$END_PACKAGE.EnderDragonFight", "$END_PACKAGE.EnderDragonBattle"
+    )
+
+    private val HOES = HOE_CLASSES.map { it.substringAfterLast('.') }.toSet()
+    private val PORTAL_SOURCES = (ENDER_EYE_CLASSES + DRAGON_FIGHT_CLASSES).map { it.substringAfterLast('.') }.toSet() +
+        setOf("DragonRespawnAnimation", "DragonRespawnStage", "EnumDragonRespawn", "EndPodiumFeature")
 
     private val walker = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
 
@@ -147,18 +157,15 @@ internal object NmsStackMatcher {
         if (!packetListenerFound) {
             missing += "hidden-menu packet listener (ServerGamePacketListenerImpl/PlayerConnection)"
         }
-        val hoeFound = classExists("net.minecraft.world.item.HoeItem") ||
-            classExists("net.minecraft.world.item.ItemHoe")
-        val enderEyeFound = classExists("net.minecraft.world.item.EnderEyeItem") ||
-            classExists("net.minecraft.world.item.ItemEnderEye")
-        val dragonFightFound = classExists("net.minecraft.world.level.dimension.end.EndDragonFight") ||
-            classExists("net.minecraft.world.level.dimension.end.EnderDragonBattle")
+        val hoeFound = HOE_CLASSES.any(classExists)
+        val enderEyeFound = ENDER_EYE_CLASSES.any(classExists)
+        val dragonFightFound = DRAGON_FIGHT_CLASSES.any(classExists)
         val revertedSourcesFound = hoeFound && enderEyeFound && dragonFightFound
         if (!revertedSourcesFound) {
             val parts = listOfNotNull(
-                "HoeItem/ItemHoe".takeIf { !hoeFound },
+                "HoeItem/ItemHoe/BlockTransformer".takeIf { !hoeFound },
                 "EnderEyeItem/ItemEnderEye".takeIf { !enderEyeFound },
-                "EndDragonFight/EnderDragonBattle".takeIf { !dragonFightFound }
+                "EndDragonFight/EnderDragonFight/EnderDragonBattle".takeIf { !dragonFightFound }
             )
             missing += "reverted-placement drop sources (${parts.joinToString(", ")})"
         }

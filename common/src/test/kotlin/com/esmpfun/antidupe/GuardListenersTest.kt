@@ -481,6 +481,39 @@ class GuardListenersTest {
     }
 
     @Test
+    fun `a player leaving the world is not a closed container view, but someone looking inside them is`() {
+        val world = fakeWorld("world")
+        var ownClosed = 0
+        var staffClosed = 0
+        val viewers = mutableListOf<HumanEntity>()
+        val inv = proxy<org.bukkit.inventory.PlayerInventory> { method, _ -> if (method == "getViewers") viewers else null }
+        val id = UUID.randomUUID()
+        val owner = proxy<Player> { method, _ ->
+            when (method) {
+                "getUniqueId" -> id
+                "getInventory" -> inv
+                "getType" -> EntityType.PLAYER
+                "getLocation" -> Location(world, 0.0, 64.0, 0.0)
+                "closeInventory" -> { ownClosed++; null }
+                else -> null
+            }
+        }
+        val staff = fakePlayer(world = world, topLocation = Location(world, 0.0, 64.0, 0.0), onClose = { staffClosed++ })
+        val logger = CapturingLogger()
+        val listener = DuperPreventionListener(true, true, true, true, true, PlatformScheduler(fakePlugin(), FakeBackend()), logger)
+
+        viewers.add(owner)
+        listener.onEntityRemove(EntityRemoveEvent(owner, EntityRemoveEvent.Cause.DEATH))
+        assertEquals(0, ownClosed)
+        assertTrue(logger.messages.isEmpty())
+
+        viewers.add(staff)
+        listener.onEntityRemove(EntityRemoveEvent(owner, EntityRemoveEvent.Cause.DEATH))
+        assertEquals(0, ownClosed)
+        assertEquals(1, staffClosed)
+    }
+
+    @Test
     fun `DisconnectGuard blocks post-quit projectiles and actions with per-player alerts`() {
         val alerts = mutableListOf<DupeAlert>()
         val logger = CapturingLogger()

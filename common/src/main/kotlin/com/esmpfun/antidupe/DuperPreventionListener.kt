@@ -536,7 +536,8 @@ class DuperPreventionListener(
     }
 
     private fun closeEntityViewers(entity: Entity, holder: InventoryHolder, reason: DesyncReason) {
-        val viewers = holder.inventory.viewers.toList()
+        // Players always count as viewers of their own inventory, which is no container.
+        val viewers = holder.inventory.viewers.filter { it.uniqueId != entity.uniqueId }
         if (viewers.isEmpty()) return
         val closedNow = closeViewersSafely(viewers, entity.location, reason, "desync|entity|${entity.type}|${reason.key}") { count ->
             "Closed $count viewer(s) of ${entity.type} inventory on ${reason.label} [reason=container_desync:${reason.key}]"

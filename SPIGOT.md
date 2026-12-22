@@ -27,7 +27,7 @@ The defaults are sensible, and nothing is ever taken from a player until you dec
 [SIZE=6][COLOR=#3b82f6][B]Will it work on my server?[/B][/COLOR][/SIZE]
 [LIST]
 [*][B]Server software:[/B] Paper, Folia, Spigot, or a Paper fork
-[*][B]Minecraft:[/B] 1.21.x and 26.x, all with the same download (26.4 on Paper preview builds)
+[*][B]Minecraft:[/B] 1.21.x and 26.x, all with the same download (up to 26.4.1, where Paper still marks its builds as alpha)
 [*][B]Java:[/B] 21+ for [ICODE]1.21.x[/ICODE] or 25+ for [ICODE]26.x[/ICODE]
 [*][B]Anything else:[/B] Nothing. Uses the server's built-in SQLite; Redis is optional.
 [/LIST]

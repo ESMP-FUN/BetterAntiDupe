@@ -24,7 +24,7 @@ Cutting a release happens by pushing a `v*` git tag to GitHub. The GitHub Action
 - [ ] Smoke-test the ProGuarded jar on:
   - [ ] Paper 1.21.x (`./gradlew runServer -PrunMc=1.21.11`)
   - [ ] Paper 26.x (`./gradlew runServer -PrunMc=26.3`)
-  - [ ] Paper 26.4 preview (`./gradlew runServer -PrunMc=26.4`)
+  - [ ] Paper 26.4.1 (`./gradlew runServer -PrunMc=26.4.1`)
   - [ ] Folia (confirm region scheduler starts cleanly with no errors)
   - [ ] Spigot (confirm no `VerifyError` or missing Paper-only class errors on enable)
 - [ ] Confirm `git status` is clean on `master`.

@@ -352,7 +352,8 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                                 entry.metadata.containerType.equals("HOPPER", ignoreCase = true)
                             "creative" -> action == "left_creative"
                             "reconcile" -> action == "reconcile"
-                            "dupe" -> note.contains("enforced_removal") || note.contains("washed_surplus") || action == "reconcile"
+                            "dupe" -> note.contains("enforced_removal") || note.contains("washed_surplus") ||
+                                (action == "reconcile" && entry.material != Material.AIR)
                             else -> action.contains(filter) || note.contains(filter) || entry.material.name.lowercase().contains(filter)
                         }
                     }
@@ -367,7 +368,9 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                     sender.sendMessage(Messages.msgFor(sender, "commands.history.header", "player" to resolvedName))
                     history.forEach { entry ->
                         val time = CommandSupport.formatTimestamp(entry.timestamp)
-                        val qty = if (entry.quantity >= 0)
+                        // Bookkeeping entries such as the first-join check are not about an item.
+                        val aboutItem = entry.material != Material.AIR
+                        val qty = if (!aboutItem) "" else if (entry.quantity >= 0)
                             Messages.msgFor(sender, "commands.history.qty-gain", "n" to entry.quantity)
                         else Messages.msgFor(sender, "commands.history.qty-loss", "n" to entry.quantity)
                         val witness = entry.metadata.witnessCount
@@ -376,7 +379,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                             ?.let { Messages.msgFor(sender, "commands.history.attribution", "note" to it.take(64)) } ?: ""
                         sender.sendMessage(Messages.msgFor(sender, "commands.history.line",
                             "time" to time, "action" to support.actionLabel(sender, entry.action), "qty" to qty,
-                            "material" to entry.material.name, "witness" to witness) + attribution)
+                            "material" to if (aboutItem) entry.material.name else "", "witness" to witness).trimEnd() + attribution)
                     }
                     sendPaginationFooter(sender, page, hasNext) { targetPage ->
                         if (filter != null) "/adp ledger history $resolvedName $filter $targetPage"

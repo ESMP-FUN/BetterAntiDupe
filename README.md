@@ -43,7 +43,7 @@ To confirm it is working, mine a diamond block in survival and run
 | | |
 |---|---|
 | **Server software** | Paper, Folia, Spigot, or a Paper-compatible fork (Purpur, Pufferfish, ...) |
-| **Minecraft** | 1.21.0 - 1.21.11, 26.1 - 26.4 (26.4 targets Paper 26.4 preview builds) |
+| **Minecraft** | 1.21.0 - 1.21.11, 26.1 - 26.4.1 (Paper still marks its 26.4.1 builds as alpha) |
 | **Java** | 21+ for 1.21.x, 25+ for 26.x |
 | **External services** | None. Uses the server's built-in SQLite driver; Redis is optional for multi-server networks. |
 

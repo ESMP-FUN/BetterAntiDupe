@@ -235,6 +235,27 @@ class PreventionGuardsTest {
         assertFalse(missing.healthy)
         assertEquals(2, missing.missingDescriptions.size)
 
+        // Class names per Minecraft version, taken from the server jars.
+        val item = "net.minecraft.world.item"
+        val end = "net.minecraft.world.level.dimension.end"
+        val listener = "net.minecraft.server.network.ServerGamePacketListenerImpl"
+        val transformer = "net.minecraft.core.component.BlockTransformer"
+        val perVersion = mapOf(
+            "1.21.11" to setOf("$item.HoeItem", "$end.EndDragonFight"),
+            "26.1 and 26.2" to setOf("$item.HoeItem", "$end.EnderDragonFight"),
+            "26.3 and 26.4" to setOf(transformer, "$end.EnderDragonFight")
+        )
+        for ((version, names) in perVersion) {
+            val present = names + listOf("net.minecraft.server.MinecraftServer", listener, "$item.EnderEyeItem")
+            assertTrue(NmsStackMatcher.probeRuntimeSymbols { it in present }.healthy, version)
+        }
+        fun source(className: String) = NmsStackMatcher.matchRevertedDropFrames(
+            sequenceOf(hoeFrame.copy(className = className, simpleName = className.substringAfterLast('.')))
+        )
+        assertEquals(NmsStackMatcher.RevertedDropSource.HOE, source(transformer))
+        assertEquals(NmsStackMatcher.RevertedDropSource.BLOCK, source("$end.EnderDragonFight"))
+        assertEquals(NmsStackMatcher.RevertedDropSource.BLOCK, source("$end.DragonRespawnStage\$3"))
+
         val outsideServer = NmsStackMatcher.probeRuntimeSymbols { false }
         assertTrue(outsideServer.healthy)
     }

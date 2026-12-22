@@ -38,11 +38,11 @@ project(":api").version = version
 // sneaks in. At startup ServerAdapters picks the newest adapter that fits.
 // ============================================================================
 // Paper APIs are compileOnly (and ProGuard library inputs), never shipped. paper121 is published
-// only as a SNAPSHOT. paper264 defaults to the latest tested build until a stable 26.4 release
-// is available and can be overridden via -Ppaper264Api=...
+// only as a SNAPSHOT. paper264 defaults to the latest tested build until a stable 26.4.1 release
+// is available and can be overridden via -Ppaper264Api=... (Paper moved on from 26.4 to 26.4.1).
 val paper121 = "1.21.11-R0.1-SNAPSHOT"
 val paper262 = "26.2.build.129-stable"
-val paper264 = (findProperty("paper264Api") as String?) ?: "26.4.build.64-alpha"
+val paper264 = (findProperty("paper264Api") as String?) ?: "26.4.1.build.83-alpha"
 
 val lettuce = "7.9.0.RELEASE"
 
@@ -461,7 +461,7 @@ runPaper {
 tasks.runServer {
     dependsOn(proguardJar)
     // ./gradlew runServer -PrunMc=1.21.1 boots the same jar on another version.
-    val mc = (findProperty("runMc") as String?) ?: "26.3"
+    val mc = (findProperty("runMc") as String?) ?: "26.4.1"
     minecraftVersion(mc)
     // 1.21 servers run on Java 21, 26.x on Java 25.
     javaLauncher.set(javaToolchains.launcherFor {

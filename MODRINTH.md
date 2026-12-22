@@ -27,7 +27,7 @@ Install it and you are protected.<br>The defaults are sensible, and nothing is e
 | | |
 |---|---|
 | **Server software** | Paper, Folia, Spigot, or a Paper fork |
-| **Minecraft** | 1.21.x and 26.x, all with the same download (26.4 on Paper preview builds) |
+| **Minecraft** | 1.21.x and 26.x, all with the same download (up to 26.4.1, where Paper still marks its builds as alpha) |
 | **Java** | 21+ for `1.21.x` or 25+ for `26.x` |
 | **Anything else** | Nothing. Uses the server's built-in SQLite; Redis is optional. |
 

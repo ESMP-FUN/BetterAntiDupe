@@ -6,7 +6,7 @@ Running several servers that players move between? Do this on each one, then rea
 
 ## 1. Download it
 
-Download `BetterAntiDupe-4.11.0.jar`. The same jar works on Minecraft 1.21.x and 26.x. When the server starts, the console says which Minecraft version it is set up for, for example `Using the support for Minecraft 26.4.`
+Download `BetterAntiDupe-4.11.0.jar`. The same jar works on Minecraft 1.21.x and 26.x. When the server starts, the console says which Minecraft version it is set up for, for example `Loaded server support for Minecraft 26.4 and newer.`
 
 ## 2. Put it in your plugins folder
 
@@ -18,7 +18,7 @@ Look in your console for these lines:
 
 ```
 [DUPE »] === BetterAntiDupe v4.11.0 ===
-[DUPE »] Using the support for Minecraft 26.4.
+[DUPE »] Loaded server support for Minecraft 26.4 and newer.
 [DUPE »] === BetterAntiDupe enabled successfully ===
 ```
 
@@ -32,7 +32,7 @@ Want to see it working for yourself? [Testing in-game](../help/testing-in-game.m
 
 ## Paper, Folia and Spigot differences
 
-One jar runs on Paper, Folia and Spigot (Minecraft 1.21.0 to 1.21.11 on Java 21+, and 26.1 to 26.4 on Java 25+). Core protections, the item ledger, owner-mark hiding (`hide_tag_from_clients`), SQLite/Redis storage, commands and the Java API work the same on all three. The small differences are:
+One jar runs on Paper, Folia and Spigot (Minecraft 1.21.0 to 1.21.11 on Java 21+, and 26.1 to 26.4.1 on Java 25+). Core protections, the item ledger, owner-mark hiding (`hide_tag_from_clients`), SQLite/Redis storage, commands and the Java API work the same on all three. The small differences are:
 
 | Feature | Paper | Folia | Spigot |
 | --- | --- | --- | --- |
