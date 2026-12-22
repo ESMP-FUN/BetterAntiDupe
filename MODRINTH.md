@@ -203,3 +203,7 @@ More info? [Read about it in the docs](https://esmp-fun.gitbook.io/plugins/bette
 - **Source and issues**: [github.com/ESMP-FUN/BetterAntiDupe](https://github.com/ESMP-FUN/BetterAntiDupe)
 - **Security / dupe bypass reports**: [report privately](https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new), please not in a review or discussion
 - **Changelog**: [CHANGELOG.md](https://github.com/ESMP-FUN/BetterAntiDupe/blob/master/CHANGELOG.md)
+
+---
+
+[![Better Anti-Dupe Plus: everyone's items stack in shared chests, and items from before the install are covered too](https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/brand/bad-plus-strip-1280x180.png)](https://esmp.fun/plugins)

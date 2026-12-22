@@ -186,5 +186,9 @@ More info? [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/reference/
 [*][B]Security / dupe bypass reports[/B]: [URL='https://github.com/ESMP-FUN/BetterAntiDupe/security/advisories/new']report privately[/URL], please not in a review or discussion
 [*][B]Changelog[/B]: [URL='https://github.com/ESMP-FUN/BetterAntiDupe/blob/master/CHANGELOG.md']CHANGELOG.md[/URL]
 [/LIST]
+[CENTER][SIZE=3][COLOR=#808080]
+------------------------------
+[/COLOR][/SIZE][/CENTER]
+[CENTER][URL='https://esmp.fun/plugins'][IMG]https://raw.githubusercontent.com/ESMP-FUN/BetterAntiDupe/refs/heads/master/brand/bad-plus-strip-1280x180.png[/IMG][/URL][/CENTER]
 [CENTER][SIZE=3][I]If BetterAntiDupe saved you from cleaning up a dupe wave, a positive review[/I]
 [I]on this page is the best way to support development.[/I][/SIZE][/CENTER]

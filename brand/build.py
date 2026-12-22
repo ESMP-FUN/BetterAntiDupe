@@ -18,15 +18,22 @@ BG     = "#0B1729"
 LIFT   = "#27497A"   # the soft light behind the mark
 AMBER  = "#FFB000"
 INLAY  = "#CE9108"   # AMBER at 80% over BG, premixed so the two halves never stack up
+AQUA   = "#4AEDD9"   # the diamond's own colour, the accent of the Plus edition
+PLATE_TOP    = "#1D3A63"
+PLATE_BOTTOM = "#0D1D35"
 TEXT   = "#FFFFFF"
 MUTED  = "#9AABC2"
 
 FACE_TOP    = "#E8EEF2"
 FACE_BOTTOM = "#A3B0BB"
+INNER_TOP    = "#AEBBC7"   # the rim's inner bevel, which faces away from the light
+INNER_BOTTOM = "#6F7F8F"
 WALL        = "#C9D2DA"
 SHADOW      = "#223149"   # what the steel darkens towards as it turns out of the light
 
 WORD_FONT = "'Space Grotesk','Outfit','Segoe UI',system-ui,sans-serif"
+# Width of "Better Anti-Dupe" at 74px with its tracking, so the edition can sit right after it.
+WORD_W74 = 568.3
 BODY_FONT = "'Inter','Inter Variable','Segoe UI',system-ui,sans-serif"
 
 # ------------------------------------------------------------- the tagline ---
@@ -42,16 +49,16 @@ PHRASES = [
     "across every server on your network.",
 ]
 
-# Inter 500 at 25px, default optical size. Static SVG can't measure text, so
+# Inter 500 at 25px, optical size 25, which is what browsers and rsvg pick. Static SVG can't measure text, so
 # re-measure after editing a phrase (see README) or its rule comes out the wrong length.
-LEAD_W25 = 272.3
+LEAD_W25 = 260.5
 PHRASE_W25 = {
-    "and tells you who tried.":             277.7,
-    "before it reaches your economy.":      386.2,
-    "and shows you where the items went.":  449.8,
-    "inside chests, shulkers and bundles.": 433.5,
-    "without changing how items stack.":    414.7,
-    "across every server on your network.": 446.5,
+    "and tells you who tried.":             263.3,
+    "before it reaches your economy.":      366.5,
+    "and shows you where the items went.":  428.8,
+    "inside chests, shulkers and bundles.": 410.6,
+    "without changing how items stack.":    396.1,
+    "across every server on your network.": 422.5,
 }
 
 FILL = 3.50   # rule travels the width of the ending
@@ -79,7 +86,7 @@ RIM = ((0, 110), [
     ("L", (140, 206)),
     ("C", (140, 322), (74, 396), (0, 428)),
 ])
-RIM_W = 13.0       # face-on width of the steel
+RIM_W = 15.0       # face-on width of the steel
 RIM_D = 16.0       # front-to-back thickness, which only shows while it turns
 INLAY_PATH = ((0, 134), [
     ("C", (48, 134), (86, 128), (118, 122)),
@@ -90,19 +97,20 @@ INLAY_W = 3.5
 CURVE_STEPS = 12   # the animated SVG stores every point once per keyframe, so keep this low
 
 GEM_MAP = """
-....EEEE....
-...EHHHLE...
-..EHHLLLCE..
-.EHLLCHCME..
-.EHLCCCCCME.
-EHLCCCCCCMME
-EHLCCCCCCMME
-EHLCCCCCCMDE
-ELMDDDDDDDDE
-.ELMMMMMMDE.
-.EDMMMMMMDE.
-..EDMMMMDE..
-...EEEEEE...
+...EEEEEEEEEE...
+..EHHLLLLLLCCE..
+.EHHLHLLLLCCCME.
+EHHLLLLLLCCCCMME
+EHLLLLLLCCCCCMME
+EMMMMMMMMMDDDDDE
+ELLLCCCCCCMMMMDE
+.ELLCCCCCCMMMDE.
+..ELLCCCCCMMDE..
+...ELCCCCMMDE...
+....ELCCCMDE....
+.....ELCMDE.....
+......ECDE......
+.......EE.......
 """.strip().splitlines()
 
 GEM_TONES = {
@@ -113,9 +121,9 @@ GEM_TONES = {
     "D": "#168276",
     "E": "#0B4F49",
 }
-PIXEL = 13
+PIXEL = 12
 GEM_X = C - PIXEL * len(GEM_MAP[0]) / 2
-GEM_Y = 164
+GEM_Y = 168
 
 
 def _half(outline):
@@ -160,6 +168,7 @@ _RIGHT, _ENDS = _half(RIM)
 _LOOP = _RIGHT + [(-x, y) for x, y in reversed(_RIGHT[1:-1])]
 RIM_OUT = _offset(_LOOP, RIM_W / 2)
 RIM_IN = _offset(_LOOP, -RIM_W / 2)
+RIM_MID = _offset(_LOOP, -RIM_W / 14)   # where the two bevels of the rim meet
 
 # Each curve and straight of the rim is its own shape. Drawn as one shape, the
 # top curve folds back over the side near edge on and the overlap cancels out,
@@ -226,9 +235,9 @@ def _state(angle, front=None):
     proj = _projector(angle)
     fz = RIM_D / 2 if front else -RIM_D / 2
 
-    def face(idx):
-        return _poly([proj(RIM_OUT[i], fz) for i in idx]
-                     + [proj(RIM_IN[i], fz) for i in reversed(idx)])
+    def face(idx, outer, inner):
+        return _poly([proj(outer[i], fz) for i in idx]
+                     + [proj(inner[i], fz) for i in reversed(idx)])
 
     def wall(edge, idx):
         return _poly([proj(edge[i], RIM_D / 2) for i in idx]
@@ -239,12 +248,16 @@ def _state(angle, front=None):
     inlay_r, inlay_l = _inlay(proj)
     parts = dict(
         back=f"{1 - DIM * abs(sa):.3f}",
-        top=_lit(FACE_TOP, k_face), bottom=_lit(FACE_BOTTOM, k_face), wall=_lit(WALL, k_wall),
+        top=_lit(FACE_TOP, k_face), bottom=_lit(FACE_BOTTOM, k_face),
+        in_top=_lit(INNER_TOP, k_face), in_bottom=_lit(INNER_BOTTOM, k_face), wall=_lit(WALL, k_wall),
         inlay_r=inlay_r, inlay_l=inlay_l,
+        plate=_poly([proj(p) for p in RIM_IN]),
     )
     for i, (left, right) in enumerate(zip(LEFT_SECTIONS, RIGHT_SECTIONS)):
-        parts[f"left_face{i}"] = face(left)
-        parts[f"right_face{i}"] = face(right)
+        parts[f"left_face{i}"] = face(left, RIM_OUT, RIM_MID)
+        parts[f"right_face{i}"] = face(right, RIM_OUT, RIM_MID)
+        parts[f"left_bevel{i}"] = face(left, RIM_MID, RIM_IN)
+        parts[f"right_bevel{i}"] = face(right, RIM_MID, RIM_IN)
         parts[f"inner_wall{i}"] = wall(RIM_IN, left)
         parts[f"outer_wall{i}"] = wall(RIM_OUT, right)
     return parts
@@ -309,7 +322,8 @@ def gem():
                     f'<rect x="{GEM_X + c * PIXEL:g}" y="{GEM_Y + r * PIXEL:g}" '
                     f'width="{run * PIXEL}" height="{PIXEL}" fill="{GEM_TONES[ch]}"/>')
             c += run
-    return f'<path d="{d}" fill="{GEM_TONES["E"]}"/>\n    ' + "\n    ".join(rects)
+    return (f'<g shape-rendering="crispEdges"><path d="{d}" fill="{GEM_TONES["E"]}"/>\n    '
+            + "\n    ".join(rects) + "</g>")
 
 
 def mark(idp, angle=0.0, animated=False):
@@ -338,12 +352,22 @@ def mark(idp, angle=0.0, animated=False):
       <stop offset="0" stop-color="{s0['top']}">{anim('stop-color', 'top')}</stop>
       <stop offset="1" stop-color="{s0['bottom']}">{anim('stop-color', 'bottom')}</stop>
     </linearGradient>
+    <linearGradient id="{idp}bevel" gradientUnits="userSpaceOnUse" x1="0" y1="90" x2="0" y2="432">
+      <stop offset="0" stop-color="{s0['in_top']}">{anim('stop-color', 'in_top')}</stop>
+      <stop offset="1" stop-color="{s0['in_bottom']}">{anim('stop-color', 'in_bottom')}</stop>
+    </linearGradient>
+    <linearGradient id="{idp}plate" gradientUnits="userSpaceOnUse" x1="0" y1="96" x2="0" y2="424">
+      <stop offset="0" stop-color="{PLATE_TOP}"/>
+      <stop offset="1" stop-color="{PLATE_BOTTOM}"/>
+    </linearGradient>
   </defs>
+  <path d="{s0['plate']}" fill="url(#{idp}plate)">{anim('d', 'plate')}</path>
   <circle cx="{C:g}" cy="{gem_cy:g}" r="170" fill="url(#{idp}gemglow)"/>"""
 
     if not animated and angle % 180 == 0:
         return steel + f"""
-  <path d="{_poly([(C + x, y) for x, y in RIM_OUT])}{_poly([(C + x, y) for x, y in RIM_IN])}" fill="url(#{idp}steel)" fill-rule="evenodd"/>
+  <path d="{_poly([(C + x, y) for x, y in RIM_OUT])}{_poly([(C + x, y) for x, y in RIM_MID])}" fill="url(#{idp}steel)" fill-rule="evenodd"/>
+  <path d="{_poly([(C + x, y) for x, y in RIM_MID])}{_poly([(C + x, y) for x, y in RIM_IN])}" fill="url(#{idp}bevel)" fill-rule="evenodd"/>
   <path d="{s0['inlay_r']}" {inlay_style}/>
   <path d="{s0['inlay_l']}" {inlay_style}/>
   <g>
@@ -356,14 +380,15 @@ def mark(idp, angle=0.0, animated=False):
 
     wall_anim = anim("fill", "wall")
     steel_fill = f"url(#{idp}steel)"
+    bevel_fill = f"url(#{idp}bevel)"
     return steel + f"""
-  <g opacity="{s0['back']}">{anim('opacity', 'back')}{shapes('inner_wall', s0['wall'], wall_anim)}{shapes('left_face', steel_fill)}
+  <g opacity="{s0['back']}">{anim('opacity', 'back')}{shapes('inner_wall', s0['wall'], wall_anim)}{shapes('left_face', steel_fill)}{shapes('left_bevel', bevel_fill)}
   <path d="{s0['inlay_l']}" {inlay_style}>{anim('d', 'inlay_l')}</path>
   </g>
   <g>
     {gem()}
   </g>
-  <path d="{s0['inlay_r']}" {inlay_style}>{anim('d', 'inlay_r')}</path>{shapes('outer_wall', s0['wall'], wall_anim)}{shapes('right_face', steel_fill)}"""
+  <path d="{s0['inlay_r']}" {inlay_style}>{anim('d', 'inlay_r')}</path>{shapes('outer_wall', s0['wall'], wall_anim)}{shapes('right_face', steel_fill)}{shapes('right_bevel', bevel_fill)}"""
 
 
 def defs(idp):
@@ -402,9 +427,9 @@ def _layout(w, h, mark_on):
         return dict(cx=cx, word_y=h * 0.505, word_size=w * 0.0755,
                     tag_y=h * 0.690, tag_size=w * 0.0219)
     if h >= 600:
-        return dict(cx=cx, scale=0.42, mark_top=132,
+        return dict(cx=cx, scale=5 / 12, mark_top=122,
                     word_y=434, word_size=88, tag_y=488, tag_size=27)
-    return dict(cx=cx, scale=0.38, mark_top=40,
+    return dict(cx=cx, scale=5 / 12, mark_top=10,
                 word_y=308, word_size=74, tag_y=356, tag_size=25)
 
 
@@ -434,8 +459,72 @@ def _tag_text(L, x, text, fill, extra=""):
             f'text-anchor="start"{extra}>{text}</text>')
 
 
+def backdrop(w, h, idp, size):
+    """Midnight blue with a faint grid of inventory slots that fades towards the edges."""
+    gap = size * 0.14
+    step = size + gap
+    ox, oy = (w - gap) / 2 % step - size / 2, (h - gap) / 2 % step - size / 2
+    return f"""
+  <defs>
+    <pattern id="{idp}slots" x="{ox:.1f}" y="{oy:.1f}" width="{step:.2f}" height="{step:.2f}" patternUnits="userSpaceOnUse">
+      <rect x="0.5" y="0.5" width="{size}" height="{size}" rx="{size * 0.1:.1f}" fill="{LIFT}" fill-opacity="0.10" stroke="#5B86C4" stroke-opacity="0.20"/>
+    </pattern>
+    <radialGradient id="{idp}fade" cx="50%" cy="46%" r="62%">
+      <stop offset="0%"   stop-color="#fff" stop-opacity="0.15"/>
+      <stop offset="45%"  stop-color="#fff" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="{idp}mask"><rect width="{w}" height="{h}" fill="url(#{idp}fade)"/></mask>
+  </defs>
+  <rect width="{w}" height="{h}" fill="{BG}"/>
+  <rect width="{w}" height="{h}" fill="url(#{idp}glow)"/>
+  <rect width="{w}" height="{h}" fill="url(#{idp}slots)" mask="url(#{idp}mask)"/>"""
+
+
+def wordmark(x, y, size, edition):
+    """The name starting at x, with the edition in italic at its top right. Space Grotesk has no italic, so it is slanted here."""
+    k = size / 74
+    ed = 0.46 * size
+    ex, ey = x + (WORD_W74 + 10) * k, y - 0.70 * size + 0.70 * ed
+    return f"""<text x="{x:.1f}" y="{y:.1f}" font-family="{WORD_FONT}" font-size="{size:.1f}" font-weight="700"
+        letter-spacing="{-2.2 * k:.2f}" fill="{TEXT}">Better Anti-Dupe</text>
+  <text transform="translate({ex:.1f} {ey:.1f}) skewX(-12)" font-family="{WORD_FONT}" font-size="{ed:.1f}" font-weight="700"
+        letter-spacing="{-0.6 * k:.2f}" fill="{EDITIONS[edition]}">{edition}</text>"""
+
+
+EDITIONS = {"Core": AMBER, "Plus": AQUA}
+
+PLUS_LINES = ("Everyone's items stack in shared chests and sorters.",
+              "Items from before the install covered too. New features first.")
+PLUS_LINK = "esmp.fun/plugins"
+
+
+def plus_strip(w=1280, h=180):
+    """The thin advert for Plus at the foot of the store pages."""
+    scale = 4 / 12
+    top = 4
+    tx = 236
+    bw, bh = 252, 52
+    bx, by = w - bw - 56, h / 2 - bh / 2
+    lines = "".join(
+        f'<text x="{tx}" y="{y}" font-family="{BODY_FONT}" font-size="20" font-weight="500" fill="{MUTED}">{t}</text>'
+        for y, t in zip((117, 145), PLUS_LINES))
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-labelledby="t d">
+  <title id="t">Better Anti-Dupe Plus</title>
+  <desc id="d">{' '.join(PLUS_LINES)} {PLUS_LINK}</desc>
+{defs('p')}{backdrop(w, h, 'p', 52)}
+  <rect x="0" y="0" width="{w}" height="3" fill="{AQUA}" opacity="0.85"/>
+  <g transform="translate({138 - 256 * scale:.3f} {top}) scale({scale:.5f})">{mark('p')}</g>
+  {wordmark(tx, 80, 50, 'Plus')}
+  {lines}
+  <rect x="{bx}" y="{by:g}" width="{bw}" height="{bh}" rx="{bh / 2:g}" fill="{AQUA}"/>
+  <text x="{bx + bw / 2:g}" y="{by + 33:g}" font-family="{BODY_FONT}" font-size="21" font-weight="700" fill="{BG}" text-anchor="middle">{PLUS_LINK}</text>
+</svg>
+"""
+
+
 def banner(w, h, phrase_idx=0, phrase_op=1.0, frac=0.0,
-           angle=0.0, animated=False, mark_on=True):
+           angle=0.0, animated=False, mark_on=True, edition="Core"):
     L = _layout(w, h, mark_on)
     cx = L["cx"]
     lead_x, phrase_x, phrase_w = _tagline_x(L, phrase_idx)
@@ -466,8 +555,8 @@ def banner(w, h, phrase_idx=0, phrase_op=1.0, frac=0.0,
 
     if mark_on:
         size = 512 * L["scale"]
-        mark_block = (f'<g transform="translate({cx - size / 2:.1f} {L["mark_top"]}) '
-                      f'scale({L["scale"]})">{mark("b", angle, animated)}</g>')
+        mark_block = (f'<g transform="translate({cx - size / 2:.3f} {L["mark_top"]}) '
+                      f'scale({L["scale"]:.5f})">{mark("b", angle, animated)}</g>')
         desc = "A diamond inside a turning steel shield, above the Better Anti-Dupe wordmark and its tagline."
     else:
         mark_block = ""
@@ -477,13 +566,9 @@ def banner(w, h, phrase_idx=0, phrase_op=1.0, frac=0.0,
   <title id="t">Better Anti-Dupe</title>
   <desc id="d">{desc}</desc>
 {defs('b')}
-  <rect width="{w}" height="{h}" fill="{BG}"/>
-  <rect width="{w}" height="{h}" fill="url(#bglow)"/>
+{backdrop(w, h, 'b', 56)}
   {mark_block}
-  <text x="{cx:g}" y="{L['word_y']:.1f}" font-family="{WORD_FONT}"
-        font-size="{L['word_size']:.1f}" font-weight="700"
-        letter-spacing="{-2.2 * L['word_size'] / 74:.2f}" fill="{TEXT}"
-        text-anchor="middle">Better Anti-Dupe</text>
+  {wordmark(cx - WORD_W74 * L['word_size'] / 148, L['word_y'], L['word_size'], edition)}
 
   {lead}
   {cycling}
@@ -564,7 +649,9 @@ def main():
     write("bad-banner-1280x420-nomark.svg", banner(1280, 420, mark_on=False))
     write("bad-banner-1280x420-animated.svg", banner(1280, 420, animated=True, mark_on=False))
     write("bad-banner-1280x420-animated-withmark.svg", banner(1280, 420, animated=True))
-    print("wrote 7 SVGs into brand/")
+    write("bad-plus-banner-1280x420.svg", banner(1280, 420, edition="Plus"))
+    write("bad-plus-strip-1280x180.svg", plus_strip())
+    print("wrote 9 SVGs into brand/")
 
 
 if __name__ == "__main__":

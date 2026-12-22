@@ -109,6 +109,13 @@ def convert_markdown_to_bbcode(md: str) -> str:
             i += 1
             continue
 
+        # Picture that links somewhere
+        pm = re.match(r"^\[!\[[^\]]*\]\((https?://[^)]+)\)\]\((https?://[^)]+)\)$", stripped)
+        if pm:
+            out.append(f"[CENTER][URL='{pm.group(2)}'][IMG]{pm.group(1)}[/IMG][/URL][/CENTER]")
+            i += 1
+            continue
+
         # Headings
         hm = re.match(r"^(#{2,3})\s+(.+)$", stripped)
         if hm:

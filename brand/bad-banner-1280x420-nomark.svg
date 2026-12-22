@@ -14,14 +14,27 @@
       <stop offset="100%" stop-color="#4AEDD9" stop-opacity="0"/>
     </radialGradient>
   </defs>
+
+  <defs>
+    <pattern id="bslots" x="33.5" y="-13.4" width="63.84" height="63.84" patternUnits="userSpaceOnUse">
+      <rect x="0.5" y="0.5" width="56" height="56" rx="5.6" fill="#27497A" fill-opacity="0.10" stroke="#5B86C4" stroke-opacity="0.20"/>
+    </pattern>
+    <radialGradient id="bfade" cx="50%" cy="46%" r="62%">
+      <stop offset="0%"   stop-color="#fff" stop-opacity="0.15"/>
+      <stop offset="45%"  stop-color="#fff" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="bmask"><rect width="1280" height="420" fill="url(#bfade)"/></mask>
+  </defs>
   <rect width="1280" height="420" fill="#0B1729"/>
   <rect width="1280" height="420" fill="url(#bglow)"/>
+  <rect width="1280" height="420" fill="url(#bslots)" mask="url(#bmask)"/>
   
-  <text x="640" y="212.1" font-family="'Space Grotesk','Outfit','Segoe UI',system-ui,sans-serif"
-        font-size="96.6" font-weight="700"
-        letter-spacing="-2.87" fill="#FFFFFF"
-        text-anchor="middle">Better Anti-Dupe</text>
+  <text x="268.9" y="212.1" font-family="'Space Grotesk','Outfit','Segoe UI',system-ui,sans-serif" font-size="96.6" font-weight="700"
+        letter-spacing="-2.87" fill="#FFFFFF">Better Anti-Dupe</text>
+  <text transform="translate(1024.1 175.6) skewX(-12)" font-family="'Space Grotesk','Outfit','Segoe UI',system-ui,sans-serif" font-size="44.5" font-weight="700"
+        letter-spacing="-0.78" fill="#FFB000">Core</text>
 
-  <text x="331.6" y="289.8" font-family="'Inter','Inter Variable','Segoe UI',system-ui,sans-serif" font-size="28.0" font-weight="500" fill="#9AABC2" text-anchor="start">Stops item duplication</text>
-  <text x="637.0" y="289.8" font-family="'Inter','Inter Variable','Segoe UI',system-ui,sans-serif" font-size="28.0" font-weight="500" fill="#FFB000" text-anchor="start" opacity="1.000">and tells you who tried.</text><rect x="637.0" y="304.38" width="311.4" height="1.54" rx="0.77" fill="#FFB000" opacity="0.10"/><rect x="637.0" y="304.38" width="0.0" height="1.54" rx="0.77" fill="#FFB000" opacity="0.45"></rect>
+  <text x="346.3" y="289.8" font-family="'Inter','Inter Variable','Segoe UI',system-ui,sans-serif" font-size="28.0" font-weight="500" fill="#9AABC2" text-anchor="start">Stops item duplication</text>
+  <text x="638.4" y="289.8" font-family="'Inter','Inter Variable','Segoe UI',system-ui,sans-serif" font-size="28.0" font-weight="500" fill="#FFB000" text-anchor="start" opacity="1.000">and tells you who tried.</text><rect x="638.4" y="304.38" width="295.2" height="1.54" rx="0.77" fill="#FFB000" opacity="0.10"/><rect x="638.4" y="304.38" width="0.0" height="1.54" rx="0.77" fill="#FFB000" opacity="0.45"></rect>
 </svg>

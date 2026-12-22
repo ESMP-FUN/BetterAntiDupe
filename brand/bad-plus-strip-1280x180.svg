@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 180" width="1280" height="180" role="img" aria-labelledby="t d">
+  <title id="t">Better Anti-Dupe Plus</title>
+  <desc id="d">Everyone's items stack in shared chests and sorters. Items from before the install covered too. New features first. esmp.fun/plugins</desc>
+
+  <defs>
+    <radialGradient id="pglow" cx="50%" cy="50%" r="58%">
+      <stop offset="0%"   stop-color="#27497A" stop-opacity="0.35"/>
+      <stop offset="55%"  stop-color="#27497A" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#27497A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pgemglow">
+      <stop offset="0%"   stop-color="#4AEDD9" stop-opacity="0.20"/>
+      <stop offset="45%"  stop-color="#4AEDD9" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#4AEDD9" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <defs>
+    <pattern id="pslots" x="17.6" y="1.1" width="59.28" height="59.28" patternUnits="userSpaceOnUse">
+      <rect x="0.5" y="0.5" width="52" height="52" rx="5.2" fill="#27497A" fill-opacity="0.10" stroke="#5B86C4" stroke-opacity="0.20"/>
+    </pattern>
+    <radialGradient id="pfade" cx="50%" cy="46%" r="62%">
+      <stop offset="0%"   stop-color="#fff" stop-opacity="0.15"/>
+      <stop offset="45%"  stop-color="#fff" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <mask id="pmask"><rect width="1280" height="180" fill="url(#pfade)"/></mask>
+  </defs>
+  <rect width="1280" height="180" fill="#0B1729"/>
+  <rect width="1280" height="180" fill="url(#pglow)"/>
+  <rect width="1280" height="180" fill="url(#pslots)" mask="url(#pmask)"/>
+  <rect x="0" y="0" width="1280" height="3" fill="#4AEDD9" opacity="0.85"/>
+  <g transform="translate(52.667 4) scale(0.33333)">
+  <defs>
+    <linearGradient id="psteel" gradientUnits="userSpaceOnUse" x1="0" y1="90" x2="0" y2="432">
+      <stop offset="0" stop-color="#E8EEF2"></stop>
+      <stop offset="1" stop-color="#A3B0BB"></stop>
+    </linearGradient>
+    <linearGradient id="pbevel" gradientUnits="userSpaceOnUse" x1="0" y1="90" x2="0" y2="432">
+      <stop offset="0" stop-color="#AEBBC7"></stop>
+      <stop offset="1" stop-color="#6F7F8F"></stop>
+    </linearGradient>
+    <linearGradient id="pplate" gradientUnits="userSpaceOnUse" x1="0" y1="96" x2="0" y2="424">
+      <stop offset="0" stop-color="#1D3A63"/>
+      <stop offset="1" stop-color="#0D1D35"/>
+    </linearGradient>
+  </defs>
+  <path d="M256.0,117.5 270.4,117.3 284.2,116.9 297.5,116.1 310.3,115.0 322.7,113.7 334.5,112.2 346.0,110.4 357.1,108.5 367.8,106.4 378.1,104.1 388.2,101.7 388.5,101.7 388.5,205.8 387.2,233.4 383.4,259.0 377.4,282.9 369.2,305.1 359.3,325.5 347.6,344.2 334.4,361.3 320.0,376.6 304.4,390.3 287.9,402.2 270.7,412.5 256.0,419.7 241.3,412.5 224.1,402.2 207.6,390.3 192.0,376.6 177.6,361.3 164.4,344.2 152.7,325.5 142.8,305.1 134.6,282.9 128.6,259.0 124.8,233.4 123.5,205.8 123.5,101.7 123.8,101.7 133.9,104.1 144.2,106.4 154.9,108.5 166.0,110.4 177.5,112.2 189.3,113.7 201.7,115.0 214.5,116.1 227.8,116.9 241.6,117.3Z" fill="url(#pplate)"></path>
+  <circle cx="256" cy="252" r="170" fill="url(#pgemglow)"/>
+  <path d="M256.0,102.5 270.0,102.3 283.5,101.9 296.5,101.1 308.9,100.1 320.9,98.8 332.5,97.3 343.6,95.6 354.3,93.7 364.7,91.7 374.8,89.5 384.6,87.2 403.5,82.3 403.5,206.2 402.1,234.9 398.1,262.0 391.7,287.3 383.1,310.9 372.4,332.8 359.9,352.8 345.8,371.0 330.4,387.4 313.8,402.0 296.2,414.8 277.9,425.7 256.0,436.3 234.1,425.7 215.8,414.8 198.2,402.0 181.6,387.4 166.2,371.0 152.1,352.8 139.6,332.8 128.9,310.9 120.3,287.3 113.9,262.0 109.9,234.9 108.5,206.2 108.5,82.3 127.4,87.2 137.2,89.5 147.3,91.7 157.7,93.7 168.4,95.6 179.5,97.3 191.1,98.8 203.1,100.1 215.5,101.1 228.5,101.9 242.0,102.3ZM256.0,111.1 270.2,110.9 283.9,110.4 297.1,109.7 309.7,108.6 321.9,107.3 333.6,105.8 345.0,104.1 355.9,102.2 366.5,100.1 376.7,97.9 386.6,95.5 394.9,93.4 394.9,206.0 393.6,234.0 389.7,260.3 383.5,284.8 375.2,307.6 364.9,328.6 352.9,347.9 339.3,365.4 324.4,381.2 308.4,395.3 291.5,407.6 273.8,418.2 256.0,426.8 238.2,418.2 220.5,407.6 203.6,395.3 187.6,381.2 172.7,365.4 159.1,347.9 147.1,328.6 136.8,307.6 128.5,284.8 122.3,260.3 118.4,234.0 117.1,206.0 117.1,93.4 125.4,95.5 135.3,97.9 145.5,100.1 156.1,102.2 167.0,104.1 178.4,105.8 190.1,107.3 202.3,108.6 214.9,109.7 228.1,110.4 241.8,110.9Z" fill="url(#psteel)" fill-rule="evenodd"/>
+  <path d="M256.0,111.1 270.2,110.9 283.9,110.4 297.1,109.7 309.7,108.6 321.9,107.3 333.6,105.8 345.0,104.1 355.9,102.2 366.5,100.1 376.7,97.9 386.6,95.5 394.9,93.4 394.9,206.0 393.6,234.0 389.7,260.3 383.5,284.8 375.2,307.6 364.9,328.6 352.9,347.9 339.3,365.4 324.4,381.2 308.4,395.3 291.5,407.6 273.8,418.2 256.0,426.8 238.2,418.2 220.5,407.6 203.6,395.3 187.6,381.2 172.7,365.4 159.1,347.9 147.1,328.6 136.8,307.6 128.5,284.8 122.3,260.3 118.4,234.0 117.1,206.0 117.1,93.4 125.4,95.5 135.3,97.9 145.5,100.1 156.1,102.2 167.0,104.1 178.4,105.8 190.1,107.3 202.3,108.6 214.9,109.7 228.1,110.4 241.8,110.9ZM256.0,117.5 270.4,117.3 284.2,116.9 297.5,116.1 310.3,115.0 322.7,113.7 334.5,112.2 346.0,110.4 357.1,108.5 367.8,106.4 378.1,104.1 388.2,101.7 388.5,101.7 388.5,205.8 387.2,233.4 383.4,259.0 377.4,282.9 369.2,305.1 359.3,325.5 347.6,344.2 334.4,361.3 320.0,376.6 304.4,390.3 287.9,402.2 270.7,412.5 256.0,419.7 241.3,412.5 224.1,402.2 207.6,390.3 192.0,376.6 177.6,361.3 164.4,344.2 152.7,325.5 142.8,305.1 134.6,282.9 128.6,259.0 124.8,233.4 123.5,205.8 123.5,101.7 123.8,101.7 133.9,104.1 144.2,106.4 154.9,108.5 166.0,110.4 177.5,112.2 189.3,113.7 201.7,115.0 214.5,116.1 227.8,116.9 241.6,117.3Z" fill="url(#pbevel)" fill-rule="evenodd"/>
+  <path d="M256.0,134.0C304.0,134.0 342.0,128.0 374.0,122.0L374.0,210.0C374.0,308.0 318.0,370.0 256.0,400.0" fill="none" stroke="#CE9108" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M256.0,400.0C194.0,370.0 138.0,308.0 138.0,210.0L138.0,122.0C170.0,128.0 208.0,134.0 256.0,134.0" fill="none" stroke="#CE9108" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g>
+    <g shape-rendering="crispEdges"><path d="M316,168 L316,180 L328,180 L328,192 L340,192 L340,204 L352,204 L352,216 L352,216 L352,228 L352,228 L352,240 L352,240 L352,252 L340,252 L340,264 L328,264 L328,276 L316,276 L316,288 L304,288 L304,300 L292,300 L292,312 L280,312 L280,324 L268,324 L268,336 L244,336 L244,324 L232,324 L232,312 L220,312 L220,300 L208,300 L208,288 L196,288 L196,276 L184,276 L184,264 L172,264 L172,252 L160,252 L160,240 L160,240 L160,228 L160,228 L160,216 L160,216 L160,204 L172,204 L172,192 L184,192 L184,180 L196,180 L196,168Z" fill="#0B4F49"/>
+    <rect x="196" y="180" width="24" height="12" fill="#EFFFFC"/>
+    <rect x="220" y="180" width="72" height="12" fill="#A8F5EA"/>
+    <rect x="292" y="180" width="24" height="12" fill="#4AEDD9"/>
+    <rect x="184" y="192" width="24" height="12" fill="#EFFFFC"/>
+    <rect x="208" y="192" width="12" height="12" fill="#A8F5EA"/>
+    <rect x="220" y="192" width="12" height="12" fill="#EFFFFC"/>
+    <rect x="232" y="192" width="48" height="12" fill="#A8F5EA"/>
+    <rect x="280" y="192" width="36" height="12" fill="#4AEDD9"/>
+    <rect x="316" y="192" width="12" height="12" fill="#27BFAD"/>
+    <rect x="172" y="204" width="24" height="12" fill="#EFFFFC"/>
+    <rect x="196" y="204" width="72" height="12" fill="#A8F5EA"/>
+    <rect x="268" y="204" width="48" height="12" fill="#4AEDD9"/>
+    <rect x="316" y="204" width="24" height="12" fill="#27BFAD"/>
+    <rect x="172" y="216" width="12" height="12" fill="#EFFFFC"/>
+    <rect x="184" y="216" width="72" height="12" fill="#A8F5EA"/>
+    <rect x="256" y="216" width="60" height="12" fill="#4AEDD9"/>
+    <rect x="316" y="216" width="24" height="12" fill="#27BFAD"/>
+    <rect x="172" y="228" width="108" height="12" fill="#27BFAD"/>
+    <rect x="280" y="228" width="60" height="12" fill="#168276"/>
+    <rect x="172" y="240" width="36" height="12" fill="#A8F5EA"/>
+    <rect x="208" y="240" width="72" height="12" fill="#4AEDD9"/>
+    <rect x="280" y="240" width="48" height="12" fill="#27BFAD"/>
+    <rect x="328" y="240" width="12" height="12" fill="#168276"/>
+    <rect x="184" y="252" width="24" height="12" fill="#A8F5EA"/>
+    <rect x="208" y="252" width="72" height="12" fill="#4AEDD9"/>
+    <rect x="280" y="252" width="36" height="12" fill="#27BFAD"/>
+    <rect x="316" y="252" width="12" height="12" fill="#168276"/>
+    <rect x="196" y="264" width="24" height="12" fill="#A8F5EA"/>
+    <rect x="220" y="264" width="60" height="12" fill="#4AEDD9"/>
+    <rect x="280" y="264" width="24" height="12" fill="#27BFAD"/>
+    <rect x="304" y="264" width="12" height="12" fill="#168276"/>
+    <rect x="208" y="276" width="12" height="12" fill="#A8F5EA"/>
+    <rect x="220" y="276" width="48" height="12" fill="#4AEDD9"/>
+    <rect x="268" y="276" width="24" height="12" fill="#27BFAD"/>
+    <rect x="292" y="276" width="12" height="12" fill="#168276"/>
+    <rect x="220" y="288" width="12" height="12" fill="#A8F5EA"/>
+    <rect x="232" y="288" width="36" height="12" fill="#4AEDD9"/>
+    <rect x="268" y="288" width="12" height="12" fill="#27BFAD"/>
+    <rect x="280" y="288" width="12" height="12" fill="#168276"/>
+    <rect x="232" y="300" width="12" height="12" fill="#A8F5EA"/>
+    <rect x="244" y="300" width="12" height="12" fill="#4AEDD9"/>
+    <rect x="256" y="300" width="12" height="12" fill="#27BFAD"/>
+    <rect x="268" y="300" width="12" height="12" fill="#168276"/>
+    <rect x="244" y="312" width="12" height="12" fill="#4AEDD9"/>
+    <rect x="256" y="312" width="12" height="12" fill="#168276"/></g>
+  </g></g>
+  <text x="236.0" y="80.0" font-family="'Space Grotesk','Outfit','Segoe UI',system-ui,sans-serif" font-size="50.0" font-weight="700"
+        letter-spacing="-1.49" fill="#FFFFFF">Better Anti-Dupe</text>
+  <text transform="translate(626.7 61.1) skewX(-12)" font-family="'Space Grotesk','Outfit','Segoe UI',system-ui,sans-serif" font-size="23.0" font-weight="700"
+        letter-spacing="-0.41" fill="#4AEDD9">Plus</text>
+  <text x="236" y="117" font-family="'Inter','Inter Variable','Segoe UI',system-ui,sans-serif" font-size="20" font-weight="500" fill="#9AABC2">Everyone's items stack in shared chests and sorters.</text><text x="236" y="145" font-family="'Inter','Inter Variable','Segoe UI',system-ui,sans-serif" font-size="20" font-weight="500" fill="#9AABC2">Items from before the install covered too. New features first.</text>
+  <rect x="972" y="64" width="252" height="52" rx="26" fill="#4AEDD9"/>
+  <text x="1098" y="97" font-family="'Inter','Inter Variable','Segoe UI',system-ui,sans-serif" font-size="21" font-weight="700" fill="#0B1729" text-anchor="middle">esmp.fun/plugins</text>
+</svg>

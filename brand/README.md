@@ -15,7 +15,7 @@ A **Minecraft diamond**, with a **steel shield** turning slowly around it.
 
 - The **diamond** is what dupers go after, and what the plugin keeps count of.
 - The **shield** is the protection. It is an open steel rim with a thin amber
-  line set inside it, rather than a solid plate, so the diamond is never
+  line set inside it and a dark blue field behind, so the diamond is never
   covered up by the thing guarding it.
 - It makes a **half turn and then rests** face on. A shield that spins without
   stopping reads as a loading spinner. One that turns and settles reads as a
@@ -27,8 +27,11 @@ steel darkens as it turns away from the light, and the far half fades a
 little. The near half passes in front of the diamond and the far half behind
 it. Face on, none of that shows and the icon is clean.
 
-The diamond is our own drawing on a 12 by 13 pixel grid, in six flat tones with
-no bevels or per-pixel shadows. It reads as a Minecraft diamond at 32px and
+The rim has two bevels: the outer one catches the light, the inner one faces
+away from it. That is what makes it look like metal rather than an outline.
+
+The diamond is our own drawing on a 16 by 14 pixel grid, in flat tones, cut into
+clear facets with the light coming from the top left. It reads as a Minecraft diamond at 32px and
 still looks clean at 512. It keeps the game's diamond colours whatever the rest
 of the palette does.
 
@@ -38,6 +41,17 @@ Modrinth, Spigot and Discord always print the project name right next to the
 icon, so letters inside it are duplicated information that costs legibility at
 40px. Same rule as Better Trial Chambers and Community Chat.
 
+## Core and Plus
+
+The banners name the edition in small italics at the top right of the wordmark:
+**Core** in amber, **Plus** in the diamond's own aqua. The icon is the same for
+both. `banner(..., edition="Plus")` draws the other one. Space Grotesk has no
+italic, so `wordmark()` slants it.
+
+`bad-plus-strip-1280x180` is the thin advert for Plus at the foot of
+`MODRINTH.md` and `SPIGOT.md`. Its text is `PLUS_LINES` in `build.py`, and only
+promises what Plus really does.
+
 ## Colours
 
 | Role | Hex | Notes |
@@ -45,11 +59,12 @@ icon, so letters inside it are duplicated information that costs legibility at
 | Amber | `#FFB000` | The accent. The tagline's ending and its progress rule. |
 | Inlay | `#CE9108` | The amber line inside the shield: amber mixed 80% into the background. |
 | Background | `#0B1729` | Midnight blue. |
-| Light | `#27497A` | The soft glow behind the mark. |
+| Light | `#27497A` | The soft glow behind the mark, and the faint inventory slots behind the banners. |
+| Shield field | `#1D3A63` to `#0D1D35` | Inside the rim, darker at the bottom. |
 | Wordmark | `#FFFFFF` | |
 | Body text | `#9AABC2` | The fixed half of the tagline. |
-| Steel | `#E8EEF2` to `#A3B0BB` | The rim, lighter at the top. `#C9D2DA` for its edge. |
-| Diamond | `#4AEDD9` | Plus five lighter and darker tones in `GEM_TONES`. |
+| Steel | `#E8EEF2` to `#A3B0BB` | The rim, lighter at the top. `#C9D2DA` for its edge, `#AEBBC7` to `#6F7F8F` for the inner bevel. |
+| Diamond | `#4AEDD9` | Plus lighter and darker tones in `GEM_TONES`. Also the accent of the Plus edition. |
 
 The inlay is a mixed colour rather than amber at 80% opacity on purpose. Its
 two halves meet at the top and the tip, and two see-through lines on top of
@@ -108,27 +123,28 @@ width for every ending. **Re-measure after editing one**, or its rule comes out
 the wrong length:
 
 ```bash
-python3 -c "from PIL import ImageFont as F; f = F.truetype('InterVariable.woff2', 25, layout_engine=F.Layout.RAQM); f.set_variation_by_axes([14, 500]); print(round(f.getlength('your new phrase.'), 1))"
+python3 -c "from PIL import ImageFont as F; f = F.truetype('InterVariable.woff2', 25, layout_engine=F.Layout.RAQM); f.set_variation_by_axes([25, 500]); print(round(f.getlength('your new phrase.'), 1))"
 ```
 
-That measures at Inter's default optical size, which is what `export.py`
-renders. Browsers pick a slightly tighter one, so in a browser the live SVG's
-rule can run a few pixels past the text. Nobody will notice.
+That measures at optical size 25, which both `export.py` and browsers pick for
+text this big.
 
 ## Files
 
 | File | Size | Used for |
 |---|---|---|
 | `bad-icon-512.png` / `.svg` | 512x512 | Modrinth, Spigot and Discord icon, favicon |
-| `bad-icon-192-animated.webp` | 192x192 | **the animated icon to upload.** 75 KB |
-| `bad-icon-384-animated.webp` | 384x384 | same, for anywhere it's shown large. 159 KB |
-| `bad-icon-512-animated.svg` | 512x512 | anywhere that renders SVG live. 104 KB |
-| `bad-banner-animated.webp` | 1280x420 | **the animated banner to upload.** 142 KB |
+| `bad-icon-192-animated.webp` | 192x192 | **the animated icon to upload.** 77 KB |
+| `bad-icon-384-animated.webp` | 384x384 | same, for anywhere it's shown large. 163 KB |
+| `bad-icon-512-animated.svg` | 512x512 | anywhere that renders SVG live. 164 KB |
+| `bad-banner-animated.webp` | 1280x420 | **the animated banner to upload.** 248 KB |
 | `bad-banner-1280x420-nomark.svg` | 1280x420 | its static fallback |
 | `bad-banner-1280x420.png` / `.svg` | 1280x420 | static banner with the mark |
 | `bad-banner-1200x600.png` / `.svg` | 1200x600 | BuiltByBit and Spigot resource banners |
 | `bad-banner-1280x420-animated.svg` | 1280x420 | anywhere that renders SVG live |
-| `bad-banner-1280x420-animated-withmark.svg` | 1280x420 | same, with the mark. 109 KB |
+| `bad-banner-1280x420-animated-withmark.svg` | 1280x420 | same, with the mark. 169 KB |
+| `bad-plus-banner-1280x420.png` / `.svg` | 1280x420 | the banner for Plus |
+| `bad-plus-strip-1280x180.png` / `.svg` | 1280x180 | the advert for Plus at the foot of the store pages |
 
 ## Animation
 
@@ -154,7 +170,7 @@ It runs at 30 fps rather than 20, because the middle of the turn is quick and at
 keeps them as one long frame and the file stays small.
 
 The animated SVG moves the same shapes through the same turn, so it matches the
-WebP. It is about 100 KB because it stores the whole rim once for each of its
+WebP. It is about 160 KB because it stores the whole rim once for each of its
 25 keyframes. Raise `CURVE_STEPS` for smoother curves and it grows with it.
 
 ### How the rim is drawn

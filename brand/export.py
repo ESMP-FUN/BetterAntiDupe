@@ -24,7 +24,7 @@ import build  # noqa: E402
 # Above these qualities the file grows and the flat art stops improving.
 ICON_WEBP = [(192, "bad-icon-192-animated.webp", 52),
              (384, "bad-icon-384-animated.webp", 48)]
-BANNER_WEBP = ("bad-banner-animated.webp", 62)
+BANNER_WEBP = ("bad-banner-animated.webp", 90)   # lower smears the faint slot grid
 
 
 def rasterise(svg, png):
@@ -84,6 +84,10 @@ def export_banner():
     for w, h, suffix in ((1280, 420, "1280x420"), (1200, 600, "1200x600")):
         name = f"bad-banner-{suffix}.png"
         rasterise(build.banner(w, h), os.path.join(HERE, name))
+        print(name)
+    for name, svg in (("bad-plus-banner-1280x420.png", build.banner(1280, 420, edition="Plus")),
+                      ("bad-plus-strip-1280x180.png", build.plus_strip())):
+        rasterise(svg, os.path.join(HERE, name))
         print(name)
     tmp = tempfile.mkdtemp(prefix="bad-banner-")
     try:
