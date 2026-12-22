@@ -116,8 +116,9 @@ public interface ItemLedger {
      *
      * <p>Synchronously tallies stacks owned by {@code from} (to debit {@code from}) and all
      * non-forged tracked stacks (to credit {@code to}), re-marks non-forged tracked items and
-     * nested contents to {@code to} in place, and skips/reports forged marks without overwriting
-     * them. Call on the stacks' owning thread for live inventory stacks. When {@code from} equals
+     * nested contents to {@code to} in place, and skips forged marks without overwriting them,
+     * reporting them against {@code from}. Stacks that still carry a third player's mark come off
+     * that player's record as far as they are on it. Call on the stacks' owning thread for live inventory stacks. When {@code from} equals
      * {@code to}, this validates {@code source} and does nothing.
      *
      * @param source short label that shows in both players' histories

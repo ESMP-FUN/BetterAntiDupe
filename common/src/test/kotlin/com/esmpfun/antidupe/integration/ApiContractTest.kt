@@ -466,6 +466,19 @@ class ApiContractTest {
         assertEquals(3, api.balance(alice.uniqueId, Material.DIAMOND_BLOCK).get())
         assertEquals(3, api.balance(bob, Material.DIAMOND_BLOCK).get())
 
+        // A forged mark is reported against whoever handed the item over, not the receiver.
+        val reported = mutableListOf<UUID>()
+        coc.ownershipManager.onForgedMark = { holder, _, _ -> reported.add(holder) }
+        val fake = fakeMarkedStack(Material.DIAMOND_BLOCK, 2)
+        coc.ownershipManager.setOwner(fake, bob)
+        val tampered = fake.itemMeta!!
+        val sigKey = tampered.persistentDataContainer.keys.first { tampered.persistentDataContainer.get(it, PersistentDataType.STRING) != bob.toString() }
+        tampered.persistentDataContainer.set(sigKey, PersistentDataType.STRING, "bad:sig")
+        fake.itemMeta = tampered
+        api.recordTransfer(alice.uniqueId, bob, listOf(fake), "Trade").get()
+        assertEquals(listOf(alice.uniqueId), reported)
+        assertEquals(3, api.balance(bob, Material.DIAMOND_BLOCK).get())
+
         // DupeRemovalEvent supports clamped setAmount and preserves originalAmount.
         val removalEvent = DupeRemovalEvent(alice, Material.DIAMOND_BLOCK, 10, ApiSeverity.HIGH)
         assertEquals(10, removalEvent.originalAmount)

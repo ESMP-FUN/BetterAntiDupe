@@ -118,6 +118,17 @@ class PluginDeliveries(
 
     private val watches = ConcurrentHashMap<UUID, Watch>()
 
+    /**
+     * What players carried of their own when they left, to settle sales made while they are away.
+     * Unused with shared storage, where they may have played on another server since.
+     */
+    private val heldAtQuit: MutableMap<UUID, Map<Material, Int>> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<UUID, Map<Material, Int>>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<UUID, Map<Material, Int>>): Boolean =
+                size > MAX_HELD_AT_QUIT
+        }
+    )
+
     fun pruneMaintenance(now: Long = System.currentTimeMillis()) {
         saleSnapshots.entries.removeIf { now - it.value.startedAt > SALE_SNAPSHOT_TTL_MS }
     }
@@ -327,24 +338,28 @@ class PluginDeliveries(
         for ((key, amount) in released) debitPreviousHolder(key.first, key.second, amount, base.withRelatedPlayer(id))
     }
 
-    private fun debitPreviousHolder(previous: UUID, material: Material, amount: Int, meta: LedgerMetadata) {
+    internal fun debitPreviousHolder(previous: UUID, material: Material, amount: Int, meta: LedgerMetadata) {
         val ws = worldStock ?: return
         settle.begin(previous)
         val online = plugin.server.getPlayer(previous)
         if (online == null) {
-            launchDebit(previous, material, amount, meta, ws, held = null)
+            launchDebit(previous, material, amount, meta, ws, heldAtQuit[previous]?.let { it[material] ?: 0 }, offline = true)
             return
         }
         scheduler.runForEntity(
             online,
             Runnable {
                 val held = ownCounts(online, setOf(material), includeMenu = false)[material] ?: 0
-                launchDebit(previous, material, amount, meta, ws, held)
+                launchDebit(previous, material, amount, meta, ws, held, offline = false)
             },
-            Runnable { launchDebit(previous, material, amount, meta, ws, held = null) },
+            Runnable { launchDebit(previous, material, amount, meta, ws, held = null, offline = true) },
         )
     }
 
+    /**
+     * An [offline] owner's stored items are never drawn down: whether the sold ones came from there
+     * is unknown, and a wrong guess reads as a chest dupe once the owner empties that chest.
+     */
     private fun launchDebit(
         previous: UUID,
         material: Material,
@@ -352,14 +367,15 @@ class PluginDeliveries(
         meta: LedgerMetadata,
         ws: WorldStock,
         held: Int?,
+        offline: Boolean,
     ) {
         scope.launch {
             try {
                 if (!ws.ready) return@launch
                 val fromInventory = if (held == null) 0
                     else (ledgerStorage.getBalance(previous, material) - held).coerceIn(0, amount)
-                val fromStorage = ws.drawDown(previous, material, amount - fromInventory)
-                val debit = amount - fromStorage
+                val debit = if (offline) fromInventory
+                    else amount - ws.drawDown(previous, material, amount - fromInventory)
                 if (debit > 0) ledgerStorage.appendBuilt(previous, LedgerAction.GIVE, material, -debit, meta)
             } catch (e: Exception) {
                 logger.warning("[Ledger] append failed: ${e.message}")
@@ -607,6 +623,14 @@ class PluginDeliveries(
     fun onQuit(event: PlayerQuitEvent) {
         watches.remove(event.player.uniqueId)
         saleSnapshots.remove(event.player.uniqueId)
+        if (!ledgerStorage.sharedBackend) {
+            heldAtQuit[event.player.uniqueId] = ownCounts(event.player, null, includeMenu = false)
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    fun onJoin(event: org.bukkit.event.player.PlayerJoinEvent) {
+        heldAtQuit.remove(event.player.uniqueId)
     }
 
     private fun menuPluginName(top: Inventory): String? {
@@ -750,6 +774,7 @@ class PluginDeliveries(
         const val SCAN_TICKS = 10L
         const val IDLE_SCAN_TICKS = 40L
         const val SALE_SNAPSHOT_TTL_MS = 30_000L
+        const val MAX_HELD_AT_QUIT = 5_000
 
         internal fun formatAttribution(prefix: String, source: String): String = when {
             source.startsWith("command /") -> "$prefix[command=${source.removePrefix("command ")},trigger=command]"

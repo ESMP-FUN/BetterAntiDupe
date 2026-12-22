@@ -261,6 +261,7 @@ commands:
     already-restored: "&eO caso #{id} já foi devolvido por {by}."
     must-be-online: "&c{player} precisa estar online para devolver os itens."
     busy: "&eO caso #{id} já está sendo devolvido. Aguarde um momento."
+    failed: "&cNão foi possível restaurar o caso #{id}, então nada foi devolvido. O motivo está no console."
     done: "&aCaso #{id} ({amount}x {material}) devolvido para {player}."
 
   stash:

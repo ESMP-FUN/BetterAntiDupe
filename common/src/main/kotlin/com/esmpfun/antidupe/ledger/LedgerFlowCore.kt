@@ -356,6 +356,20 @@ internal class LedgerFlowCore(
         }
     }
 
+    /**
+     * Records a partly picked up [item] as used up once a hopper or mob takes the rest. Checked a
+     * tick later, because they can also take only part and leave the item lying there.
+     */
+    fun settlePartialRemnant(item: org.bukkit.entity.Item) {
+        val entityUuid = item.uniqueId
+        if (!dropRegistry.hasPartialState(entityUuid)) return
+        scheduler.runForEntityLater(item, 1, Runnable {
+            if (item.isValid) return@Runnable
+            val state = dropRegistry.consumePartialState(entityUuid) ?: return@Runnable
+            markEntityConsumedAsync(entityUuid, state.firstPlayer, state.material, state.consumed.get())
+        })
+    }
+
     fun markEntityConsumedAsync(entityUuid: UUID, playerUuid: UUID, material: Material, amount: Int) {
         scope.launch {
             try {

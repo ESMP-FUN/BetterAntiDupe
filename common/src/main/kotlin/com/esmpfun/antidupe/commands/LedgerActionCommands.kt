@@ -445,32 +445,26 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                 })
                 return@reconcileAsync
             }
-            support.scheduler.runForEntity(target, Runnable {
+            support.launchReplying(sender) {
                 val outcome = try {
-                    if (!target.isOnline) emptyList() else surplus.map { d ->
-                        val res = try {
-                            service.removeSurplusWithCase(target, d.material, d.excess, sender.name)
-                        } catch (e: Exception) {
-                            support.plugin.logger.warning("[Enforce] Manual removal failed for ${target.name}: ${e.message}")
-                            com.esmpfun.antidupe.enforce.EnforcementService.ManualRemovalResult(0, null)
-                        }
-                        d to res
-                    }
+                    service.removeSurplusChecked(coc, target, surplus.associate { it.material to it.excess }, sender.name)
                 } finally {
                     done()
                 }
-                if (outcome.isEmpty()) {
-                    support.scheduler.runMain(Runnable {
-                        sender.sendMessage(Messages.msgFor(sender, "commands.remove.must-be-online"))
-                    })
-                    return@Runnable
-                }
                 support.scheduler.runMain(Runnable {
-                    for ((d, res) in outcome) {
+                    if (outcome == null) {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.remove.must-be-online"))
+                        return@Runnable
+                    }
+                    if (outcome.values.all { it.removed <= 0 && it.unreachable <= 0 }) {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.remove.nothing", "player" to target.name))
+                        return@Runnable
+                    }
+                    for ((material, res) in outcome) {
                         val removed = res.removed
                         if (removed > 0) {
                             val base = Messages.msgFor(sender, "commands.remove.removed",
-                                "removed" to removed, "material" to d.material.name)
+                                "removed" to removed, "material" to material.name)
                             val caseId = res.caseId
                             if (caseId != null && sender is Player) {
                                 sender.sendChat(
@@ -489,16 +483,11 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                                 sender.sendMessage(base)
                             }
                         }
-                        if (removed < d.excess) sender.sendMessage(Messages.msgFor(sender, "commands.remove.unreachable",
-                            "amount" to (d.excess - removed), "material" to d.material.name))
+                        if (res.unreachable > 0) sender.sendMessage(Messages.msgFor(sender, "commands.remove.unreachable",
+                            "amount" to res.unreachable, "material" to material.name))
                     }
                 })
-            }, Runnable {
-                done()
-                support.scheduler.runMain(Runnable {
-                    sender.sendMessage(Messages.msgFor(sender, "commands.remove.must-be-online"))
-                })
-            })
+            }
         }
     }
 
@@ -545,6 +534,17 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                     })
                     return@Runnable
                 }
+                if (record.items.isEmpty()) {
+                    support.plugin.logger.warning("[Enforce] No items could be read from ${meta.file.path}, so case #${meta.caseId} was not restored.")
+                }
+                // Marked before anything is given: if saving that fails, the case could be restored again.
+                if (record.items.isEmpty() || !vault.markRestored(meta.caseId, restoredBy)) {
+                    restoring.remove(meta.caseId)
+                    support.scheduler.runMain(Runnable {
+                        sender.sendMessage(Messages.formatForLocale(senderLocale, "commands.restore.failed", "id" to meta.caseId))
+                    })
+                    return@Runnable
+                }
                 val copies = record.items.map { stack ->
                     stack.clone().also { coc.ownershipManager.setOwnerDeep(it, target.uniqueId) }
                 }
@@ -557,13 +557,10 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                 if (grantedCounts.isEmpty() && meta.amount > 0 && !meta.material.isAir) {
                     grantedCounts[meta.material] = meta.amount
                 }
-                val overflow = if (copies.isNotEmpty()) {
-                    target.inventory.addItem(*copies.toTypedArray()).values
-                } else emptyList()
+                val overflow = target.inventory.addItem(*copies.toTypedArray()).values
                 for (drop in overflow) {
                     target.world.dropItemNaturally(target.location, drop)
                 }
-                vault.markRestored(meta.caseId, restoredBy)
                 support.launchReplying(sender) {
                     try {
                         for ((mat, qty) in grantedCounts) {

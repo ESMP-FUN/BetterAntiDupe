@@ -145,4 +145,15 @@ class ExpectedDropRegistryTest {
         assertEquals(0, matched.excess)
         assertEquals(listOf("MINE:DIAMOND_BLOCK"), matched.sourceContexts)
     }
+
+    @Test
+    fun `a stack that merges in after a partial pickup raises what may still be taken`() {
+        val reg = ExpectedDropRegistry()
+        val target = UUID.randomUUID()
+        val alice = UUID.randomUUID()
+        reg.recordPartialPickup(target, 10, 4, Material.DIAMOND_BLOCK, alice)
+        reg.onItemMerge(UUID.randomUUID(), 8, sourceHasThrower = false, targetUuid = target, targetAmount = 6, targetHasThrower = false)
+        assertFalse(reg.recordPartialPickup(target, 14, 14, Material.DIAMOND_BLOCK, alice).exceededInitial)
+        assertTrue(reg.recordPartialPickup(target, 14, 1, Material.DIAMOND_BLOCK, alice).exceededInitial)
+    }
 }

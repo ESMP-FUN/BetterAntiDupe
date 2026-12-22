@@ -32,7 +32,7 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
      * True when another server process can write the backend. The balance cache is per-JVM with
      * no cross-process invalidation, so shared backends skip it and read the counter every time.
      */
-    protected open val sharedBackend: Boolean = false
+    internal open val sharedBackend: Boolean = false
 
     suspend fun appendBuilt(
         player: UUID,
@@ -185,6 +185,66 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     open suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult =
         CompactionResult(playersCompacted = 0, entriesPruned = 0, archiveFile = null)
 
+    /** [checkpoint] stands in for [pruned] ahead of what stays; null when a kept chain reset already does. */
+    protected class CompactionPlan(
+        val pruned: List<LedgerEntry>,
+        val prefixSize: Int,
+        val keptFromPrefix: List<LedgerEntry>,
+        val checkpoint: LedgerEntry?
+    ) {
+        /** [pruned] without the older checkpoint that the new one replaces. */
+        val history: List<LedgerEntry> = pruned.filterNot { isCompactCheckpoint(it) }
+    }
+
+    /**
+     * Plans dropping a player's entries older than [cutoffMs], oldest first in [entries]. The
+     * player's tip never changes: the checkpoint carries the hash the next entry links to.
+     */
+    protected fun planCompaction(player: UUID, entries: List<LedgerEntry>, cutoffMs: Long): CompactionPlan? {
+        val prefix = entries.takeWhile { it.timestamp < cutoffMs }
+        val last = prefix.lastOrNull { !it.isChainReset() } ?: return null
+        val linkedByReset = prefix.last().isChainReset() || entries.getOrNull(prefix.size)?.isChainReset() == true
+        val kept = prefix.filter { it.isChainReset() && (!isCompactCheckpoint(it) || it === prefix.last()) }
+        val pruned = prefix.filter { entry -> kept.none { it === entry } }
+        val checkpoint = if (linkedByReset) null else LedgerEntry.create(
+            player = player,
+            action = LedgerAction.CHAIN_RESET,
+            material = Material.AIR,
+            quantity = 0,
+            metadata = LedgerMetadata(notes = "$COMPACT_NOTE_PREFIX${pruned.count { !isCompactCheckpoint(it) }}|$PREFIX_TIP_MARKER${last.hash}"),
+            prevHash = null,
+            timestamp = last.timestamp
+        )
+        return CompactionPlan(pruned, prefix.size, kept, checkpoint)
+    }
+
+    /** Keeps pruned entries in [dir], when set. Each player's are on disk before their rows are deleted. */
+    protected class PrunedArchive(private val dir: java.io.File?) : AutoCloseable {
+        var file: java.io.File? = null
+            private set
+        private var writer: java.io.BufferedWriter? = null
+
+        fun write(entries: List<LedgerEntry>) {
+            val folder = dir ?: return
+            if (entries.isEmpty()) return
+            val out = writer ?: run {
+                folder.mkdirs()
+                val target = java.io.File(folder, "ledger-archive-${System.currentTimeMillis()}.jsonl.gz")
+                java.util.zip.GZIPOutputStream(target.outputStream().buffered(), 8_192, true)
+                    .bufferedWriter(Charsets.UTF_8).also { writer = it; file = target }
+            }
+            for (entry in entries) {
+                out.write(entry.toJson())
+                out.newLine()
+            }
+            out.flush()
+        }
+
+        override fun close() {
+            writer?.close()
+        }
+    }
+
     // --- Cross-server event bus hooks (S10-18) ---
     open fun setEventBusListener(listener: EventBusListener?) {}
     open suspend fun publishAlertEvent(alert: DupeAlert) {}
@@ -311,15 +371,6 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         private var lastEntry: LedgerEntry? = null
         private var firstFailure: IntegrityResult? = null
 
-        private fun extractCompactPrefixTip(entry: LedgerEntry): String? {
-            val notes = entry.metadata.notes ?: return null
-            if (!notes.startsWith("COMPACT:")) return null
-            val marker = "prefixTip="
-            val idx = notes.indexOf(marker)
-            if (idx < 0) return null
-            return notes.substring(idx + marker.length).substringBefore('|').takeIf { it.isNotEmpty() }
-        }
-
         fun acceptMissing(missingId: UUID) {
             if (firstFailure == null) {
                 firstFailure = IntegrityResult(
@@ -357,7 +408,7 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                         errorArgs = mapOf("entry" to entry.id.toString())
                     )
                 } else {
-                    prevHash = extractCompactPrefixTip(entry) ?: entry.hash
+                    prevHash = compactPrefixTip(entry) ?: entry.hash
                     lastValid = entry.id
                 }
                 return
@@ -430,7 +481,7 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
                 )
             }
             val last = lastEntry
-            if (tip != null && last != null && last.hash != tip.lastHash) {
+            if (tip != null && last != null && (compactPrefixTip(last) ?: last.hash) != tip.lastHash) {
                 return IntegrityResult(
                     valid = false,
                     error = "Chain tail mismatch at ${last.id}: expected tip ${tip.lastHash}, got ${last.hash}",
@@ -530,6 +581,17 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
         private const val SEED_DONE = 2
         private const val LOCK_STRIPES = 1024
         private const val WORLD_STOCK_LOCK_STRIPES = 256
+        private const val COMPACT_NOTE_PREFIX = "COMPACT:pruned="
+        private const val PREFIX_TIP_MARKER = "prefixTip="
+
+        private fun isCompactCheckpoint(entry: LedgerEntry): Boolean =
+            entry.metadata.notes?.startsWith(COMPACT_NOTE_PREFIX) == true
+
+        /** Hash of the newest entry a compaction checkpoint stands in for; null for other entries. */
+        private fun compactPrefixTip(entry: LedgerEntry): String? {
+            if (!entry.isChainReset() || !isCompactCheckpoint(entry)) return null
+            return entry.metadata.notes?.substringAfter(PREFIX_TIP_MARKER, "")?.substringBefore('|')?.takeIf { it.isNotEmpty() }
+        }
 
         /** materials.yml calls tmar_limits a one-minute allowance. */
         const val TMAR_WINDOW_MINUTES = 1

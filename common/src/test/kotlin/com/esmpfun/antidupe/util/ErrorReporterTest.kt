@@ -2,6 +2,7 @@ package com.esmpfun.antidupe.util
 
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -95,4 +96,30 @@ class ErrorReporterTest {
     }
 
     private fun withoutPaths(t: Throwable) = ErrorReporter.withoutPaths(t, 10)
+
+    @Test
+    fun `addresses, versioned webhooks and home folders are left out of reports`() {
+        fun clean(text: String) = ErrorReporter.redactSecrets(text)
+        assertEquals("Unable to connect to [address hidden]:6379", clean("Unable to connect to redis.example.com/10.1.2.3:6379"))
+        assertEquals("from [address hidden]:25565", clean("from /192.168.1.20:25565"))
+        assertEquals("peer [address hidden] left", clean("peer 2001:db8::ff00:42:8329 left"))
+        assertEquals("[webhook hidden]", clean("https://discord.com/api/v10/webhooks/123/abc"))
+        assertEquals("open [path hidden]/world", clean("open /home/alice/world"))
+        // Ordinary text that only looks a little like an address stays readable.
+        for (plain in listOf("sqlite 3.49.1 at 12:34:56", "Paper 1.21.11 build 177", "com.example.Foo::bar")) {
+            assertEquals(plain, clean(plain))
+        }
+    }
+
+    @Test
+    fun `a failed host lookup does not name the host`() {
+        val out = ErrorReporter.sanitize(Exception("no connection", java.net.UnknownHostException("db.myserver.net")))
+        assertFalse(out.cause!!.message!!.contains("myserver"))
+    }
+
+    @Test
+    fun `the console still shows which address failed`() {
+        val text = "Unable to connect to 10.1.2.3:6379"
+        assertEquals(text, ErrorReporter.redactSecrets(text, stripGenericPaths = false))
+    }
 }

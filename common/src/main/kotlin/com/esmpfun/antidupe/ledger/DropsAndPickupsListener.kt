@@ -129,9 +129,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
     fun onPickup(event: EntityPickupItemEvent) {
         val player = event.entity as? Player
         if (player == null) {
-            core.dropRegistry.consumePartialState(event.item.uniqueId)?.let { state ->
-                core.markEntityConsumedAsync(event.item.uniqueId, state.firstPlayer, state.material, state.consumed.get())
-            }
+            core.settlePartialRemnant(event.item)
             return
         }
         if (core.shouldSkip(player)) return
@@ -140,7 +138,8 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val outerTracked = core.isTracked(item.type)
         val pickedContents = core.containedTracked(item)
         if (!outerTracked && pickedContents.isEmpty()) return
-        val initialEntityAmount = item.amount
+        // The event stack already holds only the part that fits.
+        val initialEntityAmount = item.amount + event.remaining
         val pickedTally = core.tally(item)
 
         val outerMark = if (outerTracked) core.ownershipManager.readMark(item) else null
@@ -654,13 +653,9 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
             )
         }
         val graveCleared = subtractTally(subtractTally(snapshot.initialDropTally, finalDrops), keptTally)
-        if (graveCleared.isNotEmpty()) {
-            core.stockOut(graveCleared)
-            core.appendDebits(
-                player.uniqueId, LedgerAction.DROP, null, core.byMaterial(graveCleared),
-                LedgerMetadata.fromLocation(player.location).copy(notes = "DEATH_GRAVE"),
-            )
-        }
+        // Another plugin took these: a grave, or a soulbound item handed back on respawn. They come
+        // back with the player's own mark and no event to credit, so they stay on their record.
+        core.stockOut(graveCleared)
     }
 
     private fun subtractTally(

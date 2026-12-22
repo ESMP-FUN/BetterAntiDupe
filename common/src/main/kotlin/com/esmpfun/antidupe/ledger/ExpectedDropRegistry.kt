@@ -370,6 +370,9 @@ internal class ExpectedDropRegistry(
     ) {
         if (sourceAmount > 0) {
             pendingReceipts[targetUuid]?.forEach { it.recordMerge(sourceAmount) }
+            partialEntityConsumed.computeIfPresent(targetUuid) { _, state ->
+                state.copy(initialAmount = state.initialAmount + sourceAmount)
+            }
         }
         val sourceThrown = thrownQuantities.remove(sourceUuid)?.amount?.get()?.coerceAtLeast(0)
             ?: if (sourceHasThrower) sourceAmount.coerceAtLeast(0) else 0
@@ -451,6 +454,8 @@ internal class ExpectedDropRegistry(
         val total = state.consumed.addAndGet(consumed.coerceAtLeast(0))
         return PartialPickupOutcome(exceededInitial = total > state.initialAmount, state = state)
     }
+
+    fun hasPartialState(entityUuid: UUID): Boolean = partialEntityConsumed.containsKey(entityUuid)
 
     fun consumePartialState(entityUuid: UUID): PartialPickupState? = partialEntityConsumed.remove(entityUuid)
 

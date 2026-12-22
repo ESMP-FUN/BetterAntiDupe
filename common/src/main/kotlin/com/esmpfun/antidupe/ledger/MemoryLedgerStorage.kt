@@ -81,60 +81,29 @@ class MemoryLedgerStorage(
     override suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult {
         var playersCompacted = 0
         var entriesPruned = 0
-        val archivedLines = ArrayList<String>()
-        for (player in byPlayer.keys.toList()) {
-            lockFor(player).withLock {
-                val list = byPlayer[player] ?: return@withLock
-                val (oldEntries, kept) = synchronized(list) {
-                    val prefix = list.takeWhile { it.timestamp < cutoffMs }
-                    val prunable = prefix.filterNot { it.isChainReset() }
-                    if (prunable.isEmpty()) return@withLock
-                    val oldIds = prunable.mapTo(HashSet()) { it.id }
-                    val remaining = list.filter { it.id !in oldIds }.toMutableList()
-                    val firstRemainingIsReset = remaining.firstOrNull()?.isChainReset() == true
-                    val lastPruned = prunable.last()
-                    if (!firstRemainingIsReset) {
-                        val checkpoint = LedgerEntry.create(
-                            player = player,
-                            action = LedgerAction.CHAIN_RESET,
-                            material = Material.AIR,
-                            quantity = 0,
-                            metadata = LedgerMetadata(notes = "COMPACT:pruned=${prunable.size}|prefixTip=${lastPruned.hash}"),
-                            prevHash = null
-                        )
-                        // Remove any earlier reset markers in the pruned prefix so checkpoint sits cleanly at index 0.
-                        while (remaining.isNotEmpty() && remaining.first().isChainReset() && remaining.first().timestamp < cutoffMs) {
-                            entries.remove(remaining.removeFirst().id)
-                        }
-                        remaining.add(0, checkpoint)
-                        entries[checkpoint.id] = checkpoint
-                        if (remaining.size == 1) {
-                            playerTips[player] = ChainTip(checkpoint.id, checkpoint.hash, checkpoint.timestamp)
-                            globalTip.set(ChainTip(checkpoint.id, checkpoint.hash, checkpoint.timestamp))
-                        }
+        val archive = PrunedArchive(archiveDir)
+        archive.use {
+            for (player in byPlayer.keys.toList()) {
+                lockFor(player).withLock {
+                    val list = byPlayer[player] ?: return@withLock
+                    val snapshot = synchronized(list) { list.toList() }
+                    val plan = planCompaction(player, snapshot, cutoffMs) ?: return@withLock
+                    archive.write(plan.history)
+                    plan.checkpoint?.let { entries[it.id] = it }
+                    synchronized(list) {
+                        val rest = list.drop(plan.prefixSize)
+                        list.clear()
+                        list.addAll(plan.keptFromPrefix)
+                        plan.checkpoint?.let { list.add(it) }
+                        list.addAll(rest)
                     }
-                    list.clear()
-                    list.addAll(remaining)
-                    prunable to remaining
+                    for (old in plan.pruned) entries.remove(old.id)
+                    playersCompacted++
+                    entriesPruned += plan.history.size
                 }
-                for (old in oldEntries) entries.remove(old.id)
-                if (archiveDir != null) {
-                    oldEntries.forEach { archivedLines.add(it.toJson()) }
-                }
-                if (kept.isEmpty()) playerTips.remove(player)
-                playersCompacted++
-                entriesPruned += oldEntries.size
             }
         }
-        val archiveFile = if (archiveDir != null && archivedLines.isNotEmpty()) {
-            archiveDir.mkdirs()
-            val file = java.io.File(archiveDir, "ledger-archive-${System.currentTimeMillis()}.jsonl.gz")
-            java.util.zip.GZIPOutputStream(file.outputStream().buffered()).bufferedWriter(Charsets.UTF_8).use { writer ->
-                archivedLines.forEach { line -> writer.write(line); writer.newLine() }
-            }
-            file
-        } else null
-        return CompactionResult(playersCompacted, entriesPruned, archiveFile)
+        return CompactionResult(playersCompacted, entriesPruned, archive.file)
     }
 
     private val entries = ConcurrentHashMap<UUID, LedgerEntry>()

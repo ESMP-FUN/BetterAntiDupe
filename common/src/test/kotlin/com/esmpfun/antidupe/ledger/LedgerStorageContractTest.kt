@@ -49,6 +49,59 @@ abstract class LedgerStorageContract {
     }
 
     @Test
+    fun `history still verifies after all of it was pruned, now and after new entries`() = runBlocking {
+        val s = store()
+        repeat(3) { s.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 2, LedgerMetadata()) }
+        val everything = System.currentTimeMillis() + 60_000L
+        assertEquals(3, s.compactHistory(everything, null).entriesPruned)
+        val pruned = s.verifyChainIntegrity(alice)
+        assertTrue(pruned.valid, pruned.error)
+        assertEquals(6, s.getBalance(alice, Material.DIAMOND_BLOCK))
+
+        s.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata())
+        val grown = s.verifyChainIntegrity(alice)
+        assertTrue(grown.valid, grown.error)
+
+        // Pruning again replaces the first checkpoint.
+        assertEquals(1, s.compactHistory(everything, null).entriesPruned)
+        s.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata())
+        val again = s.verifyChainIntegrity(alice)
+        assertTrue(again.valid, again.error)
+        assertEquals(0, s.compactHistory(0L, null).entriesPruned)
+    }
+
+    @Test
+    fun `pruning part of the history keeps the rest in order behind the checkpoint`() = runBlocking {
+        val s = store()
+        repeat(2) { s.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata()) }
+        kotlinx.coroutines.delay(20)
+        val cutoff = System.currentTimeMillis()
+        kotlinx.coroutines.delay(20)
+        val kept = List(2) { s.appendBuilt(alice, LedgerAction.PICKUP, Material.BEACON, 1, LedgerMetadata()) }
+        assertEquals(2, s.compactHistory(cutoff, null).entriesPruned)
+        val result = s.verifyChainIntegrity(alice)
+        assertTrue(result.valid, result.error)
+        val newestFirst = s.getPlayerEntries(alice, 10)
+        assertEquals(kept.map { it.id }.reversed(), newestFirst.take(2).map { it.id })
+        assertEquals(LedgerAction.CHAIN_RESET, newestFirst.last().action)
+        assertEquals(3, newestFirst.size)
+    }
+
+    @Test
+    fun `nothing is deleted when the archive cannot be written`() = runBlocking {
+        val s = store()
+        repeat(3) { s.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata()) }
+        val notAFolder = java.io.File.createTempFile("adp-archive", ".txt")
+        try {
+            assertTrue(runCatching { s.compactHistory(System.currentTimeMillis() + 60_000L, notAFolder) }.isFailure)
+            assertEquals(3, s.getPlayerEntries(alice, 10).size)
+            assertTrue(s.verifyChainIntegrity(alice).valid)
+        } finally {
+            notAFolder.delete()
+        }
+    }
+
+    @Test
     fun `entries come back with their details and pages`() = runBlocking {
         val s = store()
         val first = s.appendBuilt(alice, LedgerAction.CONTAINER_TAKE, Material.DIAMOND_BLOCK, 5,

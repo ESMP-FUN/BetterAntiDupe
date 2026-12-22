@@ -1,5 +1,6 @@
 package com.esmpfun.antidupe.enforce
 
+import com.esmpfun.antidupe.util.AtomicYamlWriter
 import org.bukkit.Material
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.inventory.ItemStack
@@ -74,7 +75,7 @@ class QuarantineVault(
         yaml.set("created_at", now)
         yaml.set("expires_at", expiresAt)
         yaml.set("items", items)
-        yaml.save(file)
+        AtomicYamlWriter.writeAtomic(file, yaml.saveToString())
         CaseMeta(caseId, playerUuid, playerName, material, amount, reason, now, expiresAt, null, null, file)
     } catch (e: Exception) {
         logger.warning("[Enforce] Could not save quarantine case for $playerName: ${e.message}")
@@ -109,6 +110,7 @@ class QuarantineVault(
             .take(limit)
     }
 
+    /** False when it could not be saved, or the case was restored already. */
     @Synchronized
     fun markRestored(rawCaseId: String, adminName: String): Boolean {
         val id = normalizeCaseId(rawCaseId) ?: return false
@@ -116,9 +118,10 @@ class QuarantineVault(
         if (!file.isFile) return false
         return try {
             val yaml = YamlConfiguration.loadConfiguration(file)
+            if (yaml.contains("restored_at")) return false
             yaml.set("restored_at", clock())
             yaml.set("restored_by", adminName)
-            yaml.save(file)
+            AtomicYamlWriter.writeAtomic(file, yaml.saveToString())
             true
         } catch (e: Exception) {
             logger.warning("[Enforce] Could not mark quarantine case $id restored: ${e.message}")

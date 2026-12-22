@@ -261,6 +261,7 @@ commands:
     already-restored: "&eFall #{id} wurde bereits von {by} zurückgegeben."
     must-be-online: "&c{player} muss online sein, um Items zurückzugeben."
     busy: "&eFall #{id} wird bereits zurückgegeben. Bitte kurz warten."
+    failed: "&cFall #{id} konnte nicht wiederhergestellt werden, es wurde nichts zurückgegeben. Der Grund steht in der Konsole."
     done: "&aFall #{id} ({amount}x {material}) an {player} zurückgegeben."
 
   stash:

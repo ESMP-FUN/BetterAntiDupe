@@ -22,13 +22,16 @@ object Messages {
     private val PLACEHOLDER = Regex("\\{([a-zA-Z0-9_-]+)}")
     private val HEX_COLOR = Regex("&#([0-9a-fA-F]{6})")
 
+    private const val MIN_WRITTEN_OUT_LINES = 50
+
     private data class Bundle(
         val custom: FileConfiguration = YamlConfiguration(),
         val defaults: FileConfiguration = YamlConfiguration(),
         val bundled: Map<String, FileConfiguration> = emptyMap(),
         val defaultLang: String = "en",
         val perPlayer: Boolean = false,
-        val ignoreUnmodifiedDefaults: Boolean = false,
+        /** Lines of a fully written out messages.yml that nobody edited. */
+        val untouchedKeys: Set<String> = emptySet(),
     )
 
     @Volatile private var bundle = Bundle()
@@ -37,6 +40,7 @@ object Messages {
     // /adp reload never re-parses unchanged language files from the jar.
     @Volatile private var cachedPlugin: JavaPlugin? = null
     private val bundledResourceCache = ConcurrentHashMap<String, FileConfiguration>()
+    @Volatile private var formerLinesCache: Set<String>? = null
 
     private val paperLocaleMethod by lazy {
         runCatching { Player::class.java.getMethod("locale") }.getOrNull()
@@ -47,6 +51,7 @@ object Messages {
     fun init(plugin: JavaPlugin, language: String = "en") {
         if (cachedPlugin !== plugin) {
             bundledResourceCache.clear()
+            formerLinesCache = null
             cachedPlugin = plugin
         }
         val file = File(plugin.dataFolder, "messages.yml")
@@ -98,7 +103,7 @@ object Messages {
             .toMap()
 
         val next = buildBundle(
-            custom, defaults, bundled, language,
+            custom, defaults, bundled, language, loadFormerLines(plugin),
             onUnknown = {
                 plugin.logger.warning(
                     "[Messages] No bundled translation for '$language' - falling back to English. " +
@@ -112,7 +117,7 @@ object Messages {
             }
         )
         bundle = next
-        if (next.ignoreUnmodifiedDefaults && (next.perPlayer || next.defaultLang != "en")) {
+        if (next.untouchedKeys.isNotEmpty() && (next.perPlayer || next.defaultLang != "en")) {
             plugin.logger.info(
                 "[Messages] Using bundled language for untouched entries in messages.yml; edited lines still override it."
             )
@@ -132,8 +137,23 @@ object Messages {
         defaults: FileConfiguration,
         bundled: Map<String, FileConfiguration>,
         language: String = "en",
+        formerLines: Set<String> = emptySet(),
     ) {
-        bundle = buildBundle(custom, defaults, bundled, language)
+        bundle = buildBundle(custom, defaults, bundled, language, formerLines)
+    }
+
+    private fun loadFormerLines(plugin: JavaPlugin): Set<String> =
+        formerLinesCache ?: readFormerLines(plugin).also { formerLinesCache = it }
+
+    private fun readFormerLines(plugin: JavaPlugin): Set<String> =
+        plugin.getResource("former-messages.txt")?.bufferedReader(Charsets.UTF_8)?.useLines { lines ->
+            lines.map { it.trim() }.filterTo(HashSet()) { it.isNotEmpty() && !it.startsWith("#") }
+        } ?: emptySet()
+
+    /** How former-messages.txt lists a line an older version shipped. */
+    internal fun lineFingerprint(key: String, value: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest("$key\n$value".toByteArray(Charsets.UTF_8))
+        return java.util.HexFormat.of().formatHex(digest, 0, 8)
     }
 
     private fun buildBundle(
@@ -141,6 +161,7 @@ object Messages {
         defaults: FileConfiguration,
         bundled: Map<String, FileConfiguration>,
         language: String,
+        formerLines: Set<String>,
         onUnknown: () -> Unit = {},
         onMissingBundled: (String) -> Unit = {},
     ): Bundle {
@@ -159,12 +180,16 @@ object Messages {
             }
         }
         val enKeys = defaults.getKeys(true).filter { !defaults.isConfigurationSection(it) }
-        val matchingEn = enKeys.count { k ->
-            if (defaults.isList(k)) custom.isList(k) && custom.getStringList(k) == defaults.getStringList(k)
-            else hasScalarOverride(custom, k) && custom.getString(k) == defaults.getString(k)
+        val present = enKeys.filter { if (defaults.isList(it)) custom.isList(it) else hasScalarOverride(custom, it) }
+        val untouched = present.filterTo(HashSet()) { k ->
+            val value = if (defaults.isList(k)) custom.getStringList(k).joinToString("\n") else custom.getString(k).orEmpty()
+            val current = if (defaults.isList(k)) defaults.getStringList(k).joinToString("\n") else defaults.getString(k)
+            value == current || (formerLines.isNotEmpty() && lineFingerprint(k, value) in formerLines)
         }
-        val ignoreUnmodifiedDefaults = enKeys.isNotEmpty() && matchingEn * 2 >= enKeys.size
-        return Bundle(custom, defaults, bundled, defaultLang, perPlayer, ignoreUnmodifiedDefaults)
+        // Older versions wrote every line into the file. In a short file each line was put there on purpose.
+        val writtenOut = untouched.size * 2 >= enKeys.size ||
+            (untouched.size >= MIN_WRITTEN_OUT_LINES && untouched.size * 2 >= present.size)
+        return Bundle(custom, defaults, bundled, defaultLang, perPlayer, if (writtenOut) untouched else emptySet())
     }
 
     private fun hasScalarOverride(cfg: FileConfiguration, key: String): Boolean =
@@ -287,27 +312,13 @@ object Messages {
 
     private fun rawOrNull(b: Bundle, key: String, lang: String): String? {
         val langConfig = if (lang == "en") null else b.bundled[lang]
-        if (hasScalarOverride(b.custom, key)) {
-            val customValue = b.custom.getString(key)!!
-            val matchesDefault = b.ignoreUnmodifiedDefaults &&
-                langConfig != null &&
-                b.defaults.isString(key) &&
-                customValue == b.defaults.getString(key)
-            if (!matchesDefault) return customValue
-        }
+        if (key !in b.untouchedKeys && hasScalarOverride(b.custom, key)) return b.custom.getString(key)
         return langConfig?.getString(key) ?: b.defaults.getString(key)
     }
 
     private fun rawList(b: Bundle, key: String, lang: String): List<String> {
         val langConfig = if (lang == "en") null else b.bundled[lang]
-        if (b.custom.isList(key)) {
-            val customValue = b.custom.getStringList(key)
-            val matchesDefault = b.ignoreUnmodifiedDefaults &&
-                langConfig != null &&
-                b.defaults.isList(key) &&
-                customValue == b.defaults.getStringList(key)
-            if (!matchesDefault) return customValue
-        }
+        if (key !in b.untouchedKeys && b.custom.isList(key)) return b.custom.getStringList(key)
         return when {
             langConfig?.isList(key) == true -> langConfig.getStringList(key)
             b.defaults.isList(key) -> b.defaults.getStringList(key)

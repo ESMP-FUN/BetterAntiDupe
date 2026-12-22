@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.bukkit.GameMode
 import org.bukkit.Location
 import org.bukkit.Material
@@ -303,5 +304,73 @@ class PluginDeliveriesTest {
         assertEquals("CLAIM:[command=/ah,trigger=command]", PluginDeliveries.formatAttribution("CLAIM:", "command /ah"))
         assertEquals("CLAIM:[plugin=ShopGUIPlus,trigger=menu]", PluginDeliveries.formatAttribution("CLAIM:", "menu of ShopGUIPlus"))
         assertEquals("CLAIM:[plugin=CrazyCrates,trigger=event]", PluginDeliveries.formatAttribution("CLAIM:", "CrazyCrates"))
+    }
+
+    @Test
+    fun `a sale by an offline seller only takes what they were not carrying and never their stored items`() = runBlocking {
+        val logger = Logger.getAnonymousLogger()
+        val server = proxy<Server> { _, _ -> null }
+        val plugin = proxy<Plugin> { m, _ ->
+            when (m) {
+                "isEnabled" -> true
+                "getLogger" -> logger
+                "getServer" -> server
+                else -> null
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val block = Material.DIAMOND_BLOCK
+            val storage = MemoryLedgerStorage(logger)
+            val stock = WorldStock(storage, { 1 }, logger) { _, _, _, _, _ -> }.also { it.ready = true }
+            val ownership = OwnershipManager(plugin, primaryKey = NamespacedKey("betterantidupe", "adp_owner"))
+            val deliveries = PluginDeliveries(
+                plugin, storage, ownership, setOf(block), SettleTracker(), scope,
+                PlatformScheduler(plugin, ManualBackend(), logger), logger, stock
+            )
+            val seller = UUID.randomUUID()
+            storage.appendBuilt(seller, LedgerAction.PICKUP, block, 10, LedgerMetadata())
+            storage.adjustWorldStock(seller, block, 20)
+
+            // Not seen since the server started: what they carry is unknown, so nothing changes.
+            deliveries.debitPreviousHolder(seller, block, 5, LedgerMetadata())
+            assertEquals(10, storage.getBalance(seller, block))
+
+            val carried = FakeStack(block, 7).also { ownership.setOwner(it, seller) }
+            val slots = arrayOf<ItemStack?>(carried)
+            val inv = proxy<PlayerInventory> { m, a ->
+                when (m) {
+                    "getSize" -> slots.size
+                    "getContents" -> slots
+                    "getItem" -> slots[a[0] as Int]
+                    else -> null
+                }
+            }
+            val top = proxy<Inventory> { m, _ ->
+                when (m) {
+                    "getType" -> InventoryType.CRAFTING
+                    "getSize" -> 0
+                    "getContents" -> emptyArray<ItemStack?>()
+                    else -> null
+                }
+            }
+            val view = proxy<InventoryView> { m, _ -> if (m == "getTopInventory") top else null }
+            val player = proxy<Player> { m, _ ->
+                when (m) {
+                    "getUniqueId" -> seller
+                    "getName" -> "Seller"
+                    "getInventory" -> inv
+                    "getOpenInventory" -> view
+                    "getItemOnCursor" -> FakeStack(Material.AIR, 0)
+                    else -> null
+                }
+            }
+            deliveries.onQuit(org.bukkit.event.player.PlayerQuitEvent(player, null as String?))
+            deliveries.debitPreviousHolder(seller, block, 5, LedgerMetadata())
+            assertEquals(7, storage.getBalance(seller, block), "10 on record, 7 carried: 3 of the 5 sold were on it")
+            assertEquals(20, storage.adjustWorldStock(seller, block, 0))
+        } finally {
+            scope.cancel()
+        }
     }
 }

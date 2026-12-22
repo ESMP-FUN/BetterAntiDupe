@@ -980,103 +980,69 @@ class SqliteLedgerStorage private constructor(
     override suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult = withContext(db) {
         val players = ArrayList<UUID>()
         conn.createStatement().use { st ->
-            st.executeQuery("SELECT DISTINCT player FROM ledger_entries WHERE ts < $cutoffMs").use { rs ->
+            st.executeQuery(
+                "SELECT DISTINCT player FROM ledger_entries WHERE ts < $cutoffMs AND action <> '${LedgerAction.CHAIN_RESET.name}'"
+            ).use { rs ->
                 while (rs.next()) {
                     runCatching { UUID.fromString(rs.getString(1)) }.getOrNull()?.let { players.add(it) }
                 }
             }
         }
-        if (players.isEmpty()) return@withContext CompactionResult(0, 0, null)
 
         var playersCompacted = 0
         var entriesPruned = 0
-        val archiveLines = ArrayList<String>()
-
-        for (player in players) {
-            val allRows = ArrayList<Pair<Long, LedgerEntry>>()
-            conn.prepareStatement(
-                "SELECT rowid, id, player, ts, action, material, quantity, prev_hash, hash, metadata, hash_version " +
-                    "FROM ledger_entries WHERE player=? ORDER BY rowid ASC"
-            ).use { st ->
-                st.setString(1, player.toString())
-                st.executeQuery().use { rs ->
-                    while (rs.next()) allRows.add(rs.getLong(1) to rowToEntry(rs, offset = 1))
+        val archive = PrunedArchive(archiveDir)
+        archive.use {
+            for (player in players) {
+                val rows = ArrayList<LedgerEntry>()
+                conn.prepareStatement(
+                    "SELECT id, player, ts, action, material, quantity, prev_hash, hash, metadata, hash_version " +
+                        "FROM ledger_entries WHERE player=? ORDER BY rowid ASC"
+                ).use { st ->
+                    st.setString(1, player.toString())
+                    st.executeQuery().use { rs -> while (rs.next()) rows.add(rowToEntry(rs)) }
                 }
+                val plan = planCompaction(player, rows, cutoffMs) ?: continue
+                archive.write(plan.history)
+                inTransaction { applyCompaction(plan) }
+                playersCompacted++
+                entriesPruned += plan.history.size
             }
-            val prefix = allRows.takeWhile { it.second.timestamp < cutoffMs }
-            val prunable = prefix.filterNot { it.second.isChainReset() }
-            if (prunable.isEmpty()) continue
-            val lastPruned = prunable.last()
-            val remaining = allRows.filterNot { pair -> prunable.any { it.second.id == pair.second.id } }
-            val firstRemainingIsReset = remaining.firstOrNull()?.second?.isChainReset() == true
-
-            inTransaction {
-                val idsToDelete = prunable.dropLast(if (!firstRemainingIsReset) 1 else 0)
-                conn.prepareStatement("DELETE FROM ledger_entries WHERE id=?").use { del ->
-                    for ((_, entry) in idsToDelete) {
-                        del.setString(1, entry.id.toString())
-                        del.addBatch()
-                    }
-                    del.executeBatch()
-                }
-                if (!firstRemainingIsReset) {
-                    val checkpoint = LedgerEntry.create(
-                        player = player,
-                        action = LedgerAction.CHAIN_RESET,
-                        material = Material.AIR,
-                        quantity = 0,
-                        metadata = LedgerMetadata(notes = "COMPACT:pruned=${prunable.size}|prefixTip=${lastPruned.second.hash}"),
-                        prevHash = null
-                    )
-                    // Replace the last pruned row in-place to preserve exact rowid order ahead of kept rows.
-                    conn.prepareStatement(
-                        "UPDATE ledger_entries SET id=?, ts=?, action=?, material=?, quantity=?, prev_hash=?, hash=?, metadata=?, hash_version=? WHERE rowid=?"
-                    ).use { upd ->
-                        upd.setString(1, checkpoint.id.toString())
-                        upd.setLong(2, checkpoint.timestamp)
-                        upd.setString(3, checkpoint.action.name)
-                        upd.setString(4, checkpoint.material.name)
-                        upd.setInt(5, 0)
-                        upd.setString(6, null)
-                        upd.setString(7, checkpoint.hash)
-                        upd.setString(8, checkpoint.metadata.toJsonObject().toString())
-                        upd.setInt(9, checkpoint.hashVersion)
-                        upd.setLong(10, lastPruned.first)
-                        upd.executeUpdate()
-                    }
-                    if (remaining.isEmpty()) {
-                        conn.prepareStatement(
-                            "INSERT INTO ledger_player_tip(player, last_entry_id, last_hash, ts) VALUES (?, ?, ?, ?) " +
-                                "ON CONFLICT(player) DO UPDATE SET last_entry_id=excluded.last_entry_id, last_hash=excluded.last_hash, ts=excluded.ts"
-                        ).use { st ->
-                            st.setString(1, player.toString())
-                            st.setString(2, checkpoint.id.toString())
-                            st.setString(3, checkpoint.hash)
-                            st.setLong(4, checkpoint.timestamp)
-                            st.executeUpdate()
-                        }
-                    }
-                }
-            }
-            if (archiveDir != null) {
-                prunable.forEach { archiveLines.add(it.second.toJson()) }
-            }
-            playersCompacted++
-            entriesPruned += prunable.size
         }
-
         if (entriesPruned > 0) {
             runCatching { conn.createStatement().use { it.execute("PRAGMA incremental_vacuum(500)") } }
         }
-        val archiveFile = if (archiveDir != null && archiveLines.isNotEmpty()) {
-            archiveDir.mkdirs()
-            val file = java.io.File(archiveDir, "ledger-archive-${System.currentTimeMillis()}.jsonl.gz")
-            java.util.zip.GZIPOutputStream(file.outputStream().buffered()).bufferedWriter(Charsets.UTF_8).use { writer ->
-                archiveLines.forEach { line -> writer.write(line); writer.newLine() }
+        CompactionResult(playersCompacted, entriesPruned, archive.file)
+    }
+
+    private fun applyCompaction(plan: CompactionPlan) {
+        val checkpoint = plan.checkpoint
+        // The newest pruned row becomes the checkpoint, so it keeps its place ahead of the kept rows.
+        val replaced = if (checkpoint != null) plan.pruned.last() else null
+        conn.prepareStatement("DELETE FROM ledger_entries WHERE id=?").use { del ->
+            for (entry in plan.pruned) {
+                if (entry === replaced) continue
+                del.setString(1, entry.id.toString())
+                del.addBatch()
             }
-            file
-        } else null
-        CompactionResult(playersCompacted, entriesPruned, archiveFile)
+            del.executeBatch()
+        }
+        if (checkpoint == null || replaced == null) return
+        conn.prepareStatement(
+            "UPDATE ledger_entries SET id=?, ts=?, action=?, material=?, quantity=?, prev_hash=?, hash=?, metadata=?, hash_version=? WHERE id=?"
+        ).use { upd ->
+            upd.setString(1, checkpoint.id.toString())
+            upd.setLong(2, checkpoint.timestamp)
+            upd.setString(3, checkpoint.action.name)
+            upd.setString(4, checkpoint.material.name)
+            upd.setInt(5, 0)
+            upd.setString(6, null)
+            upd.setString(7, checkpoint.hash)
+            upd.setString(8, checkpoint.metadata.toJsonObject().toString())
+            upd.setInt(9, checkpoint.hashVersion)
+            upd.setString(10, replaced.id.toString())
+            upd.executeUpdate()
+        }
     }
 
     private val warnedUnknownMaterials = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())

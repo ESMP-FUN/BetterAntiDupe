@@ -365,7 +365,7 @@ class MessagesTest {
             org.bukkit.plugin.java.JavaPlugin::class.java.getDeclaredField("logger").apply { isAccessible = true }.set(plugin, logger)
 
             Messages.init(plugin, language = "de")
-            assertEquals(listOf("messages.yml", "messages_de.yml"), requested)
+            assertEquals(listOf("messages.yml", "messages_de.yml", "former-messages.txt"), requested)
             assertEquals("Hallo", Messages.msg("hello"))
 
             requested.clear()
@@ -382,5 +382,23 @@ class MessagesTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `untouched lines of an old full messages file follow the new wording, edited ones win`() {
+        val defaults = yaml((1..100).joinToString("\n") { "k$it: \"new $it\"" })
+        val old = yaml((1..60).joinToString("\n") { "k$it: \"${if (it == 1) "mine" else "old $it"}\"" })
+        val former = (1..60).mapTo(HashSet()) { Messages.lineFingerprint("k$it", "old $it") }
+        val de = yaml("k2: \"neu 2\"")
+
+        Messages.loadForTest(old, defaults, emptyMap(), language = "en", formerLines = former)
+        assertEquals("mine", Messages.msg("k1"))
+        assertEquals("new 2", Messages.msg("k2"))
+        Messages.loadForTest(old, defaults, mapOf("de" to de), language = "de", formerLines = former)
+        assertEquals("neu 2", Messages.msg("k2"))
+
+        // A short file holds only lines somebody chose to put there.
+        Messages.loadForTest(yaml("k2: \"old 2\""), defaults, emptyMap(), language = "en", formerLines = former)
+        assertEquals("old 2", Messages.msg("k2"))
     }
 }

@@ -290,6 +290,7 @@ commands:
     already-restored: "&eCase #{id} was already restored by {by}."
     must-be-online: "&c{player} must be online to restore quarantined items."
     busy: "&eCase #{id} is already being restored. Wait a moment."
+    failed: "&cCase #{id} could not be restored, so nothing was given back. The console says why."
     done: "&aRestored case #{id} ({amount}x {material}) to {player}."
 
   stash:

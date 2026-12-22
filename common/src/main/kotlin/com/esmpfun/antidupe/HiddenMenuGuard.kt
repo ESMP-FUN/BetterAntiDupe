@@ -8,6 +8,8 @@ import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.platform.PlatformScheduler
 import com.esmpfun.antidupe.util.Messages
 import org.bukkit.Material
+import org.bukkit.entity.Entity
+import org.bukkit.entity.ItemFrame
 import org.bukkit.entity.Player
 import org.bukkit.event.Cancellable
 import org.bukkit.event.EventHandler
@@ -152,9 +154,13 @@ class HiddenMenuGuard(
         )
     }
 
+    /**
+     * One click on an entity can arrive as two packets, one per hand, and a shop NPC opens its menu
+     * on the first. Only item frames, which store an item, may close a menu that just opened.
+     */
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onInteractEntity(event: PlayerInteractEntityEvent) =
-        check(event.player, event, "use", closeInGrace = true)
+        check(event.player, event, "use", closeInGrace = closesFreshMenu(event.rightClicked))
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onAttack(event: EntityDamageByEntityEvent) {
@@ -318,6 +324,8 @@ class HiddenMenuGuard(
         private const val ALERT_EVERY_MS = 30_000L
         private const val PLAYER_NOTIFY_EVERY_MS = 10_000L
         private const val ROTATION_CLOSE_DEGREES = 15f
+
+        internal fun closesFreshMenu(clicked: Entity): Boolean = clicked is ItemFrame
 
         internal fun isInteractiveStorageBlock(type: Material?): Boolean {
             if (type == null) return false

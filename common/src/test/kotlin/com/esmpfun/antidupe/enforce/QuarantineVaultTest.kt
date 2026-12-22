@@ -37,6 +37,7 @@ class QuarantineVaultTest {
         assertNull(vault.findCase("../etc/passwd"))
 
         assertTrue(vault.markRestored(savedA.caseId, "Admin"))
+        assertFalse(vault.markRestored(savedA.caseId, "Someone"), "a case is restored once")
         val afterRestore = assertNotNull(vault.findCase(savedA.caseId))
         assertTrue(afterRestore.meta.isRestored)
         assertEquals("Admin", afterRestore.meta.restoredBy)

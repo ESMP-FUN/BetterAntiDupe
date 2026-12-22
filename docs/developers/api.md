@@ -197,6 +197,8 @@ Use `recordTransfer` (API level 4) to debit the sender, re-mark the stacks for t
 api.ledger().recordTransfer(sellerId, buyerId, transferredStacks, "MyTrade");
 ```
 
+A stack with a faked mark is left as it is and reported against the sender. A stack that still carries a third player's mark is also taken off that player's record, as far as it is on it.
+
 </details>
 
 <details>

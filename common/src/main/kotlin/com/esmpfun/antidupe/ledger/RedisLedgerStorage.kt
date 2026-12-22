@@ -34,7 +34,7 @@ class RedisLedgerStorage internal constructor(
 ) : LedgerStorage(logger) {
 
     override val backendName: String = "Redis"
-    override val sharedBackend: Boolean = true
+    internal override val sharedBackend: Boolean = true
     private val instanceId: String = UUID.randomUUID().toString()
     private val pfx: String = normalizePrefix(keyPrefix)
     @Volatile private var eventBusListener: EventBusListener? = null
@@ -110,6 +110,18 @@ class RedisLedgerStorage internal constructor(
             return 1
         """.trimIndent()
         private val APPEND_SHA = sha1(APPEND_SCRIPT)
+
+        /**
+         * Swaps the oldest ARGV[1] chain ids for the given ones, newest first, in one step. Does
+         * nothing if the last of them is no longer ARGV[2]: another server compacted it first.
+         */
+        private val REPLACE_PREFIX_SCRIPT = """
+            if redis.call('LINDEX', KEYS[1], tonumber(ARGV[1]) - 1) ~= ARGV[2] then return 0 end
+            redis.call('LTRIM', KEYS[1], tonumber(ARGV[1]), -1)
+            for i = 3, #ARGV do redis.call('LPUSH', KEYS[1], ARGV[i]) end
+            return 1
+        """.trimIndent()
+        private val REPLACE_PREFIX_SHA = sha1(REPLACE_PREFIX_SCRIPT)
 
         private val DRAWDOWN_SCRIPT = """
             local cur = tonumber(redis.call('HGET', KEYS[1], ARGV[1]) or '0')
@@ -426,74 +438,46 @@ class RedisLedgerStorage internal constructor(
     }
 
     override suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult {
-        val players = getTrackedPlayers()
         var playersCompacted = 0
         var entriesPruned = 0
-        val archiveLines = ArrayList<String>()
+        val archive = PrunedArchive(archiveDir)
+        archive.use {
+            for (player in getTrackedPlayers()) {
+                val chainKey = "${keyPlayerEntries}$player:chain"
+                val entriesKey = "${keyPlayerEntries}$player:entries"
+                val ids = redis.lrange(chainKey, 0, -1).toList()
+                if (ids.isEmpty()) continue
+                val entries = fetchEntriesBatched(ids)
+                // The chain is trimmed by position, so a missing entry would shift every index.
+                if (entries.size != ids.size) continue
+                val plan = planCompaction(player, entries, cutoffMs) ?: continue
+                archive.write(plan.history)
 
-        for (player in players) {
-            val chainKey = "${keyPlayerEntries}$player:chain"
-            val entriesKey = "${keyPlayerEntries}$player:entries"
-            val ids = redis.lrange(chainKey, 0, -1).toList()
-            if (ids.isEmpty()) continue
-            val entries = fetchEntriesBatched(ids)
-            val prefix = entries.takeWhile { it.timestamp < cutoffMs }
-            val prunable = prefix.filterNot { it.isChainReset() }
-            if (prunable.isEmpty()) continue
-
-            val lastPruned = prunable.last()
-            val remaining = entries.filterNot { e -> prunable.any { it.id == e.id } }
-            val firstRemainingIsReset = remaining.firstOrNull()?.isChainReset() == true
-            val removeCount = prefix.size
-            val idsToUnlink = prunable.map { "$keyEntry${it.id}" }.toTypedArray()
-
-            if (!firstRemainingIsReset) {
-                val checkpoint = LedgerEntry.create(
-                    player = player,
-                    action = LedgerAction.CHAIN_RESET,
-                    material = Material.AIR,
-                    quantity = 0,
-                    metadata = LedgerMetadata(notes = "COMPACT:pruned=${prunable.size}|prefixTip=${lastPruned.hash}"),
-                    prevHash = null
+                plan.checkpoint?.let {
+                    redis.set("$keyEntry${it.id}", it.toJson())
+                    redis.zadd(entriesKey, it.timestamp.toDouble(), it.id.toString())
+                }
+                val head = (plan.keptFromPrefix + listOfNotNull(plan.checkpoint)).map { it.id.toString() }
+                val replaced = evalLong(
+                    REPLACE_PREFIX_SCRIPT, REPLACE_PREFIX_SHA, arrayOf(chainKey),
+                    plan.prefixSize.toString(), ids[plan.prefixSize - 1], *head.asReversed().toTypedArray()
                 )
-                redis.set("$keyEntry${checkpoint.id}", checkpoint.toJson())
-                redis.ltrim(chainKey, removeCount.toLong(), -1L)
-                redis.lpush(chainKey, checkpoint.id.toString())
-                redis.zadd(entriesKey, checkpoint.timestamp.toDouble(), checkpoint.id.toString())
-                if (remaining.isEmpty()) {
-                    val tipJson = JSONObject()
-                        .put("lastEntryId", checkpoint.id.toString())
-                        .put("lastHash", checkpoint.hash)
-                        .put("timestamp", checkpoint.timestamp)
-                        .toString()
-                    redis.set("$keyPlayerTip$player", tipJson)
+                if (replaced == 0L) {
+                    plan.checkpoint?.let {
+                        redis.zrem(entriesKey, it.id.toString())
+                        redis.unlink("$keyEntry${it.id}")
+                    }
+                    continue
                 }
-            } else {
-                val keepFrom = entries.indexOfFirst { it.id == remaining.first().id }.coerceAtLeast(0)
-                redis.ltrim(chainKey, keepFrom.toLong(), -1L)
-            }
-            @Suppress("DEPRECATION")
-            connection.async().zremrangebyscore(entriesKey, Range.create(Double.NEGATIVE_INFINITY, (cutoffMs - 1).toDouble())).await()
-            if (idsToUnlink.isNotEmpty()) {
-                for (chunk in idsToUnlink.toList().chunked(500)) {
-                    redis.unlink(*chunk.toTypedArray())
+                for (chunk in plan.pruned.map { it.id.toString() }.chunked(500)) {
+                    redis.zrem(entriesKey, *chunk.toTypedArray())
+                    redis.unlink(*chunk.map { "$keyEntry$it" }.toTypedArray())
                 }
+                playersCompacted++
+                entriesPruned += plan.history.size
             }
-            if (archiveDir != null) {
-                prunable.forEach { archiveLines.add(it.toJson()) }
-            }
-            playersCompacted++
-            entriesPruned += prunable.size
         }
-        val archiveFile = if (archiveDir != null && archiveLines.isNotEmpty()) {
-            archiveDir.mkdirs()
-            val file = java.io.File(archiveDir, "ledger-archive-${System.currentTimeMillis()}.jsonl.gz")
-            java.util.zip.GZIPOutputStream(file.outputStream().buffered()).bufferedWriter(Charsets.UTF_8).use { writer ->
-                archiveLines.forEach { line -> writer.write(line); writer.newLine() }
-            }
-            file
-        } else null
-        return CompactionResult(playersCompacted, entriesPruned, archiveFile)
+        return CompactionResult(playersCompacted, entriesPruned, archive.file)
     }
 
     override fun close() {

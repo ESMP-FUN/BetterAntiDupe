@@ -80,8 +80,11 @@ class ApiImplementation internal constructor(
         if (stack == null || stack.type.isAir || stack.amount <= 0) return done()
         val c = coc ?: return done()
         val tracked = c.trackedMaterials
+        val ownersBefore = HashMap<Pair<UUID, Material>, Int>()
+        c.ownershipManager.tallyOwners(stack, { it in tracked }, ownersBefore)
         val marked = c.ownershipManager.markTrackedDeep(stack, player, tracked, skipForged = true)
         if (marked.isEmpty()) return done()
+        settlePreviousOwners(c, ownersBefore, setOf(player), player, cleanSource)
         return scope.future {
             for ((material, amount) in marked) {
                 if (amount > 0) c.recordSystemGrant(player, material, amount, cleanSource)
@@ -145,13 +148,14 @@ class ApiImplementation internal constructor(
         for (stack in stacks) {
             if (stack == null || stack.type.isAir || stack.amount <= 0) continue
             c.ownershipManager.tallyOwners(stack, { it in tracked }, ownersBefore)
-            val marked = c.ownershipManager.markTrackedDeep(stack, to, tracked, skipForged = true)
+            val marked = c.ownershipManager.markTrackedDeep(stack, to, tracked, skipForged = true, holder = from)
             for ((material, qty) in marked) {
                 if (qty > 0) creditedTo[material] = (creditedTo[material] ?: 0) + qty
             }
         }
         val debitedFrom = ownersBefore.filterKeys { it.first == from }.mapKeys { it.key.second }
         if (debitedFrom.isEmpty() && creditedTo.isEmpty()) return done()
+        settlePreviousOwners(c, ownersBefore, setOf(from, to), to, cleanSource)
         return scope.future {
             for ((material, amount) in debitedFrom) {
                 if (amount > 0) c.recordSystemRemoval(from, material, amount, cleanSource)
@@ -160,6 +164,15 @@ class ApiImplementation internal constructor(
                 if (amount > 0) c.recordSystemGrant(to, material, amount, cleanSource)
             }
             null
+        }
+    }
+
+    /** Items that still carried someone else's mark come off that player's record, as far as they are on it. */
+    private fun settlePreviousOwners(
+        c: ChainOfCustody, owners: Map<Pair<UUID, Material>, Int>, except: Set<UUID>, receiver: UUID, source: String
+    ) {
+        for ((key, amount) in owners) {
+            if (key.first !in except && amount > 0) c.settlePreviousOwner(key.first, key.second, amount, receiver, source)
         }
     }
 

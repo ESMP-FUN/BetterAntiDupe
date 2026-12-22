@@ -574,4 +574,13 @@ class GuardListenersTest {
         assertEquals("27", alerts[0].placeholders["returned"])
         assertFalse(alerts[0].details.contains("placement by world", ignoreCase = true))
     }
+
+    @Test
+    fun `only item frames close a menu that has just opened`() {
+        fun <T> fake(type: Class<T>): T =
+            type.cast(java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, _, _ -> null })
+        assertTrue(HiddenMenuGuard.closesFreshMenu(fake(org.bukkit.entity.ItemFrame::class.java)))
+        assertFalse(HiddenMenuGuard.closesFreshMenu(fake(org.bukkit.entity.Villager::class.java)))
+        assertFalse(HiddenMenuGuard.closesFreshMenu(fake(org.bukkit.entity.Player::class.java)))
+    }
 }

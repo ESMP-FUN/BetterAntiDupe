@@ -37,17 +37,41 @@ object ErrorReporter {
     private val isWindows: Boolean =
         System.getProperty("os.name", "").contains("win", ignoreCase = true)
 
-    private val URI_CREDENTIALS = Regex("""((?:rediss?|https?|jdbc:[a-z0-9]+)://)[^\s@]+@""", RegexOption.IGNORE_CASE)
-    private val DISCORD_WEBHOOK = Regex("""https?://(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/\S+""", RegexOption.IGNORE_CASE)
-    private val SLACK_WEBHOOK = Regex("""https?://hooks\.slack\.com/services/\S+""", RegexOption.IGNORE_CASE)
-    private val TELEGRAM_BOT_PATH = Regex("""/bot\d+:[^/\s]+""", RegexOption.IGNORE_CASE)
-    private val BEARER_TOKEN = Regex("""((?:authorization\s*[:=]\s*)?\bbearer\s+)\S+""", RegexOption.IGNORE_CASE)
-    private val KV_SECRET = Regex(
-        """(["']?(?:password|pass|pwd|token|secret|api[_-]?key|signing[_-]?key|hmac|auth)["']?\s*[:=]\s*["']?)[^\s"',;}\]]+""",
-        RegexOption.IGNORE_CASE
+    /** Text to look for and what to put in its place. */
+    internal class ScrubRule(pattern: String, val replacement: String) {
+        val regex = Regex(pattern)
+    }
+
+    /** Never shown anywhere, the server's own console included. */
+    private val SECRETS = listOf(
+        ScrubRule("""(?i)((?:rediss?|https?|jdbc:[a-z0-9]+)://)[^\s@]+@""", "$1[redacted]@"),
+        ScrubRule("""(?i)https?://(?:[a-z0-9-]+\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\S+""", "[webhook hidden]"),
+        ScrubRule("""(?i)https?://hooks\.slack\.com/services/\S+""", "[webhook hidden]"),
+        ScrubRule("""(?i)/bot\d+:[^/\s]+""", "/bot[redacted]"),
+        ScrubRule("""(?i)((?:authorization\s*[:=]\s*)?\bbearer\s+)\S+""", "$1[redacted]"),
+        ScrubRule(
+            """(?i)(["']?(?:password|pass|pwd|token|secret|api[_-]?key|signing[_-]?key|hmac|auth)["']?\s*[:=]\s*["']?)[^\s"',;}\]]+""",
+            "$1[redacted]"
+        ),
     )
-    private val MAC_HOME = Regex("""/Users/[^/\s]+""", RegexOption.IGNORE_CASE)
-    private val HOSTING_PATH = Regex("""/(?:srv|opt|var/lib|root)/[^\s:]+""")
+
+    /** Fine in the server's own console, but would name the server or its owner in a report. */
+    private val IDENTIFYING = listOf(
+        ScrubRule("""(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b""", "[uuid hidden]"),
+        ScrubRule("""(?i)\b[A-Z]:\\Users\\[^\\]+""", "[path hidden]"),
+        ScrubRule("""(?i)/(?:home|Users)/[^/\s:]+""", "[path hidden]"),
+        ScrubRule("""/(?:srv|opt|var/lib|root)/[^\s:]+""", "[path hidden]"),
+        ScrubRule("""[\w.-]+/<unresolved>""", "[address hidden]"),
+        // An address, with the host name Java prints in front of it as "name/1.2.3.4".
+        ScrubRule("""(?<![\w.])(?:[\w.-]*/)?(?:\d{1,3}\.){3}\d{1,3}(?![\w.])""", "[address hidden]"),
+        ScrubRule(
+            """(?i)(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}(?::[0-9a-f]{1,4}){1,6})(?![\w:])""",
+            "[address hidden]"
+        ),
+    )
+
+    /** Shared with the FastStats tracker, which also catches errors that never pass through here. */
+    internal val REPORT_RULES: List<ScrubRule> = SECRETS + IDENTIFYING
 
     fun init(logger: Logger, dataFolder: File, metrics: () -> MetricsService?) {
         val mappings = LinkedHashMap<String, String>()
@@ -174,6 +198,8 @@ object ErrorReporter {
 
         val message = t.message
         val cleaned = message?.let { raw ->
+            // The whole message of this one is the host name that was looked up.
+            if (stripPaths && t is java.net.UnknownHostException) return@let "[address hidden]"
             val withPaths = if (stripPaths) shorten(raw) else raw
             redactSecrets(withPaths, stripPaths)
         }
@@ -201,18 +227,8 @@ object ErrorReporter {
     }
 
     internal fun redactSecrets(message: String, stripGenericPaths: Boolean = true): String {
-        var out = message
-        out = URI_CREDENTIALS.replace(out) { "${it.groupValues[1]}[redacted]@" }
-        out = DISCORD_WEBHOOK.replace(out, "[webhook hidden]")
-        out = SLACK_WEBHOOK.replace(out, "[webhook hidden]")
-        out = TELEGRAM_BOT_PATH.replace(out, "/bot[redacted]")
-        out = BEARER_TOKEN.replace(out) { "${it.groupValues[1]}[redacted]" }
-        out = KV_SECRET.replace(out) { "${it.groupValues[1]}[redacted]" }
-        if (stripGenericPaths) {
-            out = MAC_HOME.replace(out, "[path hidden]")
-            out = HOSTING_PATH.replace(out, "[path hidden]")
-        }
-        return out
+        val rules = if (stripGenericPaths) REPORT_RULES else SECRETS
+        return rules.fold(message) { text, rule -> rule.regex.replace(text, rule.replacement) }
     }
 
     /** Carries a failure whose text has been sanitized; [originalType] keeps the original class for grouping. */

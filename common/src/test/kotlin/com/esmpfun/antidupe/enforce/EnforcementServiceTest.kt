@@ -1,7 +1,11 @@
 package com.esmpfun.antidupe.enforce
 
 import com.esmpfun.antidupe.ledger.AlertType
+import com.esmpfun.antidupe.ledger.ChainOfCustody
 import com.esmpfun.antidupe.ledger.DupeAlert
+import com.esmpfun.antidupe.ledger.LedgerAction
+import com.esmpfun.antidupe.ledger.LedgerMetadata
+import com.esmpfun.antidupe.ledger.MemoryLedgerStorage
 import com.esmpfun.antidupe.ledger.OwnershipManager
 import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.platform.PlatformScheduler
@@ -11,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.bukkit.Location
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
@@ -425,6 +430,63 @@ class EnforcementServiceTest {
             assertEquals(listOf("warn Alice $alice DIAMOND_BLOCK 3 3 HIGH none"), commands.toList())
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun `removal by hand takes no more than is extra now and settles what a filled box took along`() = runBlocking {
+        val h = Harness()
+        val dir = kotlin.io.path.createTempDirectory("adp-remove").toFile()
+        val server = proxy<org.bukkit.Server> { m, _ -> if (m == "getOnlinePlayers") emptyList<Player>() else null }
+        val plugin = proxy<Plugin> { m, _ ->
+            when (m) {
+                "getName" -> "BetterAntiDupe"
+                "isEnabled" -> true
+                "getLogger" -> h.logger
+                "getServer" -> server
+                "getDataFolder" -> dir
+                else -> null
+            }
+        }
+        val storage = MemoryLedgerStorage(h.logger)
+        val coc = ChainOfCustody.initialize(
+            plugin = plugin, scope = h.scope, scheduler = h.scheduler, ledgerStorage = storage,
+            trackedMaterials = setOf(Material.DIAMOND, Material.SHULKER_BOX), tmarLimits = emptyMap(),
+            witnessRadius = 48.0, verifiedThreshold = 3, suspiciousSoloRatio = 0.8, reconciliationCooldownMs = 0L,
+            alertThresholds = emptyMap(), defaultAlertThreshold = 1, sensitivity = 50, logger = h.logger,
+            startImmediately = false
+        )
+        h.service.setChainOfCustody(coc)
+        try {
+            val alice = UUID.randomUUID()
+            storage.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND, 8, LedgerMetadata())
+            storage.appendBuilt(alice, LedgerAction.PICKUP, Material.SHULKER_BOX, 1, LedgerMetadata())
+            fun mine(mat: Material, n: Int, nested: List<ItemStack> = emptyList()) =
+                FakeStack(mat, n, nested = nested).also { h.ownership.setOwner(it, alice) }
+            val slots = arrayOfNulls<ItemStack>(41)
+            slots[9] = mine(Material.SHULKER_BOX, 1, listOf(mine(Material.DIAMOND, 5)))
+            slots[10] = mine(Material.SHULKER_BOX, 1, listOf(mine(Material.DIAMOND, 1)))
+            slots[11] = mine(Material.DIAMOND, 2)
+            val (player, _, _) = h.player(alice, "Alice", slots)
+
+            // The preview said 3 extra; by now only one is.
+            val result = h.service.removeSurplusChecked(coc, player, mapOf(Material.SHULKER_BOX to 3), "Admin")
+            assertEquals(1, result?.get(Material.SHULKER_BOX)?.removed)
+            assertEquals(0, result?.get(Material.SHULKER_BOX)?.unreachable)
+            assertNull(slots[9])
+            assertNotNull(slots[10])
+
+            withTimeout(5_000) { while (storage.getBalance(alice, Material.DIAMOND) == 8) delay(10) }
+            assertEquals(3, storage.getBalance(alice, Material.DIAMOND), "the 5 inside left with the box")
+            assertEquals(1, storage.getBalance(alice, Material.SHULKER_BOX))
+
+            val nothing = h.service.removeSurplusChecked(coc, player, mapOf(Material.SHULKER_BOX to 1), "Admin")
+            assertEquals(0, nothing?.get(Material.SHULKER_BOX)?.removed)
+            assertNotNull(slots[10])
+        } finally {
+            h.close()
+            coc.shutdown()
+            dir.deleteRecursively()
         }
     }
 }

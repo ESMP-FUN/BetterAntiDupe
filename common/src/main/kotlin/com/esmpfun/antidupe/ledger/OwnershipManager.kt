@@ -420,17 +420,19 @@ class OwnershipManager(
      * Marks only tracked items on [item] (and nested stacks inside containers, bundles, and
      * sulfur cube buckets) as owned by [owner]. When [skipForged] is true, stacks carrying a
      * forged mark are reported and left untouched rather than overwritten. Returns the total
-     * tracked counts marked (multiplied by container stack amounts).
+     * tracked counts marked (multiplied by container stack amounts). [holder] is who a forged
+     * mark is reported against: whoever had the item, not who receives it.
      */
     fun markTrackedDeep(
         item: ItemStack,
         owner: UUID,
         tracked: Set<Material>,
-        skipForged: Boolean = true
+        skipForged: Boolean = true,
+        holder: UUID = owner
     ): Map<Material, Int> {
         val counts = LinkedHashMap<Material, Int>()
         val budget = ScanBudget(MAX_CONTAINER_STACKS)
-        markTrackedDeepRecursive(item, owner, tracked, skipForged, depth = 0, multiplier = 1, budget = budget, counts = counts)
+        markTrackedDeepRecursive(item, owner, holder, tracked, skipForged, depth = 0, multiplier = 1, budget = budget, counts = counts)
         noteTruncation(budget, "markTrackedDeep")
         return counts
     }
@@ -438,6 +440,7 @@ class OwnershipManager(
     private fun markTrackedDeepRecursive(
         stack: ItemStack,
         owner: UUID,
+        holder: UUID,
         tracked: Set<Material>,
         skipForged: Boolean,
         depth: Int,
@@ -454,7 +457,7 @@ class OwnershipManager(
         if (stack.type in tracked) {
             val previous = if (signer != null) readMark(pdc, stack.type) else NO_MARK
             if (previous.state == MarkState.FORGED && previous.claimed != null) {
-                onForgedMark?.invoke(owner, previous.claimed, stack.clone())
+                onForgedMark?.invoke(holder, previous.claimed, stack.clone())
                 if (skipForged) {
                     return mutateHolderWithChildren(
                         holder = stack,
@@ -463,7 +466,7 @@ class OwnershipManager(
                         childDepth = depth + 1,
                         budget = budget,
                         onChild = { inner, childDepth ->
-                            markTrackedDeepRecursive(inner, owner, tracked, skipForged, childDepth, effectiveMultiplier, budget, counts)
+                            markTrackedDeepRecursive(inner, owner, holder, tracked, skipForged, childDepth, effectiveMultiplier, budget, counts)
                         }
                     )
                 }
@@ -479,7 +482,7 @@ class OwnershipManager(
             childDepth = depth + 1,
             budget = budget,
             onChild = { inner, childDepth ->
-                markTrackedDeepRecursive(inner, owner, tracked, skipForged, childDepth, effectiveMultiplier, budget, counts)
+                markTrackedDeepRecursive(inner, owner, holder, tracked, skipForged, childDepth, effectiveMultiplier, budget, counts)
             }
         )
     }
@@ -498,6 +501,13 @@ class OwnershipManager(
         }
         noteTruncation(budget, "collectTrackedCountsDeep")
         return counts
+    }
+
+    /** Counts [item] and everything inside it that is in [tracked] and marked as [owner]'s. */
+    fun collectOwnedCountsDeep(item: ItemStack, owner: UUID, tracked: Set<Material>): Map<Material, Int> {
+        val counts = HashMap<Pair<UUID, Material>, Int>()
+        tallyOwners(item, { it in tracked }, counts)
+        return counts.filterKeys { it.first == owner }.mapKeys { it.key.second }
     }
 
     private fun writeMark(pdc: PersistentDataContainer, owner: UUID, material: Material) {

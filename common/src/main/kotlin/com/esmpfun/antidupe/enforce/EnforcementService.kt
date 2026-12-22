@@ -88,7 +88,8 @@ class EnforcementService(
     )
 
     private class RemovalOutcome(val removed: Int, val removedFilledContainer: Boolean)
-    data class ManualRemovalResult(val removed: Int, val caseId: String?)
+    /** [unreachable] is surplus that is still there but could not be taken. */
+    data class ManualRemovalResult(val removed: Int, val caseId: String?, val unreachable: Int = 0)
     private data class AutoRemovalResult(val removed: Int, val caseId: String?)
 
     private class LooseCandidate(
@@ -412,7 +413,7 @@ class EnforcementService(
                                     "[Enforce] Removed ${outcome.removed} x ${material.name} from ${player.name}" +
                                         " (wanted $effectiveWanted, severity $severity)" + containerNote + caseNote(savedCase)
                                 )
-                                report(player, material, outcome.removed, effectiveWanted, severity.name)
+                                report(player, material, outcome.removed, effectiveWanted, severity.name, taken)
                             } catch (e: Exception) {
                                 logger.warning("[Enforce] Removal failed for ${player.name}: ${e.message}")
                             } finally {
@@ -469,15 +470,56 @@ class EnforcementService(
         val outcome = removeOwned(player, material, amount, taken)
         if (outcome.removed <= 0) {
             logUnreachable(player.name, material, amount)
-            return ManualRemovalResult(0, null)
+            return ManualRemovalResult(0, null, amount)
         }
         val savedCase = saveCopy(player, material, outcome.removed, "by hand, $admin", taken)
         val containerNote = if (outcome.removedFilledContainer) {
             " (included a filled container; its contents were saved to quarantine)"
         } else ""
         logger.warning("[Enforce] $admin removed ${outcome.removed} x ${material.name} from ${player.name} by hand" + containerNote + caseNote(savedCase))
-        report(player, material, outcome.removed, amount, "MANUAL:$admin")
-        return ManualRemovalResult(outcome.removed, savedCase?.caseId)
+        report(player, material, outcome.removed, amount, "MANUAL:$admin", taken)
+        return ManualRemovalResult(outcome.removed, savedCase?.caseId, amount - outcome.removed)
+    }
+
+    /**
+     * Admin-ordered removal of up to [wanted] of each material, never more than is extra right
+     * now. Null when the player left before it could run.
+     */
+    suspend fun removeSurplusChecked(
+        coc: ChainOfCustody, player: Player, wanted: Map<Material, Int>, admin: String
+    ): Map<Material, ManualRemovalResult>? {
+        val playerId = player.uniqueId
+        return coc.reconciliationEngine.withPlayerLock(playerId) {
+            val balances = wanted.keys.associateWith { coc.getBalance(playerId, it).coerceAtLeast(0) }
+            withTimeoutOrNull(DISPATCH_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Map<Material, ManualRemovalResult>?> { cont ->
+                    scheduler.runForEntity(player, Runnable {
+                        if (!cont.isActive) return@Runnable
+                        if (!player.isOnline) {
+                            cont.resume(null)
+                            return@Runnable
+                        }
+                        val settle = coc.reconciliationEngine.settleTracker
+                        settle.begin(playerId)
+                        val results = LinkedHashMap<Material, ManualRemovalResult>()
+                        try {
+                            for ((material, amount) in wanted) {
+                                results[material] = try {
+                                    val extra = ownershipManager.countOwnedInInventoryDeep(player, material) - (balances[material] ?: 0)
+                                    removeSurplusWithCase(player, material, minOf(amount, extra), admin)
+                                } catch (e: Exception) {
+                                    logger.warning("[Enforce] Manual removal failed for ${player.name}: ${e.message}")
+                                    ManualRemovalResult(0, null, amount)
+                                }
+                            }
+                        } finally {
+                            settle.end(playerId)
+                        }
+                        if (cont.isActive) cont.resume(results)
+                    }, onRetired = Runnable { if (cont.isActive) cont.resume(null) })
+                }
+            }
+        }
     }
 
     private fun logUnreachable(playerName: String, material: Material, unreachable: Int) {
@@ -662,7 +704,10 @@ class EnforcementService(
         runCatching { material.getTranslationKey() }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: ((if (material.isBlock) "block" else "item") + ".minecraft." + material.name.lowercase())
 
-    private fun report(player: Player, material: Material, removed: Int, wanted: Int, reason: String) {
+    /** Player's thread only: [taken] is compared with what they still carry. */
+    private fun report(
+        player: Player, material: Material, removed: Int, wanted: Int, reason: String, taken: List<ItemStack>
+    ) {
         com.esmpfun.antidupe.metrics.DetectionCounters.recordItemsRemoved(material.name, removed)
         if (removed < wanted) {
             logUnreachable(player.name, material, wanted - removed)
@@ -677,11 +722,29 @@ class EnforcementService(
         }
 
         val coc = chainOfCustody ?: return
+        val playerId = player.uniqueId
+        // A filled box takes its contents along, and some of those may have been on the record.
+        val alongWith = HashMap<Material, Int>()
+        for (stack in taken) {
+            for ((type, count) in ownershipManager.collectOwnedCountsDeep(stack, playerId, coc.trackedMaterials)) {
+                alongWith.merge(type, count, Int::plus)
+            }
+        }
+        alongWith.computeIfPresent(material) { _, count -> (count - removed).takeIf { it > 0 } }
+        val stillHeld = alongWith.keys.associateWith { ownershipManager.countOwnedInInventoryDeep(player, it) }
+        val settle = coc.reconciliationEngine.settleTracker
+        settle.begin(playerId)
         scope.launch {
             try {
-                coc.recordEnforcement(player.uniqueId, material, removed, reason)
+                coc.recordEnforcement(playerId, material, removed, reason)
+                for ((type, count) in alongWith) {
+                    val recorded = coc.getBalance(playerId, type) - (stillHeld[type] ?: 0)
+                    coc.recordSystemRemoval(playerId, type, recorded.coerceIn(0, count), "removed-with-container")
+                }
             } catch (e: Exception) {
                 logger.warning("[Enforce] Audit entry failed: ${e.message}")
+            } finally {
+                settle.end(playerId)
             }
         }
     }

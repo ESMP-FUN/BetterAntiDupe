@@ -142,16 +142,9 @@ class MetricsService private constructor(
             }
         }
 
-        private fun buildErrorTracker(): ErrorTracker = ErrorTracker.contextAware()
-            .anonymize("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", "[uuid hidden]")
-            .anonymize("(?i)[A-Z]:\\\\Users\\\\[^\\\\]+", "[path hidden]")
-            .anonymize("(?i)/home/[^/]+", "[path hidden]")
-            .anonymize("(?i)/Users/[^/\\s]+", "[path hidden]")
-            .anonymize("(?i)((?:rediss?|https?|jdbc:[a-z0-9]+)://)[^\\s@]+@", "$1[redacted]@")
-            .anonymize("(?i)https?://(?:(?:ptb|canary)\\.)?discord(?:app)?\\.com/api/webhooks/\\S+", "[webhook hidden]")
-            .anonymize("(?i)https?://hooks\\.slack\\.com/services/\\S+", "[webhook hidden]")
-            .anonymize("(?i)/bot\\d+:[^/\\s]+", "/bot[redacted]")
-            .anonymize("(?i)(authorization\\s*[:=]\\s*bearer\\s+)\\S+", "$1[redacted]")
-            .anonymize("(?i)([\"']?(?:password|pass|pwd|token|secret|api[_-]?key|signing[_-]?key|hmac|auth)[\"']?\\s*[:=]\\s*[\"']?)[^\\s\"',;}\\]]+", "$1[redacted]")
+        private fun buildErrorTracker(): ErrorTracker =
+            ErrorReporter.REPORT_RULES.fold(ErrorTracker.contextAware()) { tracker, rule ->
+                tracker.anonymize(rule.regex.pattern, rule.replacement)
+            }
     }
 }

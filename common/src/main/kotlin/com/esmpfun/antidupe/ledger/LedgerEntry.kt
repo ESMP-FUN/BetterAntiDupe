@@ -71,10 +71,10 @@ data class LedgerEntry(
             material: Material,
             quantity: Int,
             metadata: LedgerMetadata,
-            prevHash: String?
+            prevHash: String?,
+            timestamp: Long = System.currentTimeMillis()
         ): LedgerEntry {
             val id = UUID.randomUUID()
-            val timestamp = System.currentTimeMillis()
 
             val hash = computeHash(id, timestamp, player, action.name, material.name, quantity, prevHash,
                 metadata, HASH_VERSION_CURRENT)

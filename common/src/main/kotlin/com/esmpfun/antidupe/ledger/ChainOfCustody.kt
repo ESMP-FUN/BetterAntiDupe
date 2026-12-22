@@ -540,6 +540,12 @@ class ChainOfCustody private constructor(
         }
     }
 
+    /** Takes [amount] off [previous]'s record after another plugin handed their marked items to [receiver]. */
+    fun settlePreviousOwner(previous: UUID, material: Material, amount: Int, receiver: UUID, source: String) {
+        val meta = LedgerMetadata(notes = "SYSTEM_TRANSFER:$source").withRelatedPlayer(receiver)
+        deliveries?.debitPreviousHolder(previous, material, amount, meta)
+    }
+
     val trackedMaterials: Set<Material> get() = trackedMaterialsView
     val storageBackendName: String get() = ledgerStorage.backendName
 

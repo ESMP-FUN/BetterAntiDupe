@@ -94,8 +94,7 @@ internal class HopperAutomationListener(private val core: LedgerFlowCore) {
     }
 
     private fun recordHopperPartialConsumption(event: InventoryPickupItemEvent) {
-        val state = core.dropRegistry.consumePartialState(event.item.uniqueId) ?: return
-        core.markEntityConsumedAsync(event.item.uniqueId, state.firstPlayer, state.material, state.consumed.get())
+        core.settlePartialRemnant(event.item)
     }
 
     private fun destinationKey(inv: Inventory, loc: Location?): String {

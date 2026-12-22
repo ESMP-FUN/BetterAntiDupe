@@ -261,6 +261,7 @@ commands:
     already-restored: "&eSprawa #{id} została już przywrócona przez {by}."
     must-be-online: "&c{player} musi być online, aby przywrócić przedmioty."
     busy: "&eSprawa #{id} jest już przywracana. Poczekaj chwilę."
+    failed: "&cNie udało się przywrócić sprawy #{id}, więc nic nie zostało oddane. Powód jest w konsoli."
     done: "&aPrzywrócono sprawę #{id} ({amount}x {material}) dla {player}."
 
   stash:

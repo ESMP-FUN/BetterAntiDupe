@@ -24,6 +24,7 @@ import org.bukkit.entity.EntityType
 import org.bukkit.entity.Item
 import org.bukkit.entity.ItemFrame
 import org.bukkit.entity.Player
+import org.bukkit.event.entity.EntityPickupItemEvent
 import org.bukkit.entity.Projectile
 import org.bukkit.entity.TNTPrimed
 import org.bukkit.event.block.Action
@@ -602,7 +603,7 @@ class LedgerHandlersTest {
     }
 
     @Test
-    fun `onPlayerDeath debits grave-cleared drops and keeps keepInventory non-empty drops`() = runBlocking {
+    fun `items a grave plugin takes on death stay on the record of the player who gets them back`() = runBlocking {
         val h = Harness()
         try {
             val alice = UUID.randomUUID()
@@ -617,7 +618,7 @@ class LedgerHandlersTest {
             // Grave plugin clears event.drops before MONITOR runs.
             drops.clear()
             h.dropsAndPickups.onPlayerDeath(event)
-            assertEquals(-3, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+            assertEquals(0, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
             assertEquals(3, h.storage.adjustWorldStock(alice, Material.DIAMOND_BLOCK, 0))
         } finally {
             h.close()
@@ -765,6 +766,63 @@ class LedgerHandlersTest {
             val diag = h.hopperAutomation.diagnostics()
             assertEquals(LedgerEventHandler.HopperMode.BLOCK_SHULKERS, diag.mode)
             assertEquals(1L, diag.eventsBlocked)
+        } finally {
+            h.close()
+        }
+    }
+
+    private fun groundItem(h: Harness, id: UUID, stack: ItemStack, valid: () -> Boolean = { true }): Item = proxy { m, _ ->
+        when (m) {
+            "getUniqueId" -> id
+            "getItemStack" -> stack
+            "getLocation" -> h.loc
+            "getWorld" -> h.world
+            "isValid" -> valid()
+            "isDead" -> !valid()
+            "getTicksLived" -> 100
+            else -> null
+        }
+    }
+
+    @Test
+    fun `a stack picked up in several parts is not mistaken for a copy`() = runBlocking {
+        val h = Harness()
+        try {
+            val (player, _) = h.fakePlayer(UUID.randomUUID(), "Alice")
+            val id = UUID.randomUUID()
+            // 64 on the ground: 10 fit, then 20. The event stack holds only what fits.
+            for ((fits, left) in listOf(10 to 54, 20 to 34)) {
+                val stack = FakeStack(Material.DIAMOND_BLOCK, fits)
+                h.dropsAndPickups.onPickup(EntityPickupItemEvent(player, groundItem(h, id, stack), left))
+                stack.amount = left
+                h.backend.runAllLater()
+            }
+            assertTrue(h.core.dropRegistry.hasPartialState(id))
+            val state = h.core.dropRegistry.recordPartialPickup(id, 34, 34, Material.DIAMOND_BLOCK, player.uniqueId)
+            assertEquals(64, state.state.consumed.get())
+            assertFalse(state.exceededInitial)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a hopper or mob taking part of a stack leaves the rest open for pickup`() {
+        val h = Harness()
+        try {
+            val id = UUID.randomUUID()
+            var onGround = true
+            val item = groundItem(h, id, FakeStack(Material.DIAMOND_BLOCK, 20)) { onGround }
+            h.core.dropRegistry.recordPartialPickup(id, 64, 10, Material.DIAMOND_BLOCK, UUID.randomUUID())
+
+            h.core.settlePartialRemnant(item)
+            h.backend.runAllLater()
+            assertTrue(h.core.dropRegistry.hasPartialState(id), "still lying there")
+
+            onGround = false
+            h.core.settlePartialRemnant(item)
+            h.backend.runAllLater()
+            assertFalse(h.core.dropRegistry.hasPartialState(id), "used up")
         } finally {
             h.close()
         }
