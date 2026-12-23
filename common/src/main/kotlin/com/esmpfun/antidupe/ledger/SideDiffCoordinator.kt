@@ -179,7 +179,7 @@ internal class SideDiffCoordinator(private val core: LedgerFlowCore) {
                 pending.adjust[mat] ?: MarkCounts.ZERO,
                 pending.ceiling[mat] ?: 0,
             )
-            val retag = if (move.retag > 0) core.retagTaken(player, mat, move.retag) else LedgerFlowCore.RetagResult.NONE
+            val retag = core.retagMoved(player, mat, move)
             val credit = SideAccounting.creditAfterRetag(move, retag.retagged)
             val previousOwner = retag.previousOwner
             if (move.debit > 0) {

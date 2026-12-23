@@ -59,7 +59,7 @@ internal class SulfurCubeLedgerListener(private val core: LedgerFlowCore) : List
                 if (player.gameMode != GameMode.CREATIVE) {
                     core.recordWindowLoss(player.uniqueId, oneStack, 1)
                     val meta = LedgerMetadata.fromLocation(loc).copy(containerType = "SULFUR_CUBE", containerLocation = where)
-                    core.appendDebits(player.uniqueId, LedgerAction.ENTITY_PUT, oneStack.type, core.byMaterial(one), meta)
+                    core.appendDebits(player.uniqueId, LedgerAction.ENTITY_PUT, oneStack.type, core.ownByMaterial(one, player.uniqueId), meta)
                 }
                 core.stockOut(one)
             }
@@ -152,7 +152,7 @@ internal class SulfurCubeLedgerListener(private val core: LedgerFlowCore) : List
                     val adjustTotal = trackedMats.sumOf { window.adjust[it]?.total ?: 0 }
                     if (postTotal - preTotal - adjustTotal >= 0) return@scheduleVerifiedPut
                     val meta = LedgerMetadata.fromLocation(loc).withContainer("SULFUR_CUBE", loc)
-                    core.appendDebits(playerId, LedgerAction.ENTITY_PUT, inner.type, core.byMaterial(innerTally), meta)
+                    core.appendDebits(playerId, LedgerAction.ENTITY_PUT, inner.type, core.ownByMaterial(innerTally, playerId), meta)
                 }
                 core.stockOut(innerTally)
             }

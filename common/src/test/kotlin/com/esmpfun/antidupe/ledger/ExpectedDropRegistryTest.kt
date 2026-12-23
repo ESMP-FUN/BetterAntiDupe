@@ -15,6 +15,21 @@ import kotlin.test.assertTrue
 class ExpectedDropRegistryTest {
 
     @Test
+    fun `a box on the ground stands for everything packed in it`() {
+        val reg = ExpectedDropRegistry()
+        val now = 1_000_000L
+        val box = UUID.randomUUID()
+        for ((m, n) in listOf(Material.DIAMOND_BLOCK to 64, Material.BEACON to 2)) {
+            reg.authorizeEntityDrop(box, m, n, "world", 10.0, 64.0, 10.0, null, "MINE:SHULKER_BOX", now = now)
+        }
+        // A single block mined next to it is no measure for what the box holds.
+        reg.authorizeDrop(Material.DIAMOND_BLOCK, 1, "world", 10.0, 64.0, 10.0, null, "MINE:DIAMOND_BLOCK", now = now)
+        assertEquals(0, reg.matchPickup(box, Material.DIAMOND_BLOCK, 64, "world", 10.0, 64.0, 10.0, now)?.excess)
+        assertEquals(0, reg.matchPickup(box, Material.BEACON, 2, "world", 10.0, 64.0, 10.0, now)?.excess)
+        assertEquals(0, reg.entityDropCount())
+    }
+
+    @Test
     fun `concurrent tryConsume never over-claims an expected drop`() {
         val reg = ExpectedDropRegistry()
         val now = 1_000_000L

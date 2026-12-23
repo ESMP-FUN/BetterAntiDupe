@@ -1012,7 +1012,7 @@ class OwnershipManager(
         claimable: ((ItemStack) -> Boolean)? = null
     ): NestedRetag {
         val scanBudget = ScanBudget()
-        val result = retagNestedInternal(holder, owner, isTracked, budget, depth, claimable, scanBudget)
+        val result = retagNestedInternal(holder, owner, isTracked, budget, depth, claimable, scanBudget, 1)
         noteTruncation(scanBudget, "retagNested")
         return result
     }
@@ -1021,12 +1021,15 @@ class OwnershipManager(
         holder: ItemStack, owner: UUID, isTracked: (Material) -> Boolean,
         budget: MutableMap<Material, Int>?, depth: Int,
         claimable: ((ItemStack) -> Boolean)?,
-        scanBudget: ScanBudget
+        scanBudget: ScanBudget,
+        multiplier: Int
     ): NestedRetag {
         if (depth >= MAX_RECURSION_DEPTH || holder.type.isAir || !scanBudget.tryConsume()) return NestedRetag(false, null)
         val meta = metaOf(holder)
         if (meta == null && holder.type != SulfurCubeAccess.bucketMaterial) return NestedRetag(false, null)
         var previous: UUID? = null
+        // A stack of filled shulker boxes holds the contents once per box.
+        val copies = safeMultiply(multiplier, holder.amount.coerceAtLeast(1))
 
         fun claim(inner: ItemStack, childDepth: Int): Boolean {
             var modified = false
@@ -1047,9 +1050,10 @@ class OwnershipManager(
                     mark.trusted != owner -> {
                         val current = mark.trusted
                         val allowed = budget?.get(inner.type) ?: if (budget == null) Int.MAX_VALUE else 0
-                        if (inner.amount <= allowed && (claimable == null || claimable(inner))) {
+                        val amount = safeMultiply(inner.amount, copies)
+                        if (amount <= allowed && (claimable == null || claimable(inner))) {
                             setOwner(inner, owner)
-                            budget?.merge(inner.type, -inner.amount, Int::plus)
+                            budget?.merge(inner.type, -amount, Int::plus)
                             if (previous == null) previous = current
                             modified = true
                         }
@@ -1057,7 +1061,7 @@ class OwnershipManager(
                 }
             }
             if (childDepth + 1 < MAX_RECURSION_DEPTH) {
-                val deeper = retagNestedInternal(inner, owner, isTracked, budget, childDepth, claimable, scanBudget)
+                val deeper = retagNestedInternal(inner, owner, isTracked, budget, childDepth, claimable, scanBudget, copies)
                 if (deeper.changed) {
                     modified = true
                     if (previous == null) previous = deeper.previousOwner

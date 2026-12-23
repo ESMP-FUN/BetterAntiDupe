@@ -57,6 +57,8 @@ internal class LedgerFlowCore(
         @Volatile var done = false
     }
 
+    enum class RetagKind { ANY, FOREIGN, UNMARKED }
+
     class RetagResult(val retagged: Int, val previousOwner: UUID?) {
         companion object { val NONE = RetagResult(0, null) }
     }
@@ -112,11 +114,14 @@ internal class LedgerFlowCore(
         return t.filterValues { it > 0 }
     }
 
-    fun byMaterial(tally: Map<Pair<UUID, Material>, Int>): Map<Material, Int> {
+    /** The part of [tally] that is on [player]'s record: items with someone else's mark were never credited to them. */
+    fun ownByMaterial(tally: Map<Pair<UUID, Material>, Int>, player: UUID): Map<Material, Int> {
         val out = HashMap<Material, Int>()
-        for ((key, n) in tally) if (n > 0) out.merge(key.second, n, Int::plus)
+        for ((key, n) in tally) if (n > 0 && key.first == player) out.merge(key.second, n, Int::plus)
         return out
     }
+
+    fun isOwn(stack: ItemStack, player: UUID): Boolean = ownershipManager.getOwner(stack) == player
 
     fun markCountsOf(stack: ItemStack, holder: UUID): Map<Material, MarkCounts> {
         val totals = HashMap<Material, Int>()
@@ -381,20 +386,48 @@ internal class LedgerFlowCore(
     }
 
     /**
-     * Gives the taker's tag to up to [amount] of [material] that is claimable (unmarked or trusted
-     * foreign mark). Forged, unknown-key, and rejected unsigned marks are left untouched so they
-     * cannot be laundered into valid signatures.
+     * Gives the taker's tag to up to [amount] of [material] that is claimable: unmarked, or with
+     * someone else's trusted mark, or only one of those with [kind]. [nestedOnly] leaves loose items
+     * alone. Forged, unknown-key, and rejected unsigned marks are left untouched so they cannot be
+     * laundered into valid signatures.
      */
     fun retagTaken(
         player: Player,
         material: Material,
         amount: Int,
         includePersonalInputs: Boolean = false,
+        kind: RetagKind = RetagKind.ANY,
+        nestedOnly: Boolean = false,
     ): RetagResult {
         val id = player.uniqueId
         var remaining = amount
         var previous: UUID? = null
         val inv = player.inventory
+
+        fun wanted(mark: OwnershipManager.Mark): Boolean = when (kind) {
+            RetagKind.ANY -> true
+            RetagKind.FOREIGN -> mark.trusted != null
+            RetagKind.UNMARKED -> mark.trusted == null
+        }
+
+        val nestedWanted: ((ItemStack) -> Boolean)? =
+            if (kind == RetagKind.ANY) null else { inner -> wanted(ownershipManager.readMark(inner)) }
+
+        /** Puts [split] on stacks of the player's own; returns how many did not fit. */
+        fun mergeIntoOwn(split: ItemStack): Int {
+            var left = split.amount
+            for (slot in 0 until inv.size) {
+                if (left <= 0) break
+                val into = inv.getItem(slot) ?: continue
+                if (into.type != material || !into.isSimilar(split)) continue
+                val moved = minOf(left, into.maxStackSize - into.amount)
+                if (moved <= 0) continue
+                into.amount += moved
+                inv.setItem(slot, into)
+                left -= moved
+            }
+            return left
+        }
 
         fun tryClaimLoose(stack: ItemStack, writeBack: (ItemStack) -> Unit) {
             if (remaining <= 0 || stack.type != material) return
@@ -407,7 +440,7 @@ internal class LedgerFlowCore(
                 mark.state == OwnershipManager.MarkState.OTHER_KEY ||
                     mark.state == OwnershipManager.MarkState.RETIRED_KEY -> return
                 mark.state == OwnershipManager.MarkState.UNSIGNED && mark.trusted == null -> return
-                mark.trusted == id -> return
+                mark.trusted == id || !wanted(mark) -> return
             }
             if (stack.amount <= remaining) {
                 ownershipManager.setOwner(stack, id)
@@ -416,27 +449,28 @@ internal class LedgerFlowCore(
                 if (previous == null) previous = mark.trusted
             } else {
                 val free = inv.firstEmpty()
-                if (free < 0) return
                 val split = stack.clone().also { it.amount = remaining }
                 ownershipManager.setOwner(split, id)
-                stack.amount -= remaining
+                val left = if (free < 0) mergeIntoOwn(split) else 0
+                if (left == remaining) return
+                stack.amount -= remaining - left
                 writeBack(stack)
-                inv.setItem(free, split)
-                remaining = 0
+                if (free >= 0) inv.setItem(free, split)
+                remaining = left
                 if (previous == null) previous = mark.trusted
             }
         }
 
         val cursor = player.itemOnCursor
-        if (!cursor.type.isAir) tryClaimLoose(cursor) { player.setItemOnCursor(it) }
+        if (!nestedOnly && !cursor.type.isAir) tryClaimLoose(cursor) { player.setItemOnCursor(it) }
 
         for (slot in 0 until inv.size) {
-            if (remaining <= 0) break
+            if (nestedOnly || remaining <= 0) break
             val stack = inv.getItem(slot) ?: continue
             if (stack.type.isAir) continue
             tryClaimLoose(stack) { inv.setItem(slot, it) }
         }
-        if (includePersonalInputs && remaining > 0) {
+        if (includePersonalInputs && !nestedOnly && remaining > 0) {
             val top = player.openInventory.topInventory
             for (slot in ownershipManager.personalInputSlots(top)) {
                 if (remaining <= 0) break
@@ -449,7 +483,7 @@ internal class LedgerFlowCore(
             val budget = hashMapOf(material to remaining)
             val holder = player.itemOnCursor
             if (mightHoldItems(holder)) {
-                val result = ownershipManager.retagNested(holder, id, ::isTracked, budget)
+                val result = ownershipManager.retagNested(holder, id, ::isTracked, budget, claimable = nestedWanted)
                 if (result.changed) {
                     player.setItemOnCursor(holder)
                     if (previous == null) previous = result.previousOwner
@@ -459,7 +493,7 @@ internal class LedgerFlowCore(
                 if ((budget[material] ?: 0) <= 0) break
                 val stack = inv.getItem(slot) ?: continue
                 if (!mightHoldItems(stack)) continue
-                val result = ownershipManager.retagNested(stack, id, ::isTracked, budget)
+                val result = ownershipManager.retagNested(stack, id, ::isTracked, budget, claimable = nestedWanted)
                 if (result.changed) {
                     inv.setItem(slot, stack)
                     if (previous == null) previous = result.previousOwner
@@ -471,7 +505,7 @@ internal class LedgerFlowCore(
                     if ((budget[material] ?: 0) <= 0) break
                     val stack = top.getItem(slot) ?: continue
                     if (!mightHoldItems(stack)) continue
-                    val result = ownershipManager.retagNested(stack, id, ::isTracked, budget)
+                    val result = ownershipManager.retagNested(stack, id, ::isTracked, budget, claimable = nestedWanted)
                     if (result.changed) {
                         top.setItem(slot, stack)
                         if (previous == null) previous = result.previousOwner
@@ -534,6 +568,17 @@ internal class LedgerFlowCore(
         retag.done = true
         pendingRetags.computeIfPresent(player.uniqueId) { _, set -> set.remove(retag); if (set.isEmpty()) null else set }
         retagTaken(player, retag.material, retag.amount)
+    }
+
+    /** Gives the player's mark to exactly what [move] says arrived, taking the right kind of items. */
+    fun retagMoved(
+        player: Player, material: Material, move: SideMovement, includePersonalInputs: Boolean = false,
+    ): RetagResult {
+        val foreign = if (move.retagForeign <= 0) RetagResult.NONE
+            else retagTaken(player, material, move.retagForeign, includePersonalInputs, RetagKind.FOREIGN)
+        val unmarked = if (move.retagUnmarked <= 0) RetagResult.NONE
+            else retagTaken(player, material, move.retagUnmarked, includePersonalInputs, RetagKind.UNMARKED)
+        return RetagResult(foreign.retagged + unmarked.retagged, foreign.previousOwner)
     }
 
     fun recordTake(

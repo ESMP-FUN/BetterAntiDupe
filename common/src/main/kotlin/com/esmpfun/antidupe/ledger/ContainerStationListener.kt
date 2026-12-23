@@ -313,7 +313,7 @@ internal class ContainerStationListener(private val core: LedgerFlowCore) : List
                 pre, snap.markCounts[mat] ?: MarkCounts.ZERO, pending.adjust[mat] ?: MarkCounts.ZERO,
                 pending.takeCeiling[mat] ?: 0, stationOutput[mat] ?: 0,
             )
-            val retag = if (move.retag > 0) core.retagTaken(player, mat, move.retag) else LedgerFlowCore.RetagResult.NONE
+            val retag = core.retagMoved(player, mat, move)
             val credit = SideAccounting.creditAfterRetag(move, retag.retagged)
             if (move.debit > 0) core.recordPut(player, mat, move.debit, pending.target)
             if (credit > 0) core.recordTake(player, mat, credit, pending.target, retag.previousOwner)
@@ -373,7 +373,7 @@ internal class ContainerStationListener(private val core: LedgerFlowCore) : List
             )
             val isOutput = mat in pending.outputs
             val retagged = if (isOutput && move.retag > 0) {
-                core.retagTaken(player, mat, move.retag, includePersonalInputs = true).retagged
+                core.retagMoved(player, mat, move, includePersonalInputs = true).retagged
             } else 0
             val credit = SideAccounting.creditAfterRetag(move, retagged)
             if (isOutput && credit > 0) {
@@ -506,7 +506,7 @@ internal class ContainerStationListener(private val core: LedgerFlowCore) : List
                 val used = minOf(cost, lapisSlot.amount)
                 if (used > 0) {
                     core.recordWindowLoss(id, lapisSlot, used)
-                    core.appendAsync(
+                    if (core.isOwn(lapisSlot, id)) core.appendAsync(
                         id, LedgerAction.CONSUME, Material.LAPIS_LAZULI, -used,
                         meta.copy(notes = "ENCHANT_LAPIS"),
                     )
@@ -519,7 +519,7 @@ internal class ContainerStationListener(private val core: LedgerFlowCore) : List
         if (after == before) return
 
         if (core.isTracked(after)) core.appendAsync(id, LedgerAction.STATION_OUTPUT, after, 1, meta)
-        if (core.isTracked(before) && core.ownershipManager.getOwner(event.item) != null) {
+        if (core.isTracked(before) && core.isOwn(event.item, id)) {
             core.appendAsync(id, LedgerAction.CONSUME, before, -1, meta)
         }
 

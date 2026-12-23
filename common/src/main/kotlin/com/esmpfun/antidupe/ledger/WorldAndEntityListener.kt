@@ -154,7 +154,7 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
         if (contents.isNotEmpty() && !outerTracked && !pending.containerPre.containsKey(material)) {
             pending.containerPre.putIfAbsent(material, core.countPlayerSide(player, material))
         }
-        if (outerTracked && core.ownershipManager.getOwner(item) != null) {
+        if (outerTracked && core.isOwn(item, playerId)) {
             pending.expectedOuterMarked.merge(material, 1, Int::plus)
         }
         if (contents.isNotEmpty()) {
@@ -219,7 +219,7 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
             }
             val settledNested = PlaceNestedAccounting.settle(
                 nestedSnapshot, totalDecrease, remainingDebit, remainingOwnerDecrease
-            )
+            ) { it == playerId }
             core.stockOut(settledNested.stockOut)
             for ((outerAndMat, debit) in settledNested.debitsByOuterAndMaterial) {
                 val (outer, mat) = outerAndMat
@@ -280,7 +280,7 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
                     val adjustTotal = trackedMats.sumOf { window.adjust[it]?.total ?: 0 }
                     if (postTotal - preTotal - adjustTotal >= 0) return@scheduleVerifiedPut
                     val meta = LedgerMetadata.fromLocation(loc).copy(containerType = "DECORATED_POT")
-                    core.appendDebits(playerId, LedgerAction.CONTAINER_PUT, type, core.byMaterial(one), meta)
+                    core.appendDebits(playerId, LedgerAction.CONTAINER_PUT, type, core.ownByMaterial(one, playerId), meta)
                 }
                 core.stockOut(one)
             }
@@ -346,7 +346,7 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
                     val adjust = window.adjust[type]?.total ?: 0
                     if (!StationAccounting.lecternBookPlaced(false, true, preTotal, postTotal - adjust)) return@scheduleVerifiedPut
                     val meta = LedgerMetadata.fromLocation(loc).copy(containerType = "LECTERN")
-                    core.appendDebits(playerId, LedgerAction.CONTAINER_PUT, type, core.byMaterial(stored), meta)
+                    core.appendDebits(playerId, LedgerAction.CONTAINER_PUT, type, core.ownByMaterial(stored, playerId), meta)
                 }
                 core.stockOut(stored)
             }
@@ -524,7 +524,7 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
                     if (postTotal - preTotal - adjustTotal >= 0) return@scheduleVerifiedPut
                     val meta = LedgerMetadata.fromLocation(loc)
                         .copy(containerType = "ITEM_FRAME", containerLocation = "${loc.world?.name},${loc.blockX},${loc.blockY},${loc.blockZ}")
-                    core.appendDebits(playerId, LedgerAction.FRAME_PUT, type, core.byMaterial(one), meta)
+                    core.appendDebits(playerId, LedgerAction.FRAME_PUT, type, core.ownByMaterial(one, playerId), meta)
                 }
                 core.stockOut(one)
                 if (liveMatch) frameContents[frameUuid] = FrameContent(type, 1, playerId, contents)

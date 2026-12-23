@@ -51,6 +51,9 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **Hanging roots could be copied again on Minecraft 26.3.** Minecraft changed how hoes work inside, so `prevent-reverted-placement-dupers` no longer noticed roots dropping when a land claim blocked the hoe. The Ender Dragon respawn part of the same protection had the same problem from 26.1. Both work again, and the startup message about missing server internals is gone.
 - **A player dying or travelling far no longer counts as a blocked dupe.** The console said it "closed 1 viewer(s) of PLAYER inventory", and the blocked dupe count went up, although nothing had happened.
 - **`/adp ledger history` showed "Checked +1 AIR" for a player's first join.** That line now just says the player was checked, and the `dupe` filter leaves it out.
+- **Items with somebody else's owner mark** no longer take anything off the record of whoever drops, stores, uses or places them, because they were never on it. That could end in a false alert. Taking such items from a chest also marks exactly those items now, not unmarked ones you already carried.
+- **A full inventory** no longer keeps items taken from a chest from getting the owner mark when they fit on a stack you already have.
+- **Broken shulker boxes** left on the ground no longer set off a false alert when a block of the same kind as their contents was mined next to them.
 - **On Redis, a balance above about 2.1 billion would read as zero.**
 - **Editing a book while a plugin menu was hidden from the screen was not caught.**
 - **Items inside other items were sometimes counted wrong.** Decorated pots, shelves, chiseled bookshelves, jukeboxes, lecterns, campfires and suspicious sand or gravel kept in an item were not looked inside. Stacks of more than one filled container counted their contents only once. A very deep or very large pile of packed items could slow the server down; there is now a limit on how much one check looks at.

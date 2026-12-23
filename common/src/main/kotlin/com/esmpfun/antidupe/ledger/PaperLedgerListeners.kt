@@ -93,7 +93,7 @@ internal class PaperLedgerListeners(private val core: LedgerFlowCore) {
             if (!core.isTracked(payment.type) || core.ownershipManager.getOwner(payment) == null) return
             core.recordWindowLoss(player.uniqueId, payment, 1)
             val meta = LedgerMetadata.fromLocation(event.beacon.location).copy(containerType = "BEACON", notes = "BEACON_PAYMENT")
-            core.appendAsync(player.uniqueId, LedgerAction.CONSUME, payment.type, -1, meta)
+            if (core.isOwn(payment, player.uniqueId)) core.appendAsync(player.uniqueId, LedgerAction.CONSUME, payment.type, -1, meta)
         }
     }
 

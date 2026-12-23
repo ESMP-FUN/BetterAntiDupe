@@ -82,7 +82,8 @@ internal class ExpectedDropRegistry(
     private data class Candidate(val deque: ConcurrentLinkedDeque<ExpectedDrop>, val drop: ExpectedDrop, val distSq: Double)
 
     private val authorizedDrops = ConcurrentHashMap<String, ConcurrentLinkedDeque<ExpectedDrop>>()
-    private val entityDrops = ConcurrentHashMap<UUID, ExpectedDrop>()
+    /** Per item entity, by material: a shulker box on the ground stands for everything packed in it. */
+    private val entityDrops = ConcurrentHashMap<UUID, Map<Material, ExpectedDrop>>()
     private val thrownQuantities = ConcurrentHashMap<UUID, ThrownEntry>()
     private val partialEntityConsumed = ConcurrentHashMap<UUID, PartialPickupState>()
     private val pendingReceipts = ConcurrentHashMap<UUID, MutableSet<PickupReceipt>>()
@@ -119,7 +120,7 @@ internal class ExpectedDropRegistry(
     ) {
         if (amount <= 0) return
         if (entityDrops.size >= maxTrackedEntities) {
-            entityDrops.entries.removeIf { it.value.expiresAt < now || it.value.remaining <= 0 }
+            pruneEntityDrops(now)
             if (entityDrops.size >= maxTrackedEntities) {
                 authorizeDrop(material, amount, worldName, x, y, z, sourcePlayer, sourceContext, category, now)
                 return
@@ -127,7 +128,7 @@ internal class ExpectedDropRegistry(
         }
         val window = if (category == DropSourceCategory.DEFAULT) dropWindowMs else category.windowMs
         val radius = if (category == DropSourceCategory.DEFAULT) dropMatchRadius else category.radius
-        entityDrops[entityUuid] = ExpectedDrop(
+        val drop = ExpectedDrop(
             material = material,
             expectedAmount = amount,
             worldName = worldName,
@@ -140,6 +141,17 @@ internal class ExpectedDropRegistry(
             expiresAt = now + window,
             matchRadiusSq = radius * radius,
         )
+        entityDrops.merge(entityUuid, mapOf(material to drop)) { a, b -> a + b }
+    }
+
+    private fun pruneEntityDrops(now: Long) {
+        entityDrops.entries.removeIf { (_, drops) -> drops.values.all { it.expiresAt < now || it.remaining <= 0 } }
+    }
+
+    private fun removeEntityDrop(entityUuid: UUID, drop: ExpectedDrop) {
+        entityDrops.computeIfPresent(entityUuid) { _, drops ->
+            if (drops[drop.material] !== drop) drops else (drops - drop.material).ifEmpty { null }
+        }
     }
 
     fun authorizeDrop(
@@ -249,11 +261,11 @@ internal class ExpectedDropRegistry(
         val contexts = LinkedHashSet<String>()
 
         if (entityUuid != null) {
-            val direct = entityDrops[entityUuid]
+            val direct = entityDrops[entityUuid]?.get(material)
             if (direct != null) {
                 if (direct.expiresAt < now || direct.remaining <= 0) {
-                    entityDrops.remove(entityUuid, direct)
-                } else if (direct.material == material) {
+                    removeEntityDrop(entityUuid, direct)
+                } else {
                     val taken = direct.tryConsume(remaining)
                     if (taken > 0) {
                         matchedAny = true
@@ -261,7 +273,7 @@ internal class ExpectedDropRegistry(
                         direct.sourceContext?.let { ctx ->
                             ctx.split(", ").filter { it.isNotBlank() }.forEach { contexts.add(it) }
                         }
-                        if (direct.remaining <= 0) entityDrops.remove(entityUuid, direct)
+                        if (direct.remaining <= 0) removeEntityDrop(entityUuid, direct)
                         if (remaining <= 0) return DropMatch(excess = 0, sourceContexts = contexts.toList())
                     }
                 }
@@ -321,7 +333,7 @@ internal class ExpectedDropRegistry(
             }
         }
         val entityCutoff = now - dropWindowMs * 2
-        entityDrops.entries.removeIf { it.value.expiresAt < now || it.value.remaining <= 0 }
+        pruneEntityDrops(now)
         thrownQuantities.entries.removeIf { it.value.seenAt < entityCutoff || it.value.amount.get() <= 0 }
         partialEntityConsumed.entries.removeIf { it.value.seenAt < entityCutoff }
     }
@@ -388,33 +400,35 @@ internal class ExpectedDropRegistry(
                 thrownQuantities[targetUuid] = ThrownEntry(AtomicInteger(totalThrown), now)
             }
         }
-        val sourceDrop = entityDrops.remove(sourceUuid)?.takeIf { it.expiresAt >= now && it.remaining > 0 }
-        if (sourceDrop != null) {
-            entityDrops.compute(targetUuid) { _, existing ->
-                if (existing == null || existing.expiresAt < now || existing.remaining <= 0) {
-                    sourceDrop
-                } else if (existing.material == sourceDrop.material) {
-                    val combined = LinkedHashSet<String>()
-                    existing.sourceContext?.split(", ")?.filter { it.isNotBlank() }?.forEach { combined.add(it) }
-                    sourceDrop.sourceContext?.split(", ")?.filter { it.isNotBlank() }?.forEach { combined.add(it) }
-                    ExpectedDrop(
-                        material = existing.material,
-                        expectedAmount = existing.remaining + sourceDrop.remaining,
-                        worldName = existing.worldName,
-                        x = existing.x,
-                        y = existing.y,
-                        z = existing.z,
-                        sourcePlayer = existing.sourcePlayer ?: sourceDrop.sourcePlayer,
-                        sourceContext = combined.joinToString(", ").ifBlank { null },
-                        createdAt = maxOf(existing.createdAt, sourceDrop.createdAt),
-                        expiresAt = maxOf(existing.expiresAt, sourceDrop.expiresAt),
-                        matchRadiusSq = maxOf(existing.matchRadiusSq, sourceDrop.matchRadiusSq),
-                    )
-                } else {
-                    existing
-                }
+        val sourceDrops = entityDrops.remove(sourceUuid) ?: return
+        entityDrops.compute(targetUuid) { _, existing ->
+            val merged = HashMap(existing.orEmpty())
+            for (drop in sourceDrops.values) {
+                if (drop.expiresAt < now || drop.remaining <= 0) continue
+                merged.merge(drop.material, drop) { a, b -> if (a.expiresAt < now || a.remaining <= 0) b else combine(a, b) }
             }
+            merged.ifEmpty { null }
         }
+    }
+
+    private fun combine(target: ExpectedDrop, source: ExpectedDrop): ExpectedDrop {
+        val contexts = LinkedHashSet<String>()
+        for (drop in listOf(target, source)) {
+            drop.sourceContext?.split(", ")?.filter { it.isNotBlank() }?.forEach { contexts.add(it) }
+        }
+        return ExpectedDrop(
+            material = target.material,
+            expectedAmount = target.remaining + source.remaining,
+            worldName = target.worldName,
+            x = target.x,
+            y = target.y,
+            z = target.z,
+            sourcePlayer = target.sourcePlayer ?: source.sourcePlayer,
+            sourceContext = contexts.joinToString(", ").ifBlank { null },
+            createdAt = maxOf(target.createdAt, source.createdAt),
+            expiresAt = maxOf(target.expiresAt, source.expiresAt),
+            matchRadiusSq = maxOf(target.matchRadiusSq, source.matchRadiusSq),
+        )
     }
 
     /** Returns how many items from [consumed] are accounted for as player-thrown drops. */

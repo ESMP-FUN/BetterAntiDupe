@@ -32,52 +32,60 @@ class SideAccountingTest {
     @Test
     fun `storing unmarked items debits nothing`() {
         val move = SideAccounting.settle(MarkCounts(own = 10, unmarked = 64), MarkCounts(own = 10))
-        assertEquals(SideMovement(credit = 0, debit = 0, retag = 0), move)
+        assertEquals(SideMovement(credit = 0, debit = 0), move)
     }
 
     @Test
-    fun `storing marked items debits them`() {
+    fun `storing marked items debits only the player's own`() {
         val move = SideAccounting.settle(MarkCounts(own = 10, foreign = 2), MarkCounts(own = 4))
-        assertEquals(SideMovement(credit = 0, debit = 8, retag = 0), move)
+        assertEquals(SideMovement(credit = 0, debit = 6), move)
     }
 
     @Test
     fun `swapping unmarked items for your own stored ones credits what came back`() {
         val move = SideAccounting.settle(MarkCounts(unmarked = 10), MarkCounts(own = 10), ceiling = 10)
-        assertEquals(SideMovement(credit = 10, debit = 0, retag = 0), move)
+        assertEquals(SideMovement(credit = 10, debit = 0), move)
     }
 
     @Test
     fun `taking someone else's items credits and retags them`() {
         val move = SideAccounting.settle(MarkCounts(own = 5), MarkCounts(own = 5, foreign = 3, unmarked = 2), ceiling = 64)
-        assertEquals(SideMovement(credit = 5, debit = 0, retag = 5), move)
+        assertEquals(SideMovement(credit = 5, debit = 0, retagForeign = 3, retagUnmarked = 2), move)
+    }
+
+    @Test
+    fun `the player's own items come first under a ceiling`() {
+        val move = SideAccounting.settle(MarkCounts(), MarkCounts(own = 3, foreign = 5), ceiling = 5)
+        assertEquals(SideMovement(credit = 5, debit = 0, retagForeign = 2), move)
     }
 
     @Test
     fun `dropping unmarked items straight out of a chest credits nothing`() {
         val adjust = StationAccounting.dropAdjustment(MarkCounts(unmarked = 16))
-        assertEquals(SideMovement(0, 0, 0), SideAccounting.settle(MarkCounts(), MarkCounts(), adjust, ceiling = 64))
+        assertEquals(SideMovement(0, 0), SideAccounting.settle(MarkCounts(), MarkCounts(), adjust, ceiling = 64))
     }
 
     @Test
     fun `nothing is retagged beyond what arrived on the player's side`() {
         val adjust = StationAccounting.dropAdjustment(MarkCounts(foreign = 3))
         val move = SideAccounting.settle(MarkCounts(), MarkCounts(), adjust, ceiling = 64)
-        assertEquals(SideMovement(credit = 3, debit = 0, retag = 0), move)
+        assertEquals(SideMovement(credit = 0, debit = 0), move)
+        // Two others already held must not be marked in place of the ones that left again.
+        assertEquals(SideMovement(0, 0), SideAccounting.settle(MarkCounts(foreign = 2), MarkCounts(foreign = 2), adjust, ceiling = 64))
     }
 
     @Test
     fun `items that could not be retagged keep no credit`() {
-        val move = SideMovement(credit = 5, debit = 0, retag = 5)
+        val move = SideMovement(credit = 5, debit = 0, retagUnmarked = 5)
         assertEquals(2, SideAccounting.creditAfterRetag(move, retagged = 2))
         assertEquals(5, SideAccounting.creditAfterRetag(move, retagged = 5))
-        assertEquals(4, SideAccounting.creditAfterRetag(SideMovement(credit = 4, debit = 0, retag = 0), retagged = 0))
+        assertEquals(4, SideAccounting.creditAfterRetag(SideMovement(credit = 4, debit = 0), retagged = 0))
     }
 
     @Test
     fun `a result click that hands nothing out credits nothing`() {
         val held = MarkCounts(own = 7, unmarked = 1)
-        assertEquals(SideMovement(0, 0, 0), SideAccounting.settle(held, held))
+        assertEquals(SideMovement(0, 0), SideAccounting.settle(held, held))
     }
 
     @Test
@@ -88,15 +96,15 @@ class SideAccountingTest {
         )
         assertEquals(1, move.credit)
         val picked = SideAccounting.settle(MarkCounts(own = 3), MarkCounts(own = 9), MarkCounts(own = 6), ceiling = 64)
-        assertEquals(SideMovement(0, 0, 0), picked)
+        assertEquals(SideMovement(0, 0), picked)
     }
 
     @Test
     fun `nothing comes out beyond what the other side held`() {
         val move = SideAccounting.settle(MarkCounts(), MarkCounts(unmarked = 20), ceiling = 5)
-        assertEquals(SideMovement(credit = 5, debit = 0, retag = 5), move)
+        assertEquals(SideMovement(credit = 5, debit = 0, retagUnmarked = 5), move)
         val furnace = SideAccounting.settle(MarkCounts(), MarkCounts(unmarked = 8), ceiling = 8, alreadyCredited = 8)
-        assertEquals(SideMovement(credit = 0, debit = 0, retag = 8), furnace)
+        assertEquals(SideMovement(credit = 0, debit = 0, retagUnmarked = 8), furnace)
     }
 
     @Test

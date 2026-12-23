@@ -22,7 +22,7 @@ class StationSettlementTest {
         val drop = StationAccounting.dropAdjustment(MarkCounts(own = 1, foreign = 2, unmarked = 3))
         assertEquals(MarkCounts(own = -1, foreign = -2), drop)
         val move = StationAccounting.settle(MarkCounts.ZERO, MarkCounts(unmarked = 4), drop)
-        assertEquals(4, move.credit - 3)
+        assertEquals(4, move.credit - 1)
         assertEquals(4, move.retag)
     }
 
@@ -37,22 +37,22 @@ class StationSettlementTest {
     fun `station settlement debits marked inputs and credits only the delivered output`() {
         // Two marked inputs consumed to produce one unmarked output in the same settled tick.
         val inputMove = StationAccounting.settle(MarkCounts(own = 2), MarkCounts(own = 0), MarkCounts.ZERO)
-        assertEquals(SideMovement(credit = 0, debit = 2, retag = 0), inputMove)
+        assertEquals(SideMovement(credit = 0, debit = 2), inputMove)
         val outputMove = StationAccounting.settle(MarkCounts(own = 0), MarkCounts(unmarked = 1), MarkCounts.ZERO)
-        assertEquals(SideMovement(credit = 1, debit = 0, retag = 1), outputMove)
+        assertEquals(SideMovement(credit = 1, debit = 0, retagUnmarked = 1), outputMove)
     }
 
     @Test
     fun `multiple same-tick container clicks cap takes at the max observed count rather than summing`() {
         val ceiling = listOf(10, 10, 10).reduce(::maxOf)
         val move = SideAccounting.settle(MarkCounts(), MarkCounts(unmarked = 25), ceiling = ceiling)
-        assertEquals(SideMovement(credit = 10, debit = 0, retag = 10), move)
+        assertEquals(SideMovement(credit = 10, debit = 0, retagUnmarked = 10), move)
     }
 
     @Test
     fun `full-inventory shift-craft or partial pickup caps credit to actually retagged count`() {
         val move = StationAccounting.settle(MarkCounts(), MarkCounts(unmarked = 8), MarkCounts.ZERO)
-        assertEquals(SideMovement(credit = 8, debit = 0, retag = 8), move)
+        assertEquals(SideMovement(credit = 8, debit = 0, retagUnmarked = 8), move)
         assertEquals(0, SideAccounting.creditAfterRetag(move, retagged = 0))
         assertEquals(3, SideAccounting.creditAfterRetag(move, retagged = 3))
     }

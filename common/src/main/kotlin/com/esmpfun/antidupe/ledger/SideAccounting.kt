@@ -5,14 +5,13 @@ import java.util.UUID
 
 /**
  * How many of one material a player holds, split by mark: their own, someone else's trusted mark,
- * and none (a faked mark counts as none). Only marked items were ever credited, so only marked
- * items are debited when they leave.
+ * and none (a faked mark counts as none). Items are credited when they get the holder's own mark,
+ * so only those are debited when they leave.
  */
 data class MarkCounts(val own: Int = 0, val foreign: Int = 0, val unmarked: Int = 0) {
     operator fun plus(o: MarkCounts) = MarkCounts(own + o.own, foreign + o.foreign, unmarked + o.unmarked)
     operator fun minus(o: MarkCounts) = MarkCounts(own - o.own, foreign - o.foreign, unmarked - o.unmarked)
     val total: Int get() = own + foreign + unmarked
-    val marked: Int get() = own + foreign
 
     companion object {
         val ZERO = MarkCounts()
@@ -20,34 +19,33 @@ data class MarkCounts(val own: Int = 0, val foreign: Int = 0, val unmarked: Int 
 }
 
 /** What one settled move of a player's side means for their record. */
-data class SideMovement(val credit: Int, val debit: Int, val retag: Int)
+data class SideMovement(val credit: Int, val debit: Int, val retagForeign: Int = 0, val retagUnmarked: Int = 0) {
+    val retag: Int get() = retagForeign + retagUnmarked
+}
 
 internal object SideAccounting {
 
     /**
      * Books the change of a player's side between [pre] and [post], with [adjust] (pickups and
      * drops that moved the side on their own) taken back out. Whatever arrived is credited, up to
-     * [ceiling] when the source holds no more than that, less [alreadyCredited] by another
-     * handler. Only marked items are debited, and everything that arrived without the player's
-     * own mark is retagged.
+     * [ceiling] when the source holds no more than that, the player's own items first, less
+     * [alreadyCredited] by another handler. Only their own items are debited, and what arrived
+     * without their mark and is still there is retagged.
      */
     fun settle(
         pre: MarkCounts, post: MarkCounts, adjust: MarkCounts = MarkCounts.ZERO,
         ceiling: Int? = null, alreadyCredited: Int = 0
     ): SideMovement {
         val d = post - pre - adjust
-        var credit = maxOf(0, d.own) + maxOf(0, d.foreign) + maxOf(0, d.unmarked)
-        val debit = maxOf(0, -d.own) + maxOf(0, -d.foreign)
-        var retag = maxOf(0, d.foreign) + maxOf(0, d.unmarked)
-        if (ceiling != null) {
-            credit = minOf(credit, ceiling)
-            retag = minOf(retag, ceiling)
-        }
-        // Only what is on the player's side afterwards can be retagged; asking for more would
-        // mark unrelated items.
-        retag = minOf(retag, maxOf(0, post.foreign) + maxOf(0, post.unmarked))
-        credit = maxOf(0, credit - alreadyCredited)
-        return SideMovement(credit, debit, retag)
+        var room = ceiling?.coerceAtLeast(0) ?: Int.MAX_VALUE
+        fun take(arrived: Int): Int = arrived.coerceIn(0, room).also { room -= it }
+        val own = take(d.own)
+        // Capped by the visible increase too: an item thrown straight out of a chest is gone
+        // again, and asking for it would mark unrelated items.
+        val foreign = take(minOf(d.foreign, post.foreign - pre.foreign))
+        val unmarked = take(minOf(d.unmarked, post.unmarked - pre.unmarked))
+        val credit = maxOf(0, own + foreign + unmarked - alreadyCredited)
+        return SideMovement(credit, maxOf(0, -d.own), foreign, unmarked)
     }
 
     /** Items that arrived but could not be retagged keep no credit, or putting them back would cost nothing. */

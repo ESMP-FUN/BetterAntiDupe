@@ -28,6 +28,19 @@ class PlaceNestedAccountingTest {
     }
 
     @Test
+    fun `someone else's items in a placed box count as stored but cost the placer nothing`() {
+        val spec = PlacedNestedSpec(Material.SHULKER_BOX, true, mapOf((bob to Material.DIAMOND_BLOCK) to 4))
+        val result = PlaceNestedAccounting.settle(
+            listOf(spec),
+            totalDecrease = mutableMapOf(Material.SHULKER_BOX to 1),
+            remainingDebit = mutableMapOf(),
+            remainingOwnerDecrease = mutableMapOf((bob to Material.DIAMOND_BLOCK) to 4)
+        ) { it == alice }
+        assertEquals(mapOf((bob to Material.DIAMOND_BLOCK) to 4), result.stockOut)
+        assertTrue(result.debitsByOuterAndMaterial.isEmpty())
+    }
+
+    @Test
     fun `reverted loaded box alongside placed empty box does not stock out nested items`() {
         val spec = PlacedNestedSpec(
             outer = Material.SHULKER_BOX,

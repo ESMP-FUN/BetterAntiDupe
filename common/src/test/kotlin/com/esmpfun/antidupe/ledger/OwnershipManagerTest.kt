@@ -397,6 +397,16 @@ class OwnershipManagerTest {
     }
 
     @Test
+    fun `retagging with a budget counts the contents of every box in a stack`() {
+        val alice = UUID.randomUUID()
+        fun boxes() = FakeStack(Material.BUNDLE, 3, bundleItems = mutableListOf(FakeStack(Material.BEACON, 2)))
+        val enough = hashMapOf(Material.BEACON to 7)
+        assertTrue(manager.retagNested(boxes(), alice, { true }, enough).changed)
+        assertEquals(1, enough[Material.BEACON])
+        assertFalse(manager.retagNested(boxes(), alice, { it == Material.BEACON }, hashMapOf(Material.BEACON to 5)).changed)
+    }
+
+    @Test
     fun `snapshotPlayerDeep handles signing, owned, foreign and forged in one pass and skips plain meta`() {
         val oldSecret = MarkSigner.newSecret()
         val rotatedSigner = MarkSigner(listOf(MarkSigner.newSecret(), oldSecret))

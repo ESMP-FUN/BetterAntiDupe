@@ -918,4 +918,58 @@ class LedgerHandlersTest {
             h.close()
         }
     }
+
+    @Test
+    fun `taking someone else's items marks those and not the unmarked ones already carried`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val bob = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            slots[0] = FakeStack(Material.DIAMOND_BLOCK, 3)
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            h.core.scheduleSideDiff(player, setOf(Material.DIAMOND_BLOCK), "SHELF", h.loc, mapOf(Material.DIAMOND_BLOCK to 3), isEntity = false)
+            slots[1] = FakeStack(Material.DIAMOND_BLOCK, 3).also { h.ownership.setOwner(it, bob) }
+            h.backend.runAllLater()
+            assertNull(h.ownership.getOwner(slots[0]!!))
+            assertEquals(alice, h.ownership.getOwner(slots[1]!!))
+            assertEquals(3, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+            assertEquals(bob, h.storage.getPlayerEntries(alice).first().metadata.relatedPlayer)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `items with someone else's mark cost their holder nothing when they leave`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val apple = FakeStack(Material.ENCHANTED_GOLDEN_APPLE, 1).also { h.ownership.setOwner(it, UUID.randomUUID()) }
+            h.dropsAndPickups.onConsume(PlayerItemConsumeEvent(player, apple, EquipmentSlot.HAND))
+            val thrown = groundItem(h, UUID.randomUUID(), apple)
+            h.dropsAndPickups.onDrop(org.bukkit.event.player.PlayerDropItemEvent(player, thrown))
+            assertEquals(0, h.storage.getBalance(alice, Material.ENCHANTED_GOLDEN_APPLE))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a full inventory still takes the mark onto a stack of the player's own`() {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val slots = Array<ItemStack?>(41) { FakeStack(Material.STONE, 64) }
+            slots[3] = FakeStack(Material.DIAMOND_BLOCK, 60).also { h.ownership.setOwner(it, alice) }
+            slots[4] = FakeStack(Material.DIAMOND_BLOCK, 10)
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            assertEquals(4, h.core.retagTaken(player, Material.DIAMOND_BLOCK, 5).retagged)
+            assertEquals(64, slots[3]!!.amount)
+            assertEquals(6, slots[4]!!.amount)
+        } finally {
+            h.close()
+        }
+    }
 }

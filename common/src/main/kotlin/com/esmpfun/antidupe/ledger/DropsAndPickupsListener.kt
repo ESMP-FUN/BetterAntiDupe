@@ -205,6 +205,8 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val nestedPerCopy = if (partial && pickedContents.isNotEmpty()) {
             core.containedTracked(core.singleCopy(item))
         } else emptyMap()
+        val nestedOwnPerCopy = if (nestedPerCopy.isEmpty()) emptyMap()
+            else core.ownByMaterial(core.tallySingle(item), player.uniqueId)
 
         for (window in core.windowsOf(capturedPlayerId)) {
             window.pickups.add {
@@ -302,7 +304,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                         }
                         !outerTracked && nonThrown > 0 -> {
                             for ((mat, count) in scaledContents) {
-                                val nestedMatch = core.dropRegistry.matchPickup(mat, count, pickupLoc)
+                                val nestedMatch = core.dropRegistry.matchPickup(entityUuid, mat, count, pickupLoc)
                                 val nestedExcess = nestedMatch?.excess ?: 0
                                 if (nestedExcess > 0) {
                                     val src = nestedMatch?.sourceContext ?: "UNKNOWN_SOURCE"
@@ -417,13 +419,15 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                         player,
                         Runnable {
                             val retaggedOuter = if (needOuterRetag) {
-                                runCatching { core.retagTaken(player, capturedMaterial, creditAmount).retagged }
+                                val kind = if (previousOwner == null) LedgerFlowCore.RetagKind.UNMARKED else LedgerFlowCore.RetagKind.FOREIGN
+                                runCatching { core.retagTaken(player, capturedMaterial, creditAmount, kind = kind).retagged }
                                     .onFailure { core.logger.warning("[Ledger] partial pickup retag failed: ${it.message}") }
                                     .getOrDefault(0)
                             } else creditAmount
                             val retaggedNested = if (needNestedRetag) {
                                 contentsToCredit.mapValues { (mat, count) ->
-                                    runCatching { core.retagTaken(player, mat, count).retagged }
+                                    val own = minOf(count, OwnershipManager.safeMultiply(nestedOwnPerCopy[mat] ?: 0, consumed))
+                                    runCatching { own + core.retagTaken(player, mat, count - own, nestedOnly = true).retagged }
                                         .onFailure { core.logger.warning("[Ledger] partial nested pickup retag failed: ${it.message}") }
                                         .getOrDefault(0)
                                 }
@@ -500,7 +504,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         }
         core.stockOut(dropTally)
         core.appendDebits(
-            playerId, LedgerAction.DROP, item.type, core.byMaterial(dropTally),
+            playerId, LedgerAction.DROP, item.type, core.ownByMaterial(dropTally, playerId),
             LedgerMetadata.fromLocation(event.itemDrop.location),
         )
     }
@@ -627,7 +631,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
             for (drop in event.drops) {
                 val dropTally = core.tally(drop)
                 core.stockOut(dropTally)
-                core.appendDebits(player.uniqueId, LedgerAction.DROP, drop.type, core.byMaterial(dropTally), meta)
+                core.appendDebits(player.uniqueId, LedgerAction.DROP, drop.type, core.ownByMaterial(dropTally, player.uniqueId), meta)
             }
             return
         }
@@ -636,7 +640,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
             val dropTally = core.tally(drop)
             for ((k, n) in dropTally) finalDrops.merge(k, n, Int::plus)
             core.stockOut(dropTally)
-            core.appendDebits(player.uniqueId, LedgerAction.DROP, drop.type, core.byMaterial(dropTally), meta)
+            core.appendDebits(player.uniqueId, LedgerAction.DROP, drop.type, core.ownByMaterial(dropTally, player.uniqueId), meta)
         }
         if (snapshot == null) return
         val keptTally = HashMap<Pair<UUID, Material>, Int>()
@@ -648,7 +652,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val vanishedLost = subtractTally(snapshot.vanishingTally, keptTally)
         if (vanishedLost.isNotEmpty()) {
             core.appendDebits(
-                player.uniqueId, LedgerAction.CONSUME, null, core.byMaterial(vanishedLost),
+                player.uniqueId, LedgerAction.CONSUME, null, core.ownByMaterial(vanishedLost, player.uniqueId),
                 LedgerMetadata.fromLocation(player.location).copy(notes = "VANISHING_CURSE"),
             )
         }
@@ -681,7 +685,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
             replacement.type == item.type && replacement.amount >= 1
         if (!retainedSame && core.isTracked(item.type) && core.ownershipManager.getOwner(item) != null) {
             core.recordWindowLoss(player.uniqueId, item, 1)
-            core.appendAsync(
+            if (core.isOwn(item, player.uniqueId)) core.appendAsync(
                 player.uniqueId, LedgerAction.CONSUME, item.type, -1,
                 LedgerMetadata.fromLocation(player.location),
             )
@@ -720,7 +724,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val totem = core.heldIn(player, hand) ?: return
         if (!core.isTracked(totem.type) || core.ownershipManager.getOwner(totem) == null) return
         core.recordWindowLoss(player.uniqueId, totem, 1)
-        core.appendAsync(
+        if (core.isOwn(totem, player.uniqueId)) core.appendAsync(
             player.uniqueId, LedgerAction.CONSUME, totem.type, -1,
             LedgerMetadata.fromLocation(player.location).copy(notes = "TOTEM"),
         )
@@ -733,7 +737,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val broken = event.brokenItem
         if (!core.isTracked(broken.type) || core.ownershipManager.getOwner(broken) == null) return
         core.recordWindowLoss(player.uniqueId, broken, 1)
-        core.appendAsync(
+        if (core.isOwn(broken, player.uniqueId)) core.appendAsync(
             player.uniqueId, LedgerAction.DESTROY, broken.type, -1,
             LedgerMetadata.fromLocation(player.location).copy(notes = "BROKE"),
         )
@@ -788,7 +792,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         core.recordWindowLoss(player.uniqueId, one, 1)
         core.stockOut(oneTally)
         core.appendDebits(
-            player.uniqueId, LedgerAction.DROP, one.type, core.byMaterial(oneTally),
+            player.uniqueId, LedgerAction.DROP, one.type, core.ownByMaterial(oneTally, player.uniqueId),
             LedgerMetadata.fromLocation(trident.location).copy(notes = "TRIDENT_THROW"),
         )
     }
@@ -854,7 +858,8 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                     core.scheduler.runForEntity(
                         player,
                         Runnable {
-                            val retagged = runCatching { core.retagTaken(player, capturedMaterial, 1).retagged }.getOrDefault(0)
+                            val kind = if (previousOwner == null) LedgerFlowCore.RetagKind.UNMARKED else LedgerFlowCore.RetagKind.FOREIGN
+                            val retagged = runCatching { core.retagTaken(player, capturedMaterial, 1, kind = kind).retagged }.getOrDefault(0)
                             finalizeArrow(retagged)
                         },
                         onRetired = Runnable { finalizeArrow(0) },
