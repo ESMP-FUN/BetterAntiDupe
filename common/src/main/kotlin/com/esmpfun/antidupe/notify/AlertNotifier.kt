@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -123,6 +124,7 @@ class AlertNotifier internal constructor(
     private var digestFlushScheduled = false
     private var digestTimer: Job? = null
     @Volatile private var shuttingDown = false
+    private val sends = ConcurrentHashMap.newKeySet<Job>()
 
     /** Sends what the digest still holds and stops collecting. Call while the scope still runs. */
     fun flushForShutdown() {
@@ -131,8 +133,21 @@ class AlertNotifier internal constructor(
         flushDigestNow()
     }
 
+    /** Sends already under way, and what the digest still held, go out before the connection closes. */
     override fun close() {
-        flushDigestNow()
+        flushForShutdown()
+        val waiting = sends.toList()
+        if (waiting.isEmpty()) closeClient()
+        else scope.launch { waiting.joinAll() }.invokeOnCompletion { closeClient() }
+    }
+
+    private fun launchSend(block: suspend () -> Unit) {
+        val job = scope.launch { block() }
+        sends.add(job)
+        job.invokeOnCompletion { sends.remove(job) }
+    }
+
+    private fun closeClient() {
         if (httpClientLazy.isInitialized()) {
             try {
                 httpClient.close()
@@ -170,7 +185,7 @@ class AlertNotifier internal constructor(
         if (digestWindowMs > 0L && !shuttingDown) {
             enqueueDigest(DigestItem(alert, suppressedCount))
         } else {
-            scope.launch { sendAll(alert, suppressedCount = suppressedCount, isTest = false) }
+            launchSend { sendAll(alert, suppressedCount = suppressedCount, isTest = false) }
         }
     }
 
@@ -190,7 +205,7 @@ class AlertNotifier internal constructor(
         }
         if (immediate != null) {
             val batch = immediate!!
-            scope.launch { sendDigestOrSingle(batch) }
+            launchSend { sendDigestOrSingle(batch) }
         } else if (shouldSchedule) {
             val timer = scope.launch {
                 delay(digestWindowMs)
@@ -212,7 +227,7 @@ class AlertNotifier internal constructor(
             digestFlushScheduled = false
             copy
         }
-        scope.launch { sendDigestOrSingle(batch) }
+        launchSend { sendDigestOrSingle(batch) }
     }
 
     private suspend fun sendDigestOrSingle(batch: List<DigestItem>) {
@@ -273,7 +288,7 @@ class AlertNotifier internal constructor(
      * called once per channel with null for success or the reason it failed.
      */
     fun sendTest(alert: DupeAlert, onResult: (target: String, failure: String?) -> Unit) {
-        scope.launch { sendAll(alert, suppressedCount = 0, isTest = true, onResult = onResult) }
+        launchSend { sendAll(alert, suppressedCount = 0, isTest = true, onResult = onResult) }
     }
 
     internal suspend fun sendAll(
@@ -548,7 +563,7 @@ class AlertNotifier internal constructor(
 
     internal companion object {
         private const val MAX_RATE_LIMIT_SECONDS = 86_400L
-        private const val MAX_DIGEST_WINDOW_SECONDS = 300L
+        private const val MAX_DIGEST_WINDOW_SECONDS = 3_600L
         private const val MAX_DIGEST_BATCH = 50
         private const val MAX_RATE_ENTRIES = 1_000
         private const val MAX_RETRIES = 2

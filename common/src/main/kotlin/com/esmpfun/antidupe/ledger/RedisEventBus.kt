@@ -32,13 +32,13 @@ internal class RedisEventBus(
         if (client != null) {
             try {
                 val sub = client.connectPubSub()
+                pubSubConn = sub
                 sub.addListener(object : RedisPubSubAdapter<String, String>() {
                     override fun message(channel: String, message: String) {
                         handleIncoming(channel, message)
                     }
                 })
                 sub.sync().subscribe(channelAlerts, channelSuspicion, channelKeyring)
-                pubSubConn = sub
                 logger.info("[Ledger] Cross-server Redis Pub/Sub sync active.")
             } catch (e: Exception) {
                 logger.warning("[Ledger] Redis Pub/Sub sync unavailable (${e.message}); continuing without live cross-server alerts.")

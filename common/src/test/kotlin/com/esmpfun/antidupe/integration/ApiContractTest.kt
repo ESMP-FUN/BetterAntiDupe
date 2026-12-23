@@ -88,15 +88,18 @@ class ApiContractTest {
         override fun scheduleAsync(plugin: Plugin, task: Runnable) = task.run()
     }
 
-    private fun fakePlayer(id: UUID, name: String): Player {
-        val emptyInv = proxy<PlayerInventory> { m, _ ->
+    private fun fakePlayer(id: UUID, name: String, slots: Array<ItemStack?> = emptyArray()): Player {
+        val emptyInv = proxy<PlayerInventory> { m, a ->
             when (m) {
-                "getContents" -> emptyArray<ItemStack?>()
-                "getStorageContents" -> emptyArray<ItemStack?>()
+                "getContents" -> slots
+                "getStorageContents" -> slots
                 "getArmorContents" -> emptyArray<ItemStack?>()
                 "getExtraContents" -> emptyArray<ItemStack?>()
-                "getSize" -> 0
-                "iterator" -> emptyList<ItemStack?>().iterator()
+                "getSize" -> slots.size
+                "getItem" -> slots.getOrNull(a[0] as Int)
+                "setItem" -> { slots[a[0] as Int] = a[1] as ItemStack?; null }
+                "firstEmpty" -> slots.indexOfFirst { it == null }
+                "iterator" -> slots.iterator()
                 else -> null
             }
         }
@@ -131,18 +134,54 @@ class ApiContractTest {
                 "getInventory" -> emptyInv
                 "getOpenInventory" -> view
                 "getItemOnCursor" -> emptyCursor
+                "getLocation" -> Location(null, 1.0, 64.0, 2.0)
                 else -> null
             }
         }
     }
 
-    private fun withCoc(cooldownMs: Long = 60_000L, block: suspend (ApiImplementation, ChainOfCustody, Player, CopyOnWriteArrayList<DupeAlert>) -> Unit) = runBlocking {
+    private fun fakeMarkedStack(mat: Material, amount: Int): ItemStack {
+        val tags = mutableMapOf<NamespacedKey, String>()
+        return object : ItemStack() {
+            override fun getType(): Material = mat
+            override fun getAmount(): Int = amount
+            override fun hasItemMeta(): Boolean = tags.isNotEmpty()
+            override fun clone(): ItemStack = this
+            override fun getItemMeta(): ItemMeta {
+                val snap = tags.toMutableMap()
+                val pdc = proxy<PersistentDataContainer> { m, a ->
+                    when (m) {
+                        "get" -> snap[a[0] as NamespacedKey]
+                        "set" -> { snap[a[0] as NamespacedKey] = a[2] as String; null }
+                        "remove" -> { snap.remove(a[0] as NamespacedKey); null }
+                        "getKeys" -> snap.keys
+                        "has" -> snap.containsKey(a[0] as NamespacedKey)
+                        else -> null
+                    }
+                }
+                return proxy { m, _ -> if (m == "getPersistentDataContainer") pdc else null }
+            }
+            override fun setItemMeta(meta: ItemMeta?): Boolean {
+                tags.clear()
+                meta?.persistentDataContainer?.let { pdc ->
+                    for (k in pdc.keys) pdc.get(k, PersistentDataType.STRING)?.let { tags[k] = it }
+                }
+                return true
+            }
+        }
+    }
+
+    private val online = CopyOnWriteArrayList<Player>()
+    private lateinit var storage: MemoryLedgerStorage
+
+    private fun withCoc(cooldownMs: Long = 60_000L, clearCallerSet: Boolean = true, block: suspend (ApiImplementation, ChainOfCustody, Player, CopyOnWriteArrayList<DupeAlert>) -> Unit) = runBlocking {
         val dir: File = createTempDirectory("adp-api-test").toFile()
         val logger = Logger.getLogger("ApiContractTest")
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-        val server = proxy<Server> { m, _ ->
+        val server = proxy<Server> { m, a ->
             when (m) {
                 "getOnlinePlayers" -> emptyList<Player>()
+                "getPlayer" -> online.firstOrNull { it.uniqueId == a[0] }
                 "getLogger" -> logger
                 else -> null
             }
@@ -158,7 +197,7 @@ class ApiContractTest {
             }
         }
         val scheduler = PlatformScheduler(plugin, ImmediateBackend(), logger)
-        val storage = MemoryLedgerStorage(logger)
+        storage = MemoryLedgerStorage(logger)
         val tracked = mutableSetOf(Material.DIAMOND_BLOCK, Material.BEACON)
         val coc = ChainOfCustody.initialize(
             plugin = plugin,
@@ -178,7 +217,7 @@ class ApiContractTest {
             startImmediately = false
         )
         // Mutating caller's set after initialize must not affect ChainOfCustody.
-        tracked.clear()
+        if (clearCallerSet) tracked.clear()
         val alerts = CopyOnWriteArrayList<DupeAlert>()
         coc.onDupeAlert { alerts.add(it) }
         val api = ApiImplementation({ coc }, { "5.0.0" }, scope)
@@ -417,37 +456,6 @@ class ApiContractTest {
     @Test
     fun `API level 4 supports stack grant, batch grants, quantity removal, transfer, and event context`() = withCoc { api, coc, alice, _ ->
         val bob = UUID.fromString("00000000-0000-0000-0000-000000000def")
-        fun fakeMarkedStack(mat: Material, amount: Int): ItemStack {
-            val tags = mutableMapOf<NamespacedKey, String>()
-            return object : ItemStack() {
-                override fun getType(): Material = mat
-                override fun getAmount(): Int = amount
-                override fun hasItemMeta(): Boolean = tags.isNotEmpty()
-                override fun clone(): ItemStack = this
-                override fun getItemMeta(): ItemMeta {
-                    val snap = tags.toMutableMap()
-                    val pdc = proxy<PersistentDataContainer> { m, a ->
-                        when (m) {
-                            "get" -> snap[a[0] as NamespacedKey]
-                            "set" -> { snap[a[0] as NamespacedKey] = a[2] as String; null }
-                            "remove" -> { snap.remove(a[0] as NamespacedKey); null }
-                            "getKeys" -> snap.keys
-                            "has" -> snap.containsKey(a[0] as NamespacedKey)
-                            else -> null
-                        }
-                    }
-                    return proxy { m, _ -> if (m == "getPersistentDataContainer") pdc else null }
-                }
-                override fun setItemMeta(meta: ItemMeta?): Boolean {
-                    tags.clear()
-                    meta?.persistentDataContainer?.let { pdc ->
-                        for (k in pdc.keys) pdc.get(k, PersistentDataType.STRING)?.let { tags[k] = it }
-                    }
-                    return true
-                }
-            }
-        }
-
         val stack = fakeMarkedStack(Material.DIAMOND_BLOCK, 3)
         api.recordGrant(alice.uniqueId, stack, "Crate").get()
         assertEquals(alice.uniqueId, api.owner(stack).orElse(null))
@@ -499,5 +507,47 @@ class ApiContractTest {
         assertEquals(null, legacyBlocked.detail)
         assertEquals(MarkState.SIGNED, api.state(stack))
         assertTrue(coc.trackedMaterials.contains(Material.BEACON))
+    }
+
+    @Test
+    fun `granting marked stacks leaves other stacks the player holds alone`() = withCoc(clearCallerSet = false) { api, coc, _, _ ->
+        val loose = fakeMarkedStack(Material.DIAMOND_BLOCK, 3)
+        val bob = fakePlayer(UUID.randomUUID(), "Bob", arrayOf(loose, null))
+        online.add(bob)
+
+        api.recordGrant(bob.uniqueId, fakeMarkedStack(Material.DIAMOND_BLOCK, 3), "Crate").get()
+        api.recordTransfer(UUID.randomUUID(), bob.uniqueId, listOf(fakeMarkedStack(Material.DIAMOND_BLOCK, 3)), "Trade").get()
+        assertTrue(api.owner(loose).isEmpty)
+        assertEquals(6, api.balance(bob.uniqueId, Material.DIAMOND_BLOCK).get())
+
+        // Handed out unmarked, so here the stack in the inventory is the one meant.
+        api.recordGrant(bob.uniqueId, Material.DIAMOND_BLOCK, 3, "Shop").get()
+        assertEquals(bob.uniqueId, api.owner(loose).orElse(null))
+        assertTrue(coc.trackedMaterials.contains(Material.DIAMOND_BLOCK))
+    }
+
+    @Test
+    fun `accepting items covers a marked surplus before marking anything else`() = withCoc(clearCallerSet = false) { api, coc, _, _ ->
+        val surplus = fakeMarkedStack(Material.DIAMOND_BLOCK, 3)
+        val loose = fakeMarkedStack(Material.DIAMOND_BLOCK, 3)
+        val bob = fakePlayer(UUID.randomUUID(), "Bob", arrayOf(surplus, loose, null))
+        online.add(bob)
+        coc.ownershipManager.setOwner(surplus, bob.uniqueId)
+
+        coc.recordAcceptedItems(bob.uniqueId, Material.DIAMOND_BLOCK, 3, "accepted by Mod")
+        assertTrue(api.owner(loose).isEmpty, "the credit was for the marked stack")
+        coc.recordAcceptedItems(bob.uniqueId, Material.DIAMOND_BLOCK, 3, "accepted by Mod")
+        assertEquals(bob.uniqueId, api.owner(loose).orElse(null))
+        assertEquals(6, api.balance(bob.uniqueId, Material.DIAMOND_BLOCK).get())
+    }
+
+    @Test
+    fun `restored items that did not fit count as lying on the ground`() = withCoc(clearCallerSet = false) { _, coc, alice, _ ->
+        val drop = fakeMarkedStack(Material.DIAMOND_BLOCK, 4)
+        coc.ownershipManager.setOwner(drop, alice.uniqueId)
+        coc.recordOverflowDrop(alice, drop, "QUARANTINE_RESTORE")
+        kotlinx.coroutines.withTimeout(5_000) {
+            while (storage.adjustWorldStock(alice.uniqueId, Material.DIAMOND_BLOCK, 0) != 4) kotlinx.coroutines.delay(5)
+        }
     }
 }

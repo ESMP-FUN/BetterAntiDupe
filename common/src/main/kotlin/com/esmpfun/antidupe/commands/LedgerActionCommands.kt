@@ -306,7 +306,7 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
         }
         support.resolvePlayer(playerName, sender) { uuid, resolvedName ->
             support.launchReplying(sender) {
-                coc.recordSystemGrant(uuid, material, amount, "accepted by ${sender.name}")
+                coc.recordAcceptedItems(uuid, material, amount, "accepted by ${sender.name}")
                 coc.clearVerdict(uuid)
                 support.scheduler.runMain(Runnable {
                     sender.sendMessage(Messages.msgFor(sender, "commands.accept.done",
@@ -524,6 +524,7 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
         val senderLocale = Messages.localeOf(sender)
         val restoredBy = sender.name
         support.scheduler.runForEntity(target, Runnable {
+            var settling = false
             try {
                 if (!target.isOnline) {
                     restoring.remove(meta.caseId)
@@ -564,15 +565,25 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                 if (grantedCounts.isEmpty() && meta.amount > 0 && !meta.material.isAir) {
                     grantedCounts[meta.material] = meta.amount
                 }
+                // Held until every credit is written, or a balance check in between sees extra items.
+                coc.reconciliationEngine.settleTracker.begin(target.uniqueId)
+                settling = true
                 val overflow = target.inventory.addItem(*copies.toTypedArray()).values
                 for (drop in overflow) {
+                    // Credited when somebody picks it up, like any other dropped item.
+                    for ((mat, qty) in coc.ownershipManager.collectTrackedCountsDeep(drop, coc.trackedMaterials)) {
+                        grantedCounts[mat] = (grantedCounts[mat] ?: 0) - qty
+                    }
+                    coc.recordOverflowDrop(target, drop, "QUARANTINE_RESTORE")
                     target.world.dropItemNaturally(target.location, drop)
                 }
                 support.launchReplying(sender) {
                     try {
                         for ((mat, qty) in grantedCounts) {
                             if (qty > 0 && !mat.isAir) {
-                                coc.recordSystemGrant(meta.playerUuid, mat, qty, "quarantine-restore #${meta.caseId}")
+                                coc.recordSystemGrant(
+                                    meta.playerUuid, mat, qty, "quarantine-restore #${meta.caseId}", claimUnmarked = false
+                                )
                             }
                         }
                         support.scheduler.runMain(Runnable {
@@ -580,10 +591,12 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                                 "id" to meta.caseId, "player" to target.name, "amount" to meta.amount, "material" to meta.material.name))
                         })
                     } finally {
+                        coc.reconciliationEngine.settleTracker.end(meta.playerUuid)
                         restoring.remove(meta.caseId)
                     }
                 }
             } catch (e: Exception) {
+                if (settling) coc.reconciliationEngine.settleTracker.end(meta.playerUuid)
                 restoring.remove(meta.caseId)
                 throw e
             }

@@ -78,7 +78,7 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
 
     init {
         core.registerFlushHandler { player, fromQuit ->
-            pendingPlaces[player.uniqueId]?.let { settlePlaceDiff(player, it, fromQuit = fromQuit) }
+            pendingPlaces[player.uniqueId]?.let { settlePlaceDiffNow(player, it, fromQuit = fromQuit) }
         }
     }
 
@@ -167,60 +167,65 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
         }
     }
 
-    private fun settlePlaceDiff(player: Player, pending: PendingPlaceDiff, fromQuit: Boolean = false) {
+    private fun settlePlaceDiff(player: Player, pending: PendingPlaceDiff) {
         try {
-            if (pending.settled) return
-            pending.settled = true
-            val playerId = player.uniqueId
-            pendingPlaces.remove(playerId, pending)
-            core.closeWindow(playerId, pending)
-            if (!fromQuit && !player.isOnline) return
-
-            val allSnapMats = pending.pre.keys + pending.ownerPreMaterials
-            val postSnap = core.snapshotSide(player, allSnapMats)
-            val remainingDebit = HashMap<Material, Int>()
-            val totalDecrease = HashMap<Material, Int>()
-            for ((mat, pre) in pending.pre) {
-                val p = postSnap.markCounts[mat] ?: MarkCounts.ZERO
-                val adj = pending.adjust[mat] ?: MarkCounts.ZERO
-                val move = SideAccounting.settle(pre, p, adj)
-                if (move.debit > 0) remainingDebit[mat] = move.debit
-                val dec = maxOf(0, pre.total - p.total + adj.total)
-                if (dec > 0) totalDecrease[mat] = dec
-            }
-            for ((outerMat, preCount) in pending.containerPre) {
-                val dec = maxOf(0, preCount - core.countPlayerSide(player, outerMat))
-                if (dec > 0) totalDecrease[outerMat] = dec
-            }
-
-            for ((mat, expected) in pending.expectedOuterMarked) {
-                val avail = remainingDebit[mat] ?: 0
-                val debit = minOf(avail, expected)
-                if (debit <= 0) continue
-                remainingDebit[mat] = avail - debit
-                val meta = LedgerMetadata.fromLocation(pending.materialLocations[mat] ?: pending.location)
-                core.appendAsync(playerId, LedgerAction.PLACE, mat, -debit, meta)
-            }
-            val nestedSnapshot = synchronized(pending.nestedPending) { pending.nestedPending.toList() }
-            if (nestedSnapshot.isNotEmpty()) {
-                val remainingOwnerDecrease = HashMap<Pair<UUID, Material>, Int>()
-                for (key in pending.ownerPre.keys + postSnap.owners.keys + pending.ownerAdjust.keys) {
-                    val dec = (pending.ownerPre[key] ?: 0) - (postSnap.owners[key] ?: 0) + (pending.ownerAdjust[key] ?: 0)
-                    if (dec > 0) remainingOwnerDecrease[key] = dec
-                }
-                val settledNested = PlaceNestedAccounting.settle(
-                    nestedSnapshot, totalDecrease, remainingDebit, remainingOwnerDecrease
-                )
-                core.stockOut(settledNested.stockOut)
-                for ((outerAndMat, debit) in settledNested.debitsByOuterAndMaterial) {
-                    val (outer, mat) = outerAndMat
-                    val meta = LedgerMetadata.fromLocation(pending.materialLocations[mat] ?: pending.location)
-                    val m = if (mat != outer) meta.copy(notes = listOfNotNull(meta.notes, "CONTENTS_OF:$outer").joinToString("|")) else meta
-                    core.appendAsync(playerId, LedgerAction.PLACE, mat, -debit, m)
-                }
-            }
+            settlePlaceDiffNow(player, pending)
         } finally {
             core.settle.end(player.uniqueId)
+        }
+    }
+
+    /** Leaves the settle count alone: the scheduled run ends it, also when a quit or death got here first. */
+    private fun settlePlaceDiffNow(player: Player, pending: PendingPlaceDiff, fromQuit: Boolean = false) {
+        if (pending.settled) return
+        pending.settled = true
+        val playerId = player.uniqueId
+        pendingPlaces.remove(playerId, pending)
+        core.closeWindow(playerId, pending)
+        if (!fromQuit && !player.isOnline) return
+
+        val allSnapMats = pending.pre.keys + pending.ownerPreMaterials
+        val postSnap = core.snapshotSide(player, allSnapMats)
+        val remainingDebit = HashMap<Material, Int>()
+        val totalDecrease = HashMap<Material, Int>()
+        for ((mat, pre) in pending.pre) {
+            val p = postSnap.markCounts[mat] ?: MarkCounts.ZERO
+            val adj = pending.adjust[mat] ?: MarkCounts.ZERO
+            val move = SideAccounting.settle(pre, p, adj)
+            if (move.debit > 0) remainingDebit[mat] = move.debit
+            val dec = maxOf(0, pre.total - p.total + adj.total)
+            if (dec > 0) totalDecrease[mat] = dec
+        }
+        for ((outerMat, preCount) in pending.containerPre) {
+            val dec = maxOf(0, preCount - core.countPlayerSide(player, outerMat))
+            if (dec > 0) totalDecrease[outerMat] = dec
+        }
+
+        for ((mat, expected) in pending.expectedOuterMarked) {
+            val avail = remainingDebit[mat] ?: 0
+            val debit = minOf(avail, expected)
+            if (debit <= 0) continue
+            remainingDebit[mat] = avail - debit
+            val meta = LedgerMetadata.fromLocation(pending.materialLocations[mat] ?: pending.location)
+            core.appendAsync(playerId, LedgerAction.PLACE, mat, -debit, meta)
+        }
+        val nestedSnapshot = synchronized(pending.nestedPending) { pending.nestedPending.toList() }
+        if (nestedSnapshot.isNotEmpty()) {
+            val remainingOwnerDecrease = HashMap<Pair<UUID, Material>, Int>()
+            for (key in pending.ownerPre.keys + postSnap.owners.keys + pending.ownerAdjust.keys) {
+                val dec = (pending.ownerPre[key] ?: 0) - (postSnap.owners[key] ?: 0) + (pending.ownerAdjust[key] ?: 0)
+                if (dec > 0) remainingOwnerDecrease[key] = dec
+            }
+            val settledNested = PlaceNestedAccounting.settle(
+                nestedSnapshot, totalDecrease, remainingDebit, remainingOwnerDecrease
+            )
+            core.stockOut(settledNested.stockOut)
+            for ((outerAndMat, debit) in settledNested.debitsByOuterAndMaterial) {
+                val (outer, mat) = outerAndMat
+                val meta = LedgerMetadata.fromLocation(pending.materialLocations[mat] ?: pending.location)
+                val m = if (mat != outer) meta.copy(notes = listOfNotNull(meta.notes, "CONTENTS_OF:$outer").joinToString("|")) else meta
+                core.appendAsync(playerId, LedgerAction.PLACE, mat, -debit, m)
+            }
         }
     }
 

@@ -140,4 +140,20 @@ class LifecycleHelpersTest {
         assertTrue(tracker.isCrashEligible(originTimestamp = 9_999L, nowMs = 11_000L))
         assertFalse(tracker.isCrashEligible(originTimestamp = 10_500L, nowMs = 11_000L))
     }
+
+    @Test
+    fun `the crash message follows the configured pause`(@TempDir tempDir: Path) {
+        fun messageFor(minutes: Long): String {
+            val log = CapturingLogger()
+            val tracker = UncleanShutdownTracker(tempDir.toFile(), log)
+            tracker.markerFile().writeText("running")
+            tracker.checkOnStartup()
+            assertTrue(log.records.isEmpty())
+            tracker.crashNoteMinutes = minutes
+            tracker.announceUncleanStart()
+            return log.records.single().message
+        }
+        assertTrue("60 minute" in messageFor(60L))
+        assertFalse("nothing is taken away" in messageFor(0L))
+    }
 }

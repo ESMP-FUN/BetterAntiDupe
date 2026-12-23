@@ -6,6 +6,7 @@ import org.bukkit.Material
 import org.bukkit.entity.Player
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Unified state machine for non-GUI world/entity side-diff flows, verified puts (pots, lecterns,
@@ -50,7 +51,8 @@ internal class SideDiffCoordinator(private val core: LedgerFlowCore) {
         /** Verifies right away when the player quits first; false where this thread may not look. */
         val verifyOnQuit: () -> Boolean = { false },
     ) : LedgerFlowCore.SideWindow() {
-        @Volatile var settled = false
+        /** Atomic because on Folia the target's thread and the player's can settle at the same time. */
+        val settled = AtomicBoolean(false)
         override fun acceptsMaterial(material: Material): Boolean = material in trackedMats
     }
 
@@ -233,8 +235,7 @@ internal class SideDiffCoordinator(private val core: LedgerFlowCore) {
         core.settle.begin(id)
 
         fun finishCleanup() {
-            if (pending.settled) return
-            pending.settled = true
+            if (!pending.settled.compareAndSet(false, true)) return
             pendingVerifiedPuts.computeIfPresent(id) { _, set -> set.remove(pending); if (set.isEmpty()) null else set }
             core.closeWindow(id, pending)
             core.settle.end(id)
@@ -243,12 +244,11 @@ internal class SideDiffCoordinator(private val core: LedgerFlowCore) {
         val runVerify = Runnable {
             var handedOff = false
             try {
-                if (pending.settled) return@Runnable
+                if (pending.settled.get()) return@Runnable
                 if (!verify()) return@Runnable
                 val finish = Runnable {
-                    if (pending.settled) return@Runnable
+                    if (!pending.settled.compareAndSet(false, true)) return@Runnable
                     try {
-                        pending.settled = true
                         pendingVerifiedPuts.computeIfPresent(id) { _, set -> set.remove(pending); if (set.isEmpty()) null else set }
                         core.closeWindow(id, pending)
                         pending.onConfirmed(player, pending.preSnap, pending)
@@ -324,8 +324,7 @@ internal class SideDiffCoordinator(private val core: LedgerFlowCore) {
     }
 
     private fun settleVerifiedPutOnQuit(player: Player, pending: PendingVerifiedPut) {
-        if (pending.settled) return
-        pending.settled = true
+        if (!pending.settled.compareAndSet(false, true)) return
         core.closeWindow(pending.playerId, pending)
         try {
             if (runCatching(pending.verifyOnQuit).getOrDefault(false)) {

@@ -23,7 +23,9 @@ class SuspicionManager(
     /** Optional verdict TTL in days; 0 means verdicts stay until cleared. */
     @Volatile var verdictTtlDays: Int = 0,
     private val onPersist: ((SuspicionRecord) -> Unit)? = null,
-    private val onDelete: ((UUID) -> Unit)? = null
+    private val onDelete: ((UUID) -> Unit)? = null,
+    /** A score that wore off by itself, unlike [onDelete], which staff ask for. */
+    private val onFade: ((UUID) -> Unit)? = onDelete
 ) {
 
     private data class Score(
@@ -91,7 +93,7 @@ class SuspicionManager(
             }
             if (expired) {
                 if (next.floor > 0.0) onPersist?.invoke(next.toRecord(rec.playerId))
-                else onDelete?.invoke(rec.playerId)
+                else onFade?.invoke(rec.playerId)
             }
         }
         // Migrate any UUIDs loaded from legacy confirmed-dupers.txt that are absent from storage.
@@ -120,23 +122,19 @@ class SuspicionManager(
             else s.toRecord(id)
         }
 
+    /**
+     * A record without a verdict never lifts one held here: the sender may simply not know about
+     * it. Verdicts end by their own end date or through [applyRemoteClear].
+     */
     fun applyRemoteUpdate(record: SuspicionRecord, now: Long = System.currentTimeMillis()) {
         val expired = record.confirmed && record.expiresAt > 0L && now >= record.expiresAt
         scores.compute(record.playerId) { _, cur ->
-            val base = cur ?: Score()
+            val base = (cur ?: Score()).let { if (it.isVerdictExpired(now)) it.withoutVerdict() else it }
             val mergedFloor = maxOf(base.floor, record.floor)
             val mergedBump = maxOf(base.lastFloorBump, record.lastFloorBump)
             if (!record.confirmed || expired) {
-                if (mergedFloor == 0.0 && base.heat == 0.0) null
-                else base.copy(
-                    floor = mergedFloor,
-                    lastFloorBump = mergedBump,
-                    confirmed = false,
-                    confirmedBy = null,
-                    confirmedAt = 0L,
-                    expiresAt = 0L,
-                    reason = null
-                )
+                if (!base.confirmed && mergedFloor == 0.0 && base.heat == 0.0) null
+                else base.copy(floor = mergedFloor, lastFloorBump = mergedBump)
             } else {
                 base.copy(
                     floor = mergedFloor,
@@ -269,7 +267,7 @@ class SuspicionManager(
                     next
                 }
             }
-            if (deleteAfter) onDelete?.invoke(player)
+            if (deleteAfter) onFade?.invoke(player)
             else if (persistAfter != null) onPersist?.invoke(persistAfter!!)
         }
         if (confirmedChanged) runCatching { saveConfirmed() }

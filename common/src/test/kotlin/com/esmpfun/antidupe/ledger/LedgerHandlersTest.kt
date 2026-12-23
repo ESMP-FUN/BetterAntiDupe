@@ -860,4 +860,34 @@ class LedgerHandlersTest {
             h.close()
         }
     }
+
+    @Test
+    fun `dying in the tick a block was placed ends only that placement`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            val held = FakeStack(Material.DIAMOND_BLOCK, 2)
+            h.ownership.setOwner(held, alice)
+            slots[0] = held
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            val block = proxy<org.bukkit.block.Block> { m, _ -> if (m == "getLocation") h.loc else null }
+            h.worldAndEntity.onBlockPlace(
+                org.bukkit.event.block.BlockPlaceEvent(
+                    block, proxy { _, _ -> null }, block, held, player, true, EquipmentSlot.HAND
+                )
+            )
+            held.amount = 1
+            h.core.flushAllPending(player, fromQuit = false)
+            assertEquals(-1, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+
+            h.settle.begin(alice)
+            h.backend.runAllLater()
+            assertTrue(h.settle.isSettling(alice), "another movement still being written must keep its place")
+            h.settle.end(alice)
+            assertFalse(h.settle.isSettling(alice))
+        } finally {
+            h.close()
+        }
+    }
 }

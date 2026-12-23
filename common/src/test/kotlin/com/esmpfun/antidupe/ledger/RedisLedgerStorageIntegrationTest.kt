@@ -56,6 +56,31 @@ class RedisLedgerStorageIntegrationTest {
     }
 
     @Test
+    fun `a verdict survives writes from a server that does not know it`() = runBlocking {
+        val serverA = newStore()
+        val serverB = newStore()
+        val player = UUID.randomUUID()
+        val now = System.currentTimeMillis()
+        val verdict = SuspicionRecord(player, 0.0, 0L, confirmed = true, confirmedBy = "Mod", confirmedAt = now, reason = "proof")
+        serverA.saveSuspicionRecord(verdict)
+
+        serverB.saveSuspicionRecord(SuspicionRecord(player, floor = 12.5, lastFloorBump = now))
+        assertEquals(verdict.copy(floor = 12.5, lastFloorBump = now), serverA.loadSuspicionRecord(player))
+        serverB.deleteFadedSuspicionRecord(player)
+        assertEquals("proof", serverA.loadSuspicionRecord(player)?.reason)
+
+        // One that has ended no longer holds, and staff can always clear.
+        serverA.saveSuspicionRecord(verdict.copy(expiresAt = now - 1))
+        serverB.saveSuspicionRecord(SuspicionRecord(player, floor = 5.0, lastFloorBump = now))
+        assertEquals(false, serverA.loadSuspicionRecord(player)?.confirmed)
+        serverB.deleteFadedSuspicionRecord(player)
+        assertEquals(null, serverA.loadSuspicionRecord(player))
+        serverA.saveSuspicionRecord(verdict)
+        serverB.deleteSuspicionRecord(player)
+        assertEquals(null, serverA.loadSuspicionRecord(player))
+    }
+
+    @Test
     fun `servers sharing Redis agree on one mark signing key`() = runBlocking {
         val a = newStore()
         val b = newStore()

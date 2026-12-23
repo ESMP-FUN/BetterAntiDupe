@@ -259,4 +259,44 @@ class AlertNotifierTest {
             thread.join(1_000)
         }
     }
+
+    @Test
+    fun `closing on reload still delivers the digest over a connection already in use`() = runBlocking {
+        val requests = AtomicInteger(0)
+        val server = com.sun.net.httpserver.HttpServer.create(
+            java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0
+        )
+        server.createContext("/hook") { ex ->
+            ex.requestBody.readBytes()
+            requests.incrementAndGet()
+            ex.sendResponseHeaders(204, -1)
+            ex.close()
+        }
+        server.start()
+        val cfg = YamlConfiguration().apply {
+            set("digest_window_seconds", 3600)
+            set("generic.enabled", true)
+            set("generic.url", "http://127.0.0.1:${server.address.port}/hook")
+        }
+        val logger = CapturingLogger()
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        try {
+            val notifier = AlertNotifier(cfg, scope, logger)
+            notifier.sendAll(sampleAlert())
+            assertTrue(notifier.httpClientLazy.isInitialized())
+            notifier.handle(sampleAlert())
+            notifier.handle(sampleAlert())
+            notifier.close()
+            // Also proves the hour-long digest timer is gone.
+            kotlinx.coroutines.withTimeout(5_000) {
+                val job = scope.coroutineContext[kotlinx.coroutines.Job]!!
+                while (job.children.any()) delay(10)
+            }
+            assertEquals(2, requests.get(), logger.records.joinToString { it.message })
+            kotlinx.coroutines.withTimeout(5_000) { while (!notifier.httpClientLazy.value.isTerminated) delay(10) }
+        } finally {
+            scope.cancel()
+            server.stop(0)
+        }
+    }
 }

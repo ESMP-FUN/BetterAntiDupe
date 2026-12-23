@@ -173,10 +173,13 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
     open suspend fun prunePendingEnforcements(olderThanMs: Long) {}
 
     // --- Persistent suspicion & verdict history (S09-22) ---
+    /** On shared storage, a record without a verdict keeps one another server saved that has not ended. */
     open suspend fun saveSuspicionRecord(record: SuspicionRecord) {}
     open suspend fun loadSuspicionRecord(player: UUID): SuspicionRecord? = null
     open suspend fun loadAllSuspicionRecords(): List<SuspicionRecord> = emptyList()
     open suspend fun deleteSuspicionRecord(player: UUID) {}
+    /** Like [deleteSuspicionRecord], but leaves a verdict another server saved that has not ended. */
+    open suspend fun deleteFadedSuspicionRecord(player: UUID) = deleteSuspicionRecord(player)
 
     // --- Live backup & checkpoint-preserving compaction (S10-19) ---
     open suspend fun backupTo(targetFile: java.io.File): BackupResult =

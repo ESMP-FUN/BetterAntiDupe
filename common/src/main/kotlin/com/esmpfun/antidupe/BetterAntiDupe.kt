@@ -161,6 +161,7 @@ class BetterAntiDupe : JavaPlugin() {
             }
             refreshLiveSettings()
             shutdownTracker?.crashNoteMinutes = config.getLong("enforcement.after_crash_pause_minutes", CRASH_NOTE_MINUTES).coerceIn(0L, 1440L)
+            shutdownTracker?.announceUncleanStart()
             Messages.init(this, liveLanguage)
             materialsConfig = loadMaterialsConfig()
             bootConfigSnapshot = BootConfigSnapshot(

@@ -6,6 +6,7 @@ import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.event.HandlerList
 import org.bukkit.event.Listener
+import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.logging.Logger
@@ -191,5 +192,11 @@ class LedgerEventHandler(
     fun claimGranted(playerId: UUID, material: Material, amount: Int) {
         val player = plugin.server.getPlayer(playerId) ?: return
         scheduler.runForEntity(player, Runnable { core.retagLater(player, material, amount) })
+    }
+
+    /** Settles like a normal drop, so whoever picks the items up is credited once. */
+    fun recordOverflowDrop(player: Player, stack: ItemStack, source: String) {
+        core.authorizeItemAndContents(stack, player.location, player.uniqueId, source)
+        core.stockOut(core.tally(stack))
     }
 }

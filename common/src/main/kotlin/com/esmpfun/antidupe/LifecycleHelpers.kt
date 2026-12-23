@@ -153,11 +153,6 @@ internal class UncleanShutdownTracker(
             val marker = markerFile()
             if (marker.exists()) {
                 uncleanStartAt = nowMs
-                logger.warning(
-                    "The server did not shut down cleanly last time. For the next " +
-                        "$crashNoteMinutes minutes, alerts a crash can cause by itself are marked as possibly " +
-                        "caused by that, and nothing is taken away from players because of them."
-                )
                 true
             } else {
                 false
@@ -166,6 +161,21 @@ internal class UncleanShutdownTracker(
             logger.warning("Could not check the running marker: ${e.message}")
             false
         }
+    }
+
+    /** Separate from [checkOnStartup], which runs before the config with [crashNoteMinutes] is read. */
+    fun announceUncleanStart() {
+        if (uncleanStartAt == 0L) return
+        logger.warning(
+            if (crashNoteMinutes > 0L) {
+                "The server did not shut down cleanly last time. For the next " +
+                    "$crashNoteMinutes minute(s), alerts a crash can cause by itself are marked as possibly " +
+                    "caused by that, and nothing is taken away from players because of them."
+            } else {
+                "The server did not shut down cleanly last time. The pause after a crash is turned off " +
+                    "(enforcement.after_crash_pause_minutes is 0), so alerts and automatic removal work as usual."
+            }
+        )
     }
 
     fun markStarted() {

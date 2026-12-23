@@ -87,7 +87,7 @@ class ApiImplementation internal constructor(
         settlePreviousOwners(c, ownersBefore, setOf(player), player, cleanSource)
         return scope.future {
             for ((material, amount) in marked) {
-                if (amount > 0) c.recordSystemGrant(player, material, amount, cleanSource)
+                if (amount > 0) c.recordSystemGrant(player, material, amount, cleanSource, claimUnmarked = false)
             }
             null
         }
@@ -161,7 +161,7 @@ class ApiImplementation internal constructor(
                 if (amount > 0) c.recordSystemRemoval(from, material, amount, cleanSource)
             }
             for ((material, amount) in creditedTo) {
-                if (amount > 0) c.recordSystemGrant(to, material, amount, cleanSource)
+                if (amount > 0) c.recordSystemGrant(to, material, amount, cleanSource, claimUnmarked = false)
             }
             null
         }

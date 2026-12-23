@@ -7,9 +7,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.bukkit.Material
 import org.bukkit.entity.Player
 import org.bukkit.event.HandlerList
+import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import java.util.UUID
 import java.util.logging.Level
@@ -47,11 +50,13 @@ class ChainOfCustody private constructor(
     private var verifyJob: Job? = null
     @Volatile private var started = false
     @Volatile private var lastCompactionAt: Long = 0L
+    @Volatile private var lastKeyRetirementAt: Long = System.currentTimeMillis()
     @Volatile internal var onClearVerdictHook: ((UUID) -> Unit)? = null
     @Volatile internal var onMaintenanceHook: (() -> Unit)? = null
 
     companion object {
         internal const val MAX_SOURCE_LABEL_LENGTH = 64
+        private const val KEY_RETIREMENT_INTERVAL_MS = 3_600_000L
         private val HEX_SECTION_CODE = Regex("§x(?:§[0-9a-fA-F]){6}")
         private val LEGACY_SECTION_CODE = Regex("§[0-9a-fA-Fk-oK-OrRxX]")
 
@@ -157,6 +162,10 @@ class ChainOfCustody private constructor(
                         runCatching { ledgerStorage.deleteSuspicionRecord(playerId) }
                         runCatching { ledgerStorage.publishSuspicionEvent(null, playerId) }
                     }
+                },
+                // Not published: every server fades its own scores, and one may know a verdict this one missed.
+                onFade = { playerId ->
+                    scope.launch { runCatching { ledgerStorage.deleteFadedSuspicionRecord(playerId) } }
                 }
             )
             val settleTracker = SettleTracker()
@@ -494,9 +503,12 @@ class ChainOfCustody private constructor(
     /**
      * Declare a legitimate grant of items to a player. Other plugins must call this when they
      * add items outside normal Bukkit events, or reconciliation sees the surplus and may flag
-     * the player as a duper.
+     * the player as a duper. Pass false for [claimUnmarked] when the granted stacks already carry
+     * the player's mark, otherwise other stacks they hold get marked in their place.
      */
-    suspend fun recordSystemGrant(player: UUID, material: Material, amount: Int, source: String) {
+    suspend fun recordSystemGrant(
+        player: UUID, material: Material, amount: Int, source: String, claimUnmarked: Boolean = true
+    ) {
         if (amount <= 0) return
         val cleanSource = sanitizeSourceLabel(source).ifEmpty { "api" }
         settleTracker.begin(player)
@@ -511,8 +523,24 @@ class ChainOfCustody private constructor(
         } finally {
             settleTracker.end(player)
         }
-        eventHandler.claimGranted(player, material, amount)
+        if (claimUnmarked) eventHandler.claimGranted(player, material, amount)
     }
+
+    /**
+     * Records items staff vouch for. They usually carry the player's mark already, so unmarked
+     * ones are only claimed as far as the new balance covers them.
+     */
+    suspend fun recordAcceptedItems(player: UUID, material: Material, amount: Int, source: String) {
+        recordSystemGrant(player, material, amount, source, claimUnmarked = false)
+        val online = plugin.server.getPlayer(player) ?: return
+        val held = reconciliationEngine.snapshotOwned(online)?.get(material) ?: 0
+        val uncovered = minOf(amount.toLong(), getBalance(player, material).toLong() - held)
+        if (uncovered > 0) eventHandler.claimGranted(player, material, uncovered.toInt())
+    }
+
+    /** Counts [stack] as lying on the ground, for marked items that did not fit. Player's thread only. */
+    fun recordOverflowDrop(player: Player, stack: ItemStack, source: String) =
+        eventHandler.recordOverflowDrop(player, stack, source)
 
     /** Player's thread only. */
     fun fixStacks(player: Player): Int = eventHandler.fixStacks(player)
@@ -574,7 +602,10 @@ class ChainOfCustody private constructor(
     suspend fun deletePendingEnforcement(player: UUID, material: Material) = ledgerStorage.deletePendingEnforcement(player, material)
     suspend fun clearPendingEnforcements(player: UUID) = ledgerStorage.clearPendingEnforcements(player)
 
-    suspend fun rotateSigningKey(): MarkKeyring.RotateResult {
+    /** Keeps a scheduled reload from reading the key file halfway through a rotation. */
+    private val keyringMutex = Mutex()
+
+    suspend fun rotateSigningKey(): MarkKeyring.RotateResult = keyringMutex.withLock {
         val result = MarkKeyring.rotate(
             plugin.dataFolder, ledgerStorage, logger,
             acceptV1Override = acceptV1Override,
@@ -582,10 +613,10 @@ class ChainOfCustody private constructor(
         )
         ownershipManager.updateSigner(result.signer)
         runCatching { ledgerStorage.publishKeyringEvent() }
-        return result
+        result
     }
 
-    suspend fun retireSigningKey(keyId: String): MarkKeyring.RetireResult {
+    suspend fun retireSigningKey(keyId: String): MarkKeyring.RetireResult = keyringMutex.withLock {
         val result = MarkKeyring.retire(
             plugin.dataFolder, ledgerStorage, logger, keyId,
             acceptV1Override = acceptV1Override,
@@ -595,11 +626,11 @@ class ChainOfCustody private constructor(
             ownershipManager.updateSigner(result.signer)
             runCatching { ledgerStorage.publishKeyringEvent() }
         }
-        return result
+        result
     }
 
-    suspend fun reloadSharedKeyring(): Boolean {
-        if (!ownershipManager.signing) return false
+    suspend fun reloadSharedKeyring(): Boolean = keyringMutex.withLock {
+        if (!ownershipManager.signing) return@withLock false
         val loaded = MarkKeyring.load(
             plugin.dataFolder, ledgerStorage, logger,
             acceptV1Override = acceptV1Override,
@@ -607,7 +638,7 @@ class ChainOfCustody private constructor(
             graceDays = keyRotationGraceDays
         )
         ownershipManager.updateSigner(loaded.signer)
-        return loaded.adopted || loaded.retiredOnLoad.isNotEmpty()
+        loaded.adopted || loaded.retiredOnLoad.isNotEmpty()
     }
 
     internal fun hopperDiagnostics(): HopperAutomationListener.HopperDiagnostics =
@@ -711,6 +742,10 @@ class ChainOfCustody private constructor(
                     // Decays transient heat and earned suspicion floor.
                     reconciliationEngine.decaySuspicion()
                     val now = System.currentTimeMillis()
+                    if (keyRotationGraceDays > 0 && now - lastKeyRetirementAt >= KEY_RETIREMENT_INTERVAL_MS) {
+                        lastKeyRetirementAt = now
+                        reloadSharedKeyring()
+                    }
                     if (retentionDays > 0 && now - lastCompactionAt >= 86_400_000L) {
                         lastCompactionAt = now
                         val cutoff = now - retentionDays.toLong() * 86_400_000L

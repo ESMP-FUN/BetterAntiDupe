@@ -151,4 +151,36 @@ class SuspicionManagerTest {
             file.delete()
         }
     }
+
+    @Test
+    fun `an update from a server that never heard of a verdict does not lift it`() {
+        val now = 1_000_000L
+        val s = SuspicionManager()
+        s.confirm(player, "Mod", "proof", ttlMs = 5_000L, now = now)
+        val unaware = SuspicionRecord(player, floor = 25.0, lastFloorBump = now)
+        s.applyRemoteUpdate(unaware, now = now + 1)
+        assertEquals("proof", s.recordOf(player, now + 1)?.reason)
+        assertEquals(25.0, s.recordOf(player, now + 1)?.floor)
+
+        s.applyRemoteUpdate(unaware, now = now + 5_000L)
+        assertEquals(false, s.recordOf(player, now + 5_000L)?.confirmed)
+
+        s.confirm(player, "Mod", now = now + 6_000L)
+        s.applyRemoteClear(player)
+        assertNull(s.recordOf(player, now + 6_000L))
+    }
+
+    @Test
+    fun `a score that wears off is not reported as cleared by staff`() {
+        val deleted = mutableListOf<UUID>()
+        val faded = mutableListOf<UUID>()
+        val s = SuspicionManager(onDelete = { deleted.add(it) }, onFade = { faded.add(it) })
+        s.bumpFloor(player, 1.0, now = 0)
+        s.decay(now = 3 * day)
+        assertEquals(listOf(player), faded)
+        assertTrue(deleted.isEmpty())
+        s.confirm(player)
+        s.clear(player)
+        assertEquals(listOf(player), deleted)
+    }
 }

@@ -151,6 +151,40 @@ class RedisLedgerStorage internal constructor(
         """.trimIndent()
         private val CONSUME_SHA = sha1(CONSUME_SCRIPT)
 
+        private val LIVE_VERDICT_LUA = """
+            local function liveVerdict(raw, now)
+              if not raw then return nil end
+              local ok, rec = pcall(cjson.decode, raw)
+              if not ok or type(rec) ~= 'table' or rec.confirmed ~= true then return nil end
+              local ends = tonumber(rec.expiresAt) or 0
+              if ends > 0 and now >= ends then return nil end
+              return rec
+            end
+        """.trimIndent()
+
+        private val SAVE_SUSPICION_SCRIPT = LIVE_VERDICT_LUA + "\n" + """
+            local json = ARGV[2]
+            if ARGV[3] == '0' then
+              local old = liveVerdict(redis.call('HGET', KEYS[1], ARGV[1]), tonumber(ARGV[4]))
+              if old then
+                local rec = cjson.decode(json)
+                for _, f in ipairs({'confirmed', 'confirmedBy', 'confirmedAt', 'expiresAt', 'reason'}) do
+                  rec[f] = old[f]
+                end
+                json = cjson.encode(rec)
+              end
+            end
+            redis.call('HSET', KEYS[1], ARGV[1], json)
+            return 1
+        """.trimIndent()
+        private val SAVE_SUSPICION_SHA = sha1(SAVE_SUSPICION_SCRIPT)
+
+        private val FADE_SUSPICION_SCRIPT = LIVE_VERDICT_LUA + "\n" + """
+            if liveVerdict(redis.call('HGET', KEYS[1], ARGV[1]), tonumber(ARGV[2])) then return 0 end
+            return redis.call('HDEL', KEYS[1], ARGV[1])
+        """.trimIndent()
+        private val FADE_SUSPICION_SHA = sha1(FADE_SUSPICION_SCRIPT)
+
         private val RENEW_LEASE_SCRIPT = """
             if redis.call('GET', KEYS[1]) == ARGV[1] then
               return redis.call('EXPIRE', KEYS[1], tonumber(ARGV[2]))
@@ -414,7 +448,10 @@ class RedisLedgerStorage internal constructor(
             .put("expiresAt", record.expiresAt)
             .put("reason", record.reason ?: JSONObject.NULL)
             .toString()
-        redis.hset(keySuspicion, record.playerId.toString(), json)
+        evalLong(
+            SAVE_SUSPICION_SCRIPT, SAVE_SUSPICION_SHA, arrayOf(keySuspicion),
+            record.playerId.toString(), json, if (record.confirmed) "1" else "0", System.currentTimeMillis().toString()
+        )
     }
 
     override suspend fun loadSuspicionRecord(player: UUID): SuspicionRecord? {
@@ -435,6 +472,13 @@ class RedisLedgerStorage internal constructor(
 
     override suspend fun deleteSuspicionRecord(player: UUID) {
         redis.hdel(keySuspicion, player.toString())
+    }
+
+    override suspend fun deleteFadedSuspicionRecord(player: UUID) {
+        evalLong(
+            FADE_SUSPICION_SCRIPT, FADE_SUSPICION_SHA, arrayOf(keySuspicion),
+            player.toString(), System.currentTimeMillis().toString()
+        )
     }
 
     override suspend fun compactHistory(cutoffMs: Long, archiveDir: java.io.File?): CompactionResult {

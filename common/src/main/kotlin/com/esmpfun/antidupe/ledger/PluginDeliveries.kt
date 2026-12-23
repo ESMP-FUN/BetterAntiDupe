@@ -747,9 +747,9 @@ class PluginDeliveries(
         val inGrave = sink.filterKeys { it.first == owner }.mapKeys { it.key.second }
         if (inGrave.isEmpty()) return
         synchronized(watch.graves) {
-            if (watch.graves.none { it.guiRef.get() === gui }) {
-                watch.graves.add(GraveTracker(WeakReference(gui), inGrave))
-            }
+            // AxGraves fires two events per opening; counting the grave again would expect its items twice.
+            if (watch.graves.any { it.guiRef.get() === gui }) return
+            watch.graves.add(GraveTracker(WeakReference(gui), inGrave))
         }
         val held = ownCounts(player, inGrave.keys, includeMenu = false)
         for ((material, amount) in inGrave) {
