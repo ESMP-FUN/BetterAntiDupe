@@ -67,16 +67,16 @@ jobs:
             echo "Error: expected artifact '$JAR' does not exist." >&2
             exit 1
           fi
-          (cd build/libs && sha256sum "BetterAntiDupe-$VERSION.jar" > "BetterAntiDupe-$VERSION.jar.sha256")
+          # One flat folder: uploaded from different folders, the files would keep their paths.
+          mkdir bundle
+          cp "$JAR" RELEASE_NOTES.md bundle/
+          (cd bundle && sha256sum "BetterAntiDupe-$VERSION.jar" > "BetterAntiDupe-$VERSION.jar.sha256")
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-bundle
           retention-days: 1
-          path: |
-            build/libs/BetterAntiDupe-${{ steps.preflight.outputs.version }}.jar
-            build/libs/BetterAntiDupe-${{ steps.preflight.outputs.version }}.jar.sha256
-            RELEASE_NOTES.md
+          path: bundle/
 
   publish:
     needs: build
