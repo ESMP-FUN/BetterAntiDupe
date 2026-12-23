@@ -155,12 +155,12 @@ More info? [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/reference/
 [SIZE=6][COLOR=#3b82f6][B]Free and source available[/B][/COLOR][/SIZE]
 This release is free, with no license key required.
 The source is on [URL='https://github.com/ESMP-FUN/BetterAntiDupe']GitHub[/URL], and issues and pull requests are welcome.
-[SPOILER="Anonymous statistics"]
+[SPOILER="Usage statistics"]
 Almost nobody opens a ticket, so I cannot tell which Minecraft versions run it.
 
 Knowing that helps me fight dupes on those versions first.
 [LIST]
-[*][B]Sent:[/B] your settings, versions, and counts of dupes caught, removed and blocked.
+[*][B]Sent:[/B] your settings, versions, and counts of dupes caught, removed and blocked. Also how many players are online, whether the server is in online mode, your operating system and processor cores, and a random ID so one server is not counted twice.
 [*][B]Never sent:[/B] addresses, server names, player names, or anything from your records.
 [*][B]Kept private.[/B] Public numbers would help dupers pick unprotected servers.
 [*][B]Error reports[/B] are on by default too. When the plugin hits an error it sends the technical details, cleaned of passwords, tokens and ids first.
@@ -169,7 +169,7 @@ Turn statistics off with [ICODE]metrics.enabled: false[/ICODE].
 
 Turn error reporting off separately with [ICODE]metrics.error_reporting: false[/ICODE].
 
-Nothing is ever shared, sold, or made public.
+The numbers go through FastStats, a statistics service. They are never sold or made public.
 
 More info? [URL='https://esmp-fun.gitbook.io/plugins/better-anti-dupe/reference/settings']Read about it in the docs[/URL]
 [/SPOILER]

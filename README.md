@@ -75,7 +75,7 @@ The full list of checks and blocks is in the
 
 ## Privacy
 
-BetterAntiDupe reports anonymous usage statistics. The reason is practical: the
+BetterAntiDupe reports usage statistics through FastStats. The reason is practical: the
 plugin works quietly and the docs are thorough, so almost nobody opens a ticket -
 which leaves no way to know which Minecraft versions are actually running it.
 Knowing that is what makes it possible to fight duplication exploits for those
@@ -85,8 +85,16 @@ Sent: storage backend, which prevention toggles are on, tracked-material count,
 language, and whether shadow mode, auto-delete and tag hiding are enabled. Also
 sent, as running totals since the last report: detection counts grouped by check
 type, severity and item; items removed by enforcement, by item; and duper
-contraptions blocked by type - aggregate counts only. Never sent: IP addresses,
-server names, player names or UUIDs, coordinates, or ledger contents.
+contraptions blocked by type - aggregate counts only.
+
+FastStats adds some basics about the server: how many players are online,
+whether it runs in online mode, the server software, the Minecraft, Java and
+plugin versions, the operating system and the number of processor cores. It also
+sends a random ID made on your own server, so that one server is not counted
+twice.
+
+Never sent in the statistics: server addresses or names, player names or UUIDs,
+coordinates, or ledger contents.
 
 Turn statistics off with `metrics.enabled: false`.
 

@@ -131,7 +131,7 @@ project(":common") {
         "implementation"("org.json:json:20260814")
         // Update checking and verified install staging. Falls back to plain text without Adventure.
         "implementation"("com.github.ESMP-FUN.PluginPulse:pluginpulse-core:v0.13.0")
-        // Anonymous usage metrics and error reporting (both on by default, switchable in config.yml).
+        // Usage statistics and error reporting (both on by default, switchable in config.yml).
         "implementation"("dev.faststats.metrics:bukkit:0.33.0")
     }
 }

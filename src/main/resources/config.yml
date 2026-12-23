@@ -602,7 +602,7 @@ update:
   # How often to check for updates, in hours.
   check-interval-hours: 6
 
-# Anonymous usage statistics, sent through FastStats.
+# Usage statistics, sent through FastStats (a statistics service).
 #
 # Why: the plugin works quietly and the docs are thorough, so almost nobody
 # opens a ticket. That leaves no way to know which Minecraft versions are
@@ -614,8 +614,14 @@ update:
 #
 # Sent: which storage you use, which blocking toggles are on, how many items
 # you watch, your language, and whether shadow mode, auto-delete and tag
-# hiding are on. FastStats adds your server software, Minecraft version, Java
-# version and plugin version.
+# hiding are on.
+#
+# FastStats adds some basics about the server: how many players are online,
+# whether it checks Minecraft accounts (online mode), your server software, the
+# Minecraft, Java and plugin versions, your operating system and how many
+# processor cores it has. It also sends a random ID, so that one server is not
+# counted twice. The ID is made on your own server, says nothing about who you
+# are, and is kept in plugins/faststats/config.properties.
 #
 # Also sent, as plain running totals since the last report: how many times the
 # plugin flagged a suspect, grouped by the kind of check, how serious it was, and
@@ -624,8 +630,8 @@ update:
 # plugin is catching anything and which items dupers go for, and they carry no
 # player, location or server detail.
 #
-# Never sent: addresses, server names, player names, item data, or anything
-# else that could identify you or a player.
+# Never sent in the statistics: your server's address or name, player names, or
+# anything from the item records.
 metrics:
   # Set to false to send nothing at all.
   enabled: true

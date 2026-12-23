@@ -504,11 +504,13 @@ Restart the server after changing either setting.
 
 **Defaults:** `true` for both
 
-Anonymous statistics: which storage you use, which switches are on, your server software and versions, and plain counts of how many dupes were caught, removed and blocked, by item and type.
+Usage statistics, sent through FastStats: which storage you use, which switches are on, your language, how many items you watch, and plain counts of how many dupes were caught, removed and blocked, by item and type.
 
-**Never sent:** addresses, server names, player names, item data, or anything that could identify you or a player.
+FastStats adds how many players are online, whether the server checks Minecraft accounts (online mode), your server software, the Minecraft, Java and plugin versions, your operating system and its number of processor cores. It also sends a random ID made on your own server, so that one server is not counted twice.
 
-`error_reporting` sends error details when the plugin goes wrong, with anything resembling a password, token, id or home folder removed first. Set either to `false` to send nothing.
+**Never sent in the statistics:** your server's address or name, player names, or anything from the item records.
+
+`error_reporting` sends error details when the plugin goes wrong, with anything resembling a password, token, id or home folder removed first. Set `error_reporting` to `false` to stop only the error details, or `enabled` to `false` to send nothing at all.
 
 </details>
 

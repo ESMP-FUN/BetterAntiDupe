@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Level
 import java.util.logging.Logger
 
-/** Nothing sent identifies a server or a player: no IPs, names, UUIDs or item data. */
+/** Our metrics carry no names, addresses, player UUIDs or ledger data; FastStats adds a random server ID and the player count. */
 class MetricsService private constructor(
     private val context: FastStatsContext,
     private val errorTracker: ErrorTracker?,
@@ -66,7 +66,7 @@ class MetricsService private constructor(
         ): MetricsService? {
             val config = plugin.config
             if (!config.getBoolean("metrics.enabled", true)) {
-                plugin.logger.info("[Metrics] Anonymous usage metrics disabled in config.yml (metrics.enabled: false).")
+                plugin.logger.info("[Metrics] Usage statistics are off (metrics.enabled: false in config.yml).")
                 return null
             }
             // A /reload keeps this object and its counts; start each run from zero.
@@ -130,7 +130,7 @@ class MetricsService private constructor(
                     "error reporting is OFF"
                 }
                 plugin.logger.info(
-                    "[Metrics] Anonymous usage metrics enabled (turn off via metrics.enabled: false in config.yml); $reportingState."
+                    "[Metrics] Usage statistics are on (turn off via metrics.enabled: false in config.yml); $reportingState."
                 )
                 MetricsService(context, errorTracker, plugin.logger)
             } catch (e: Exception) {
