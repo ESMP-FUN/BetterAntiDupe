@@ -8,6 +8,9 @@ import com.esmpfun.antidupe.ledger.Severity
 import com.esmpfun.antidupe.platform.PlatformScheduler
 import org.bukkit.Location
 import org.bukkit.Material
+import org.bukkit.block.Block
+import org.bukkit.block.DoubleChest
+import org.bukkit.block.Jukebox
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.entity.Player
 import org.bukkit.inventory.meta.BlockStateMeta
@@ -15,12 +18,15 @@ import org.bukkit.entity.Item
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
+import org.bukkit.event.block.Action
+import org.bukkit.event.block.BlockBreakEvent
 import org.bukkit.event.block.BlockMultiPlaceEvent
 import org.bukkit.event.block.BlockPlaceEvent
 import org.bukkit.event.entity.EntityPickupItemEvent
 import org.bukkit.event.entity.ItemMergeEvent
 import org.bukkit.event.entity.ItemSpawnEvent
 import org.bukkit.event.inventory.InventoryPickupItemEvent
+import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.inventory.ItemStack
 import org.bukkit.plugin.Plugin
 import org.bukkit.util.BoundingBox
@@ -30,11 +36,11 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.logging.Logger
 
 /**
- * PaperMC/Paper#13586: a placement that overwrites a container (the last eye of ender fills
- * the portal middle) drops the container's contents, and a copy of the container itself, before
- * the place event fires. When any plugin cancels that event the container comes back: on Paper
- * still full, on Spigot empty. Either way one tick later the world is put back as it was: the
- * container holds its items and nothing extra lies on the ground.
+ * PaperMC/Paper#13586: a placement that overwrites other blocks (the last eye of ender fills
+ * the portal middle) drops each block, and what was inside it, before the place event fires.
+ * When any plugin cancels that event the blocks come back: containers on Paper still full, on
+ * Spigot empty. Either way one tick later the world is put back as it was: every block holds
+ * its items and nothing extra lies on the ground.
  *
  * PaperMC/Paper#13536 is the same leak for a hoe on rooted dirt: the hanging roots drop before
  * the event, the dirt comes back, and the roots stay on the ground, as often as the player clicks.
@@ -55,7 +61,16 @@ class RevertedPlacementGuard(
                 spot.world == origin.world && kotlin.math.abs(spot.x - origin.x) +
                     kotlin.math.abs(spot.y - origin.y) + kotlin.math.abs(spot.z - origin.z) <= 1
             } else spot == origin
+
+        /** Jukeboxes and lecterns let go of their item above themselves. */
+        fun matchesInsert(origin: SpotKey, at: Long, current: T): Boolean =
+            !roots && tick == at && stack == current && spot.world == origin.world &&
+                spot.x == origin.x && spot.z == origin.z && spot.y - origin.y in 0..INSERT_LIFT
     }
+
+    private fun belongs(spawn: Spawn<ItemStack>, origin: SpotKey, tick: Long, current: ItemStack, expected: Material): Boolean =
+        if (isInsert(expected, current.type)) spawn.matchesInsert(origin, tick, current)
+        else spawn.matches(origin, tick, current, expected == Material.ROOTED_DIRT)
 
     private val drops = ConcurrentHashMap<UUID, Spawn<ItemStack>>()
     private val spawnedEntities = ConcurrentHashMap<UUID, WeakReference<Item>>()
@@ -116,8 +131,8 @@ class RevertedPlacementGuard(
     private val eyeUsedAt = ConcurrentHashMap<UUID, Long>()
 
     @EventHandler(priority = EventPriority.LOWEST)
-    fun onEyeUse(event: org.bukkit.event.player.PlayerInteractEvent) {
-        if (event.action != org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK) return
+    fun onEyeUse(event: PlayerInteractEvent) {
+        if (event.action != Action.RIGHT_CLICK_BLOCK) return
         if (event.item?.type != Material.ENDER_EYE) return
         val block = event.clickedBlock ?: return
         if (block.type == Material.END_PORTAL_FRAME) eyeUsedAt[block.world.uid] = block.world.gameTime
@@ -137,7 +152,7 @@ class RevertedPlacementGuard(
         val origin = spotKey(spot)
         val tick = spot.world!!.gameTime
         val roots = expected == Material.ROOTED_DIRT
-        val candidates = drops.filterValues { it.matches(origin, tick, it.stack, roots) }
+        val candidates = drops.filterValues { belongs(it, origin, tick, it.stack, expected) }
         // Paper can fire BlockDestroyEvent before the actual spill. Observe only this
         // block during the rest of the tick, and still require a vanilla portal drop.
         if (candidates.isEmpty() && player != null) return
@@ -154,7 +169,7 @@ class RevertedPlacementGuard(
                 val blocks = mutableSetOf<UUID>()
                 val fresh = collectSpilledCandidates(block.world, box, trackedMap.keys).filter { item ->
                     val spawn = trackedMap[item.uniqueId] ?: return@filter false
-                    if (!item.isValid || !spawn.matches(origin, tick, item.itemStack, roots)) return@filter false
+                    if (!item.isValid || !belongs(spawn, origin, tick, item.itemStack, expected)) return@filter false
                     if (!drops.remove(item.uniqueId, spawn)) return@filter false
                     spawnedEntities.remove(item.uniqueId)
                     guarded.remove(item.uniqueId)
@@ -193,13 +208,34 @@ class RevertedPlacementGuard(
         }
     }
 
-    /** Blocks waiting to be checked against their spill; nothing may move items in or out until then. */
+    /** Blocks waiting to be checked against their spill; nobody may use, empty or break them until then. */
     private val frozen = ConcurrentHashMap<SpotKey, Long>()
 
     private fun isFrozen(inv: org.bukkit.inventory.Inventory): Boolean {
         if (frozen.isEmpty()) return false
+        // A double chest reports the middle of its two halves as its location.
+        val holder = inv.holder
+        if (holder is DoubleChest) {
+            return listOf(holder.leftSide, holder.rightSide).any { (it as? BlockInventoryHolder)?.block?.let(::isFrozen) == true }
+        }
         val loc = try { inv.location } catch (_: Exception) { null } ?: return false
         return loc.world != null && frozen.containsKey(spotKey(loc))
+    }
+
+    private fun isFrozen(block: Block): Boolean = frozen.isNotEmpty() && frozen.containsKey(spotKey(block.location))
+
+    internal fun freezeForTest(spot: SpotKey) { frozen[spot] = 0L }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    fun onFrozenBreak(event: BlockBreakEvent) {
+        if (isFrozen(event.block)) event.isCancelled = true
+    }
+
+    // Shelves, bookshelves, pots, jukeboxes and lecterns hand items over without a menu.
+    @EventHandler(priority = EventPriority.LOWEST)
+    fun onFrozenUse(event: PlayerInteractEvent) {
+        if (event.action != Action.RIGHT_CLICK_BLOCK) return
+        if (event.clickedBlock?.let(::isFrozen) == true) event.isCancelled = true
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -239,12 +275,39 @@ class RevertedPlacementGuard(
         for (state in replaced) scheduleRestore(event.player, state.location, state.type)
     }
 
-    private fun restore(player: Player?, spot: Location, fresh: MutableList<Item>, blocks: Set<UUID>) {
+    internal fun restore(player: Player?, spot: Location, fresh: MutableList<Item>, blocks: Set<UUID>) {
         val block = spot.block
-        val restored = block.state as? BlockInventoryHolder ?: return
-        val inventory = blockInventoryOf(restored)
+        val state = block.state
         var removed = 0
         var returned = 0
+
+        for (item in fresh.filter { isInsert(block.type, it.itemStack.type) }) {
+            fresh.remove(item)
+            val inside = (state as? BlockInventoryHolder)?.inventory?.getItem(0)
+            if (inside != null && !inside.type.isAir) {
+                if (!inside.isSimilar(item.itemStack)) continue
+                removed += item.itemStack.amount
+                item.remove()
+            } else if (state is Jukebox) {
+                state.setRecord(item.itemStack.clone())
+                if (!state.update(true, false)) continue
+                returned += item.itemStack.amount
+                item.remove()
+            }
+        }
+
+        // The block itself is back, so what breaking it dropped is extra: the block, or an ore's gems.
+        val holder = state as? BlockInventoryHolder
+        for (item in fresh.filter { it.uniqueId in blocks && (holder == null || it.itemStack.type != block.type) }) {
+            fresh.remove(item)
+            removed += item.itemStack.amount
+            item.remove()
+        }
+        if (holder == null) {
+            if (removed > 0) report(player, block.type, spot, removed, returned)
+            return
+        }
+        val inventory = blockInventoryOf(holder)
 
         // The dropped container item is a copy of the block that came back. On Spigot a shulker
         // box carries the contents inside it while the restored one is empty, so they move over.
@@ -256,6 +319,7 @@ class RevertedPlacementGuard(
             // A chest or barrel item carries no contents unless it was saved with some.
             val inner = (stack.itemMeta as? BlockStateMeta)?.takeIf { it.hasBlockState() }
                 ?.let { (it.blockState as? BlockInventoryHolder)?.inventory?.contents }
+                ?.takeIf { slots -> slots.any { it != null && !it.type.isAir } }
             if (inner != null && !compatibleContents(inventory.contents.toList(), inner.toList())) {
                 return@let
             }
@@ -329,7 +393,7 @@ class RevertedPlacementGuard(
             }
             logger.warning("[DuperPrevention] $lead would have copied a $blockName [reason=reverted_placement:$reason]" +
                 " at $where. $removed copied item(s) were removed, $returned item(s) went back inside, and the" +
-                " $blockName keeps its contents.")
+                " $blockName stays as it was.")
         }
         if (!alertThrottle.allow("$actorId|$chunk")) return
         alert(DupeAlert(
@@ -353,6 +417,13 @@ class RevertedPlacementGuard(
 
     companion object {
         private const val END_REBUILD_RADIUS = 64
+        private const val INSERT_LIFT = 2
+
+        internal fun isInsert(block: Material, item: Material): Boolean = when (block) {
+            Material.JUKEBOX -> item.name.startsWith("MUSIC_DISC_")
+            Material.LECTERN -> item == Material.WRITTEN_BOOK || item == Material.WRITABLE_BOOK
+            else -> false
+        }
 
         /** For a double chest, Chest.inventory returns both halves; blockInventory stays local. */
         internal fun blockInventoryOf(holder: BlockInventoryHolder): org.bukkit.inventory.Inventory =

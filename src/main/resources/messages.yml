@@ -75,7 +75,7 @@ alerts:
     edit: "edit a book or sign"
   # A plugin blocked a placement that had already spilled a chest's contents (the last eye of
   # ender over a chest in an end portal is the known case). Can happen to an innocent player.
-  reverted-placement: "A blocked placement at {where} would have copied a {material} and its contents ({count} copied item(s) removed, {returned} returned). The {material} keeps its contents."
+  reverted-placement: "A blocked placement at {where} would have copied a {material} and anything inside it ({count} copied item(s) removed, {returned} returned). The {material} stays as it was."
   reverted-placement-world: "A blocked world change at {where} (such as an Ender Dragon respawn) would have copied a {material} and its contents ({count} copied item(s) removed, {returned} returned). The {material} keeps its contents."
   disconnect-action: "Tried to {action} after leaving the server. Their game held the connection open past the save, which is how the bundle dupe works. The action was stopped."
   disconnect-actions:

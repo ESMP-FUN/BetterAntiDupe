@@ -194,7 +194,7 @@ Check their history (step 3) around the time of the alert, and if you run plugin
 
 <summary><strong>"A blocked placement ... would have copied" (REVERTED_PLACEMENT)</strong></summary>
 
-Another plugin blocked a placement, usually the last eye of ender in an end portal frame, after it had already spilled a chest's contents. The copies were removed and the chest kept its items, so nothing needs doing. An innocent player can trigger this, so it is only worth a look if the same player keeps doing it.
+Another plugin blocked a placement, usually the last eye of ender in an end portal frame, after the blocks in the middle had already dropped. The copies were removed and the blocks stayed as they were, with their contents, so nothing needs doing. An innocent player can trigger this, so it is only worth a look if the same player keeps doing it.
 
 </details>
 

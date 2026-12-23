@@ -609,6 +609,80 @@ class GuardListenersTest {
     }
 
     @Test
+    fun `blocks waiting to be put back cannot be broken, used or emptied`() {
+        val world = fakeWorld("world")
+        val guard = RevertedPlacementGuard(PlatformScheduler(fakePlugin(), FakeBackend()), CapturingLogger()) { }
+        guard.freezeForTest(RevertedPlacementGuard.SpotKey("world", 11, 64, 0))
+        fun blockAt(x: Int): Block = proxy { m, _ ->
+            when (m) {
+                "getLocation" -> Location(world, x.toDouble(), 64.0, 0.0)
+                "getType" -> Material.CHEST
+                "getWorld" -> world
+                else -> null
+            }
+        }
+        val player = fakePlayer(world = world)
+        for ((x, stopped) in listOf(11 to true, 10 to false)) {
+            assertEquals(stopped, BlockBreakEvent(blockAt(x), player).also(guard::onFrozenBreak).isCancelled)
+            val use = PlayerInteractEvent(player, Action.RIGHT_CLICK_BLOCK, null, blockAt(x), BlockFace.UP)
+            guard.onFrozenUse(use)
+            assertEquals(stopped, use.useInteractedBlock() == org.bukkit.event.Event.Result.DENY)
+        }
+
+        // The location of a double chest is the middle, here block 10; only its right half is waiting.
+        fun half(x: Int): Chest = proxy { m, _ -> if (m == "getBlock") blockAt(x) else null }
+        fun chestInventory(left: Int, right: Int): Inventory {
+            val holder = object : DoubleChest(proxy { _, _ -> null }) {
+                override fun getLeftSide(): InventoryHolder = half(left)
+                override fun getRightSide(): InventoryHolder = half(right)
+            }
+            return proxy { m, _ ->
+                when (m) {
+                    "getHolder" -> holder
+                    "getLocation" -> Location(world, (left + right) / 2.0, 64.0, 0.0)
+                    else -> null
+                }
+            }
+        }
+        val other: Inventory = proxy { m, _ -> if (m == "getLocation") Location(world, 50.0, 64.0, 0.0) else null }
+        fun moved(from: Inventory) = org.bukkit.event.inventory.InventoryMoveItemEvent(from, TestStack(Material.DIAMOND, 1), other, true)
+            .also(guard::onHopperMove).isCancelled
+        assertTrue(moved(chestInventory(10, 11)))
+        assertFalse(moved(chestInventory(9, 10)))
+    }
+
+    @Test
+    fun `a block that came back leaves no copy of itself on the ground`() {
+        val alerts = mutableListOf<DupeAlert>()
+        val guard = RevertedPlacementGuard(PlatformScheduler(fakePlugin(), FakeBackend()), CapturingLogger()) { alerts.add(it) }
+        val world = fakeWorld("world")
+        val block: Block = proxy { m, _ ->
+            when (m) {
+                "getType" -> Material.NETHERITE_BLOCK
+                "getState" -> proxy<BlockState> { _, _ -> null }
+                else -> null
+            }
+        }
+        val spot = object : Location(world, 5.0, 64.0, 5.0) { override fun getBlock() = block }
+        fun drop(gone: () -> Unit): Item {
+            val id = UUID.randomUUID()
+            return proxy { m, _ ->
+                when (m) {
+                    "getUniqueId" -> id
+                    "getItemStack" -> TestStack(Material.NETHERITE_BLOCK, 1)
+                    "remove" -> { gone(); null }
+                    else -> null
+                }
+            }
+        }
+        var removed = 0
+        val copy = drop { removed++ }
+        guard.restore(null, spot, mutableListOf(copy), setOf(copy.uniqueId))
+        assertEquals(1, removed)
+        assertEquals("1", alerts.single().placeholders["count"])
+    }
+
+    @Test
     fun `only item frames close a menu that has just opened`() {
         fun <T> fake(type: Class<T>): T =
             type.cast(java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, _, _ -> null })

@@ -109,6 +109,7 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **A typing mistake in `config.yml` or `materials.yml` is reported with its line number,** and the console says that the built-in defaults are used until it is fixed. The broken line itself is no longer printed, because it can hold a password.
 - **Chat and message formatting fixes.** Clickable hover text parses legacy and hex colours, style codes after translated item names keep the prior colour, console output shows item fallback names, and non-English defaults, unquoted scalar overrides, missing bundled translations, and `null` placeholder values behave cleanly.
 - **Rails that a piston knocks off a block** drop as an item again on Spigot, or on Paper with `allow-piston-duplication` on. The rail protection took them for a copy and removed them. Rail and carpet dupers are still stopped.
+- **Any block in the middle of an end portal can no longer be copied.** When a land claim or "the End is locked" plugin blocks the last eye of ender, the plugin used to remove only the copies of chests and other containers. A block of netherite, a jukebox's disc or a lectern's book still dropped a copy each time. Nobody can open, use or break those blocks while they are being put back, and both halves of a double chest are covered.
 
 ## [4.11.0] - 2026-12-21
 

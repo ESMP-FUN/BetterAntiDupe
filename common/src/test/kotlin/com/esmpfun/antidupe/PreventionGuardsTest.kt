@@ -89,6 +89,21 @@ class PreventionGuardsTest {
     }
 
     @Test
+    fun `a disc or book above its own block belongs to that block`() {
+        val spot = RevertedPlacementGuard.SpotKey("world", 10, 64, -5)
+        val disc = Pile("disc", 1)
+        val spawn = RevertedPlacementGuard.Spawn(spot.copy(y = 65), 42, disc, false)
+        assertFalse(spawn.matches(spot, 42, disc, false))
+        assertTrue(spawn.matchesInsert(spot, 42, disc))
+        assertFalse(spawn.matchesInsert(spot, 43, disc))
+        assertFalse(spawn.matchesInsert(spot.copy(x = 11), 42, disc))
+        assertFalse(spawn.matchesInsert(spot.copy(y = 66), 42, disc))
+        assertTrue(RevertedPlacementGuard.isInsert(org.bukkit.Material.JUKEBOX, org.bukkit.Material.MUSIC_DISC_CAT))
+        assertTrue(RevertedPlacementGuard.isInsert(org.bukkit.Material.LECTERN, org.bukkit.Material.WRITTEN_BOOK))
+        assertFalse(RevertedPlacementGuard.isInsert(org.bukkit.Material.CHEST, org.bukkit.Material.WRITTEN_BOOK))
+    }
+
+    @Test
     fun `hidden menu exemptions apply inside and outside grace`() {
         for (grace in listOf(true, false)) {
             var calls = 0

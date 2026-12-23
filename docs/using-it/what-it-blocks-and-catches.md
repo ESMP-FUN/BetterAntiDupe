@@ -88,11 +88,11 @@ Costs nothing for normal players. Anything in the first second after a menu open
 
 <details>
 
-<summary><strong>Chest copies from blocked placements</strong> (<code>prevent-reverted-placement-dupers</code>)</summary>
+<summary><strong>Block and chest copies from blocked placements</strong> (<code>prevent-reverted-placement-dupers</code>)</summary>
 
-When the last eye of ender goes into an end portal frame, the portal replaces whatever is in the middle. If a land claim, region or "the End is locked" plugin then blocks that placement, a chest or shulker box standing there comes back, and a copy of it also drops on the ground. Depending on the server, the copy can hold everything that was inside.
+When the last eye of ender goes into an end portal frame, the portal replaces whatever is in the middle. If a land claim, region or "the End is locked" plugin then blocks that placement, the blocks standing there come back, and a copy of each also drops on the ground: a block of netherite, a chest or shulker box with everything inside, the disc from a jukebox. The player gets the eye back, so it can be done again and again.
 
-The plugin puts it all back the moment it happens: the container keeps its items and nothing extra is left on the ground. Staff get a low-priority alert, because an innocent player can trigger it too.
+The plugin puts it all back the moment it happens: every block keeps its items and nothing extra is left on the ground. Until that is done, which takes less than a tenth of a second, nobody can open, use or break those blocks. Staff get a low-priority alert, because an innocent player can trigger it too.
 
 The same happens with a hoe on rooted dirt where the player may not build: the dirt comes back, but the hanging roots it dropped used to stay on the ground, once for every click. Those roots are removed as well.
 
