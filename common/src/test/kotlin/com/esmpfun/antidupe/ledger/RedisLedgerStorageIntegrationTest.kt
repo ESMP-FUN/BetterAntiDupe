@@ -81,6 +81,25 @@ class RedisLedgerStorageIntegrationTest {
     }
 
     @Test
+    fun `verifying a chain while another server writes to it does not report a break`() = runBlocking {
+        val writer = newStore()
+        val reader = newStore()
+        val player = UUID.randomUUID()
+        val writing = launch(Dispatchers.IO) {
+            repeat(300) { writer.appendBuilt(player, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata()) }
+        }
+        val checking = async(Dispatchers.IO) {
+            while (writing.isActive) {
+                val result = reader.verifyChainIntegrity(player)
+                if (!result.valid) return@async result.error
+            }
+            null
+        }
+        assertEquals(null, checking.await())
+        writing.join()
+    }
+
+    @Test
     fun `servers sharing Redis agree on one mark signing key`() = runBlocking {
         val a = newStore()
         val b = newStore()

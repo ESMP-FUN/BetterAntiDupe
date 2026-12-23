@@ -294,6 +294,8 @@ class PluginDeliveriesTest {
         )
         assertTrue(allowCfg.isCommandAllowed("/ah"))
         assertTrue(allowCfg.isCommandAllowed("shop"))
+        assertTrue(allowCfg.isCommandAllowed("/shopplugin:shop"))
+        assertFalse(PluginDeliveries.DeliveryConfig().isCommandAllowed("/minecraft:help"))
         assertFalse(allowCfg.isCommandAllowed("kit"))
         assertTrue(allowCfg.isPluginAllowed("zAuctionHouse"))
         assertFalse(allowCfg.isPluginAllowed("IgnoredPlugin"))

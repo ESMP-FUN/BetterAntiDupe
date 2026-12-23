@@ -310,14 +310,23 @@ class SetupController(
                 }
                 for ((path, value) in updates) plugin.config.set(path, value)
                 if (restartRequired && anyChanged) changedRestartOnly.add(actor.uniqueId)
-                onChanged()
-                refreshConfigSnapshot()
                 auditLines.forEach { plugin.logger.info(it) }
             } catch (e: Exception) {
                 plugin.logger.warning("[Setup] Could not save ${updates.joinToString { it.first }} to config.yml: ${e.message}")
                 onError()
                 return@Runnable
             }
+            try {
+                onChanged()
+            } catch (e: Exception) {
+                // Saved, but not in use yet, so the tour ends with the restart note.
+                changedRestartOnly.add(actor.uniqueId)
+                plugin.logger.warning(
+                    "[Setup] Saved to config.yml, but the plugin could not load its settings again: ${e.message}." +
+                        " Fix that, then restart the server."
+                )
+            }
+            refreshConfigSnapshot()
             onDone()
         }
         if (scheduler.isFolia) scheduler.runMain(work) else work.run()

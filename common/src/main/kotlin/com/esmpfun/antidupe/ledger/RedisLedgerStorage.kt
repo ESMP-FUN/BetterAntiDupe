@@ -30,7 +30,8 @@ class RedisLedgerStorage internal constructor(
     private val redis: RedisCoroutinesCommands<String, String>,
     logger: Logger,
     keyPrefix: String = "",
-    pubSubSync: Boolean = true
+    pubSubSync: Boolean = true,
+    database: Int = 0
 ) : LedgerStorage(logger) {
 
     override val backendName: String = "Redis"
@@ -39,7 +40,7 @@ class RedisLedgerStorage internal constructor(
     private val pfx: String = normalizePrefix(keyPrefix)
     @Volatile private var eventBusListener: EventBusListener? = null
     private val eventBus: RedisEventBus? = if (pubSubSync) {
-        RedisEventBus(pfx, instanceId, logger, connection, client) { eventBusListener }
+        RedisEventBus(pfx, instanceId, logger, connection, client, database) { eventBusListener }
     } else null
 
     private val keyEntry = "${pfx}ledger:entry:"
@@ -244,7 +245,7 @@ class RedisLedgerStorage internal constructor(
                             " never deletes ledger records or the shared mark-signing key when memory fills up."
                     )
                 }
-                return RedisLedgerStorage(client, connection, coroutines, logger, normalizedPrefix, pubSubSync)
+                return RedisLedgerStorage(client, connection, coroutines, logger, normalizedPrefix, pubSubSync, database)
             } catch (t: Throwable) {
                 runCatching { connection?.close() }
                 runCatching { client.shutdown(100, 500, TimeUnit.MILLISECONDS) }

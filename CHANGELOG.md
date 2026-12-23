@@ -82,6 +82,11 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **Items given by another plugin, restored or accepted by staff could cause a false alert** when the player also carried other items of the same kind. Those other items were marked as the player's own without being added to their record.
 - **`/adp ledger restore` with a full inventory** added the items that fell on the ground to the player's record twice, and could raise a false stored-items alert when they were picked up.
 - **A confirmed duper could lose that status on a network** when another server that did not know about it saved its own suspicion score. The status now stays until it ends or staff clear it.
+- **`hopper_tracking: OFF` did not turn hopper tracking off** unless `OFF` was written in quotes. Both ways work now.
+- **An elytra put on a player by a dispenser** could raise a false alert, because it was never added to that player's record.
+- **Taking items from a long row of powered shelves** could miss a shelf and raise a false alert.
+- **With `strip_all_custom_data` on, switching to Creative mode** could wipe other plugins' data from an item the player moved right after switching.
+- **`/adp ledger verify` on Redis** could report a broken history when an item moved at that same moment.
 - **`/adp reload` could lose alerts still waiting to be sent as a digest.** They are now sent first. `notifications.digest_window_seconds` also really accepts up to 3600 seconds, as documented, instead of stopping at 300.
 - **The message after a server crash** now shows the pause you set in `enforcement.after_crash_pause_minutes` instead of always saying 30 minutes.
 - **Old signing keys are now retired while the server runs** once `ownership.key_rotation_grace_days` has passed, not only after a restart.

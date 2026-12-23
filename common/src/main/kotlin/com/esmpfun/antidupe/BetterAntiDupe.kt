@@ -854,12 +854,9 @@ class BetterAntiDupe : JavaPlugin() {
 
     private fun parseHopperMode(): com.esmpfun.antidupe.ledger.LedgerEventHandler.HopperMode {
         val raw = config.getString("hopper_tracking", "LOG") ?: "LOG"
-        return try {
-            com.esmpfun.antidupe.ledger.LedgerEventHandler.HopperMode.valueOf(raw.uppercase())
-        } catch (e: IllegalArgumentException) {
-            logger.warning("Unknown hopper_tracking '$raw', using LOG. Valid: OFF, LOG, LOG_ENDPOINTS, BLOCK, BLOCK_SHULKERS")
-            com.esmpfun.antidupe.ledger.LedgerEventHandler.HopperMode.LOG
-        }
+        parseHopperMode(raw)?.let { return it }
+        logger.warning("Unknown hopper_tracking '$raw', using LOG. Valid: OFF, LOG, LOG_ENDPOINTS, BLOCK, BLOCK_SHULKERS")
+        return com.esmpfun.antidupe.ledger.LedgerEventHandler.HopperMode.LOG
     }
 
     private fun alertOnLeavingCreative(): Boolean =
@@ -1068,6 +1065,10 @@ class BetterAntiDupe : JavaPlugin() {
                 fun onGameMode(event: org.bukkit.event.player.PlayerGameModeChangeEvent) {
                     stripper.setCreative(event.player, event.newGameMode == org.bukkit.GameMode.CREATIVE)
                     stripper.setExempt(event.player, event.player.hasPermission("antidupe.tag.view"))
+                    // The client still holds the stripped copies, and in creative it sends those back.
+                    if (stripAll) scheduler.runForEntityLater(event.player, 1L, Runnable {
+                        if (event.player.isOnline) event.player.updateInventory()
+                    })
                 }
 
                 @org.bukkit.event.EventHandler

@@ -19,12 +19,15 @@ internal class RedisEventBus(
     private val logger: Logger,
     private val publisher: StatefulRedisConnection<String, String>,
     client: RedisClient? = null,
+    database: Int = 0,
     private val onListener: () -> EventBusListener? = { null }
 ) : AutoCloseable {
 
-    val channelAlerts = "${prefix}ledger:events:alerts"
-    val channelSuspicion = "${prefix}ledger:events:suspicion"
-    val channelKeyring = "${prefix}ledger:events:keyring"
+    // Redis channels are shared by every numbered database, so the number has to be in the name.
+    private val channelBase = "${prefix}ledger:events:db$database"
+    val channelAlerts = "$channelBase:alerts"
+    val channelSuspicion = "$channelBase:suspicion"
+    val channelKeyring = "$channelBase:keyring"
 
     private var pubSubConn: StatefulRedisPubSubConnection<String, String>? = null
 

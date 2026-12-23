@@ -28,6 +28,7 @@ import org.bukkit.event.entity.EntityPickupItemEvent
 import org.bukkit.entity.Projectile
 import org.bukkit.entity.TNTPrimed
 import org.bukkit.event.block.Action
+import org.bukkit.event.block.BlockDispenseArmorEvent
 import org.bukkit.event.block.BlockDropItemEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
@@ -641,6 +642,33 @@ class LedgerHandlersTest {
             val match = h.core.dropRegistry.matchPickup(Material.NETHERITE_INGOT, 1, h.loc)
             assertNotNull(match)
             assertEquals(0, match.excess)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `an item a dispenser puts on a player goes on their record`() = runBlocking {
+        val h = Harness(tracked = setOf(Material.ELYTRA))
+        try {
+            val alice = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            val elytra = FakeStack(Material.ELYTRA, 1).also { h.ownership.setOwner(it, alice) }
+            h.storage.adjustWorldStock(alice, Material.ELYTRA, 1)
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            val block = proxy<Block> { m, _ ->
+                when (m) {
+                    "getLocation" -> h.loc
+                    "getType" -> Material.DISPENSER
+                    else -> null
+                }
+            }
+            h.worldAndEntity.onBlockDispense(BlockDispenseArmorEvent(block, elytra, player))
+            slots[38] = elytra
+            h.backend.runAllLater()
+            assertEquals(1, h.storage.getBalance(alice, Material.ELYTRA))
+            assertEquals(0, h.storage.adjustWorldStock(alice, Material.ELYTRA, 0))
+            assertTrue(h.deficits.isEmpty())
         } finally {
             h.close()
         }

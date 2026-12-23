@@ -58,17 +58,32 @@ class SuspicionManager(
 
     private val scores = ConcurrentHashMap<UUID, Score>()
 
+    /** The database [confirmedFile] is only a copy of; null while the file still has to be imported. */
+    @Volatile private var copyOf: String? = null
+
     init {
         val file = confirmedFile
         if (file != null && file.isFile) {
-            runCatching { file.readLines() }.getOrDefault(emptyList())
+            val lines = runCatching { file.readLines() }.getOrDefault(emptyList())
+            copyOf = lines.firstOrNull { it.startsWith(COPY_HEADER) }?.removePrefix(COPY_HEADER)?.trim()
+            lines
                 .mapNotNull { runCatching { UUID.fromString(it.trim()) }.getOrNull() }
                 .forEach { scores[it] = Score(confirmed = true) }
         }
     }
 
-    /** Loads persisted records from storage, expires stale verdicts, and migrates legacy file entries. */
-    fun hydrate(records: Collection<SuspicionRecord>, now: Long = System.currentTimeMillis()): List<SuspicionRecord> {
+    /**
+     * Loads persisted records from storage, expires stale verdicts, and returns file entries that
+     * [database] does not have yet. Call [importFinished] once those are saved. A null [database]
+     * keeps nothing itself, so the file stays the record.
+     */
+    fun hydrate(
+        records: Collection<SuspicionRecord>,
+        now: Long = System.currentTimeMillis(),
+        database: String? = null
+    ): List<SuspicionRecord> {
+        val alreadyImported = database != null && copyOf == database
+        if (!alreadyImported) copyOf = null
         val toMigrate = ArrayList<SuspicionRecord>()
         val existingIds = HashSet<UUID>()
         for (rec in records) {
@@ -96,16 +111,27 @@ class SuspicionManager(
                 else onFade?.invoke(rec.playerId)
             }
         }
-        // Migrate any UUIDs loaded from legacy confirmed-dupers.txt that are absent from storage.
         for ((id, s) in scores) {
-            if (s.confirmed && id !in existingIds) {
+            if (!s.confirmed || id in existingIds) continue
+            if (!alreadyImported) {
                 toMigrate.add(s.toRecord(id))
+            } else if (s.confirmedAt == 0L) {
+                // Cleared or ended on another server while this one was off.
+                scores.remove(id, s)
             }
         }
-        if (records.isNotEmpty() || toMigrate.isNotEmpty()) {
+        if (toMigrate.isEmpty() && database != null) {
+            importFinished(database)
+        } else if (records.isNotEmpty() || toMigrate.isNotEmpty()) {
             runCatching { saveConfirmed() }
         }
         return toMigrate
+    }
+
+    /** From here on the file is only a copy, so a verdict missing from [database] stays gone. */
+    fun importFinished(database: String) {
+        copyOf = database
+        runCatching { saveConfirmed() }
     }
 
     fun recordOf(player: UUID, now: Long = System.currentTimeMillis()): SuspicionRecord? {
@@ -162,7 +188,8 @@ class SuspicionManager(
         val ids = scores.filterValues { it.confirmed }.keys.map { it.toString() }.sorted()
         file.parentFile?.mkdirs()
         val tmp = java.io.File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(ids.joinToString("\n", postfix = if (ids.isEmpty()) "" else "\n"))
+        val lines = listOfNotNull(copyOf?.let { "$COPY_HEADER $it" }) + ids
+        tmp.writeText(lines.joinToString("") { "$it\n" })
         try {
             Files.move(
                 tmp.toPath(), file.toPath(),
@@ -174,6 +201,7 @@ class SuspicionManager(
     }
 
     companion object {
+        private const val COPY_HEADER = "# Copy of the confirmed dupers kept in"
         const val DETERMINISTIC_FLOOR_BUMP = 25.0
         const val CONFIRM_FLOOR = 90.0
         const val HEAT_PER_SIGNAL = 1.0

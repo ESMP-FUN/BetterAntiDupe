@@ -98,6 +98,28 @@ class SetupControllerAndCatalogTest {
         } as org.bukkit.entity.Player
 
     @Test
+    fun `a failed reload after saving is not reported as a failed save`(@TempDir tempDir: Path) {
+        val dir = tempDir.toFile()
+        val logger = Logger.getAnonymousLogger().apply { useParentHandlers = false }
+        val plugin = stubPlugin(dir, logger)
+        val configFile = File(dir, "config.yml").apply { writeText("shadow_mode: true\n") }
+        val controller = SetupController(
+            plugin, PlatformScheduler(plugin, InlineBackend(), logger), SetupState(dir, logger),
+            onChanged = { error("materials.yml is broken") }
+        )
+        val actor = fakePlayer(UUID.randomUUID())
+        val watchOnly = SetupCatalog.steps.first { it.id == "watch-only" } as SetupStep.Toggle
+
+        var done = false
+        var failed = false
+        controller.applyToggle(actor, watchOnly, false, onError = { failed = true }) { done = true }
+        assertTrue(done)
+        assertFalse(failed)
+        assertTrue(controller.needsRestart(actor.uniqueId))
+        assertFalse(YamlConfiguration.loadConfiguration(configFile).getBoolean("shadow_mode"))
+    }
+
+    @Test
     fun `apply preserves manual disk edits and comments, logs audit line, and refuses malformed config`(@TempDir tempDir: Path) {
         val dir = tempDir.toFile()
         val auditLines = mutableListOf<String>()

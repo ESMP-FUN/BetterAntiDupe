@@ -1,5 +1,6 @@
 package com.esmpfun.antidupe
 
+import com.esmpfun.antidupe.ledger.LedgerEventHandler
 import org.bukkit.Material
 import org.bukkit.configuration.InvalidConfigurationException
 import org.bukkit.configuration.ConfigurationSection
@@ -34,6 +35,13 @@ private val VALID_UPDATE_MODES = setOf("off", "check-only", "notify", "download"
 private val VALID_DELIVERY_COMMAND_MODES = setOf("ALLOWLIST", "DENYLIST", "ALL")
 private val VALID_ESCALATION_ACTIONS = setOf("ALERT", "QUARANTINE", "QUARANTINE_AND_COMMAND")
 internal val VALID_ENFORCEMENT_SIGNALS = setOf("entity-dupe", "balance-discrepancy", "drop-excess")
+
+/** Null when unknown. YAML reads an unquoted OFF as false. */
+internal fun parseHopperMode(raw: String): LedgerEventHandler.HopperMode? {
+    val name = raw.trim().uppercase()
+    if (name == "FALSE") return LedgerEventHandler.HopperMode.OFF
+    return LedgerEventHandler.HopperMode.entries.firstOrNull { it.name == name }
+}
 
 internal data class MaterialParseResult(
     val material: Material?,

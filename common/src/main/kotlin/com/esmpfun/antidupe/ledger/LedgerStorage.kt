@@ -515,15 +515,18 @@ abstract class LedgerStorage protected constructor(protected val logger: Logger)
      * legacy global-chain prevHashes are skipped.
      */
     open suspend fun verifyChainIntegrity(player: UUID): IntegrityResult {
+        val tip = readPlayerTip(player)
         val read = readChainForVerification(player)
         val verifier = StreamingChainVerifier()
         if (read.missingEntryIdAfterReset != null) {
             verifier.acceptMissing(read.missingEntryIdAfterReset)
             return verifier.finish(null)
         }
-        val tip = readPlayerTip(player)
+        // Entries written after the tip was read would look like a broken end of the chain.
+        val writtenMeanwhile = tip != null && readPlayerTip(player)?.lastHash != tip.lastHash
         for (entry in read.entries) {
             verifier.accept(entry)
+            if (writtenMeanwhile && entry.hash == tip?.lastHash) break
         }
         return verifier.finish(tip)
     }

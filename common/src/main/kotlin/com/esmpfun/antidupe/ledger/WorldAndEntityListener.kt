@@ -22,6 +22,7 @@ import org.bukkit.event.Listener
 import org.bukkit.event.block.Action
 import org.bukkit.event.block.BlockBreakEvent
 import org.bukkit.event.block.BlockCookEvent
+import org.bukkit.event.block.BlockDispenseArmorEvent
 import org.bukkit.event.block.BlockDispenseEvent
 import org.bukkit.event.block.BlockExplodeEvent
 import org.bukkit.event.block.BlockPistonExtendEvent
@@ -388,18 +389,15 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
             val facing = (blockData as? Directional)?.facing
             val sideways = if (powered && facing != null) ShelfLinkage.sidewaysFaces(facing) else null
             if (sideways != null) {
-                var linked = 0
                 for (face in listOf(sideways.first, sideways.second)) {
                     var current = block
                     for (step in 1..2) {
-                        if (linked >= 2) break
                         current = current.getRelative(face)
                         if (!current.type.name.endsWith("_SHELF")) break
                         val neighborData = current.blockData
                         if ((neighborData as? Powerable)?.isPowered != true) break
                         if ((neighborData as? Directional)?.facing != facing) break
                         (current.state as? InventoryHolder)?.inventory?.contents?.forEach { consider(it, true) }
-                        linked++
                     }
                 }
             }
@@ -682,6 +680,18 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onBlockDispense(event: BlockDispenseEvent) {
         val item = event.item
+        if (event is BlockDispenseArmorEvent) {
+            // Goes straight onto the wearer, so nothing drops.
+            val player = event.targetEntity as? Player ?: return
+            if (core.shouldSkip(player)) return
+            val materials = HashSet<Material>()
+            val ceiling = HashMap<Material, Int>()
+            core.considerTracked(core.singleCopy(item), ceiling, materials)
+            if (materials.isNotEmpty()) {
+                core.scheduleSideDiff(player, materials, event.block.type.name, event.block.location, ceiling, isEntity = false)
+            }
+            return
+        }
         val facing = (event.block.blockData as? Directional)?.facing
         val targetBlock = facing?.let { event.block.getRelative(it) }
         if (item.type.name.endsWith("SHULKER_BOX") && targetBlock != null && core.worldStock != null) {

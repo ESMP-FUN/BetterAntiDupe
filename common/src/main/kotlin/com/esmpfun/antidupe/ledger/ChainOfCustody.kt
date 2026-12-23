@@ -153,7 +153,12 @@ class ChainOfCustody private constructor(
                 verdictTtlDays = verdictTtlDays,
                 onPersist = { record ->
                     scope.launch {
-                        runCatching { ledgerStorage.saveSuspicionRecord(record) }
+                        runCatching { ledgerStorage.saveSuspicionRecord(record) }.onFailure {
+                            if (record.confirmed) logger.warning(
+                                "[CoC] Could not save the confirmed duper ${record.playerId}: ${it.message}." +
+                                    " Confirm them again once the database works."
+                            )
+                        }
                         runCatching { ledgerStorage.publishSuspicionEvent(record, record.playerId) }
                     }
                 },
@@ -310,10 +315,10 @@ class ChainOfCustody private constructor(
         migrateLegacyChains()
         runCatching {
             val storedRecords = ledgerStorage.loadAllSuspicionRecords()
-            val migrated = suspicionManager.hydrate(storedRecords)
-            for (rec in migrated) {
-                runCatching { ledgerStorage.saveSuspicionRecord(rec) }
-            }
+            val database = ledgerStorage.backendName.takeIf { ledgerStorage !is MemoryLedgerStorage }
+            val migrated = suspicionManager.hydrate(storedRecords, database = database)
+            for (rec in migrated) ledgerStorage.saveSuspicionRecord(rec)
+            if (database != null && migrated.isNotEmpty()) suspicionManager.importFinished(database)
         }.onFailure {
             logger.warning("[CoC] Could not load saved suspicion records: ${it.message}")
         }

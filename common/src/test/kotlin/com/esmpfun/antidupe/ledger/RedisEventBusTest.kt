@@ -49,6 +49,11 @@ class RedisEventBusTest {
             placeholders = mapOf("excess" to "5")
         )
 
+        // Another network on the same Redis server but a different database.
+        val other = RedisEventBus("adp:", "node-c", logger, conn, client = null, database = 2)
+        bus.handleIncoming(other.channelAlerts, RedisEventBus.encodeAlert("node-c", alert))
+        assertNull(receivedAlert)
+
         // Self-echo from node-a is ignored.
         bus.handleIncoming(bus.channelAlerts, RedisEventBus.encodeAlert("node-a", alert))
         assertNull(receivedAlert)

@@ -129,6 +129,52 @@ class SuspicionManagerTest {
     }
 
     @Test
+    fun `a verdict cleared on another server while this one was off stays cleared`() {
+        val file = java.io.File.createTempFile("confirmed", ".txt")
+        try {
+            val id = UUID.randomUUID()
+            file.writeText("$id\n")
+            val first = SuspicionManager(confirmedFile = file)
+            assertEquals(listOf(id), first.hydrate(emptyList(), database = "Redis").map { it.playerId })
+
+            val saveFailed = SuspicionManager(confirmedFile = file)
+            assertEquals(1, saveFailed.hydrate(emptyList(), database = "Redis").size, "import runs again until it is saved")
+            saveFailed.importFinished("Redis")
+
+            val loadFailed = SuspicionManager(confirmedFile = file)
+            loadFailed.confirm(id, "Mod", "again")
+
+            val restarted = SuspicionManager(confirmedFile = file)
+            assertTrue(restarted.hydrate(emptyList(), database = "Redis").isEmpty())
+            assertEquals(0.0, restarted.suspicion(id))
+            assertTrue(id.toString() !in file.readText())
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `the file is imported again after a move to another database and kept for memory storage`() {
+        val file = java.io.File.createTempFile("confirmed", ".txt")
+        try {
+            val id = UUID.randomUUID()
+            file.writeText("$id\n")
+            SuspicionManager(confirmedFile = file).apply {
+                hydrate(emptyList(), database = "SQLite")
+                importFinished("SQLite")
+            }
+            assertEquals(1, SuspicionManager(confirmedFile = file).hydrate(emptyList(), database = "Redis").size)
+            repeat(2) {
+                val memory = SuspicionManager(confirmedFile = file)
+                memory.hydrate(emptyList(), database = null)
+                assertEquals(SuspicionManager.CONFIRM_FLOOR, memory.suspicion(id))
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun `an ended verdict does not come back as a permanent one`() {
         val file = java.io.File.createTempFile("confirmed", ".txt")
         try {

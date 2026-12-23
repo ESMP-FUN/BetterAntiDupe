@@ -67,7 +67,9 @@ class PluginDeliveries(
         private val normalizedIgnored = ignoredPlugins.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
 
         fun isCommandAllowed(rawLabel: String): Boolean {
-            val label = rawLabel.trim().removePrefix("/").lowercase()
+            val typed = rawLabel.trim().removePrefix("/").lowercase()
+            // "/essentials:kit" runs the same command as "/kit".
+            val label = if (typed in normalizedCommands) typed else typed.substringAfter(':')
             if (label.isEmpty()) return false
             return when (commandMode) {
                 CommandMode.ALL -> true

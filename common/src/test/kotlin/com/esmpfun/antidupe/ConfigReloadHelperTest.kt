@@ -1,5 +1,6 @@
 package com.esmpfun.antidupe
 
+import com.esmpfun.antidupe.ledger.LedgerEventHandler
 import org.bukkit.configuration.InvalidConfigurationException
 import org.bukkit.configuration.file.YamlConfiguration
 import org.junit.jupiter.api.io.TempDir
@@ -65,6 +66,16 @@ class ConfigReloadHelperTest {
 
         val revertedDiff = snapshot.diff(boot, "tracked_materials:\n  - BEACON\ntmar_limits:\n  BEACON: 99\n")
         assertEquals(emptyList(), revertedDiff)
+    }
+
+    @Test
+    fun `hopper_tracking OFF works with and without quotes`() {
+        fun mode(line: String) =
+            parseHopperMode(YamlConfiguration().apply { loadFromString(line) }.getString("hopper_tracking")!!)
+        assertEquals(LedgerEventHandler.HopperMode.OFF, mode("hopper_tracking: OFF"))
+        assertEquals(LedgerEventHandler.HopperMode.OFF, mode("hopper_tracking: 'off'"))
+        assertEquals(LedgerEventHandler.HopperMode.LOG_ENDPOINTS, mode("hopper_tracking: log_endpoints"))
+        assertEquals(null, mode("hopper_tracking: nonsense"))
     }
 
     @Test
