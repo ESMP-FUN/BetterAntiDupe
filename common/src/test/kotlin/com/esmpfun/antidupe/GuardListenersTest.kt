@@ -631,4 +631,47 @@ class GuardListenersTest {
         teleport(fakePlayer(world = world, topType = InventoryType.CHEST, topLocation = here, onClose = { closed++ }))
         assertEquals(1, closed)
     }
+
+    @Test
+    fun `only the copy of a rail or carpet a piston carries off is removed`() {
+        // Rails need the server's block tags, so carpets stand in for both.
+        val listener = DuperPreventionListener(false, true, true, true, true, PlatformScheduler(fakePlugin(), FakeBackend()), CapturingLogger())
+        var tick = 100L
+        val world = proxy<World> { m, _ -> when (m) { "getName" -> "world"; "getGameTime" -> tick; else -> null } }
+        fun block(type: Material, x: Int, y: Int, z: Int): Block = proxy { m, _ ->
+            when (m) {
+                "getType" -> type
+                "getWorld" -> world
+                "getX" -> x
+                "getY" -> y
+                "getZ" -> z
+                "getLocation" -> Location(world, x.toDouble(), y.toDouble(), z.toDouble())
+                else -> null
+            }
+        }
+        val located = proxy<World> { m, a ->
+            when (m) {
+                "getBlockAt" -> { val at = a[0] as Location; block(Material.AIR, at.blockX, at.blockY, at.blockZ) }
+                "getName" -> "world"
+                else -> null
+            }
+        }
+        fun dropped(type: Material, x: Double, y: Double, z: Double): Boolean {
+            val at = Location(located, x, y, z)
+            val item = proxy<org.bukkit.entity.Item> { m, _ ->
+                when (m) { "getItemStack" -> TestStack(type); "getLocation" -> at; else -> null }
+            }
+            return !org.bukkit.event.entity.ItemSpawnEvent(item).also { listener.onItemSpawn(it) }.isCancelled
+        }
+        val piston = block(Material.STICKY_PISTON, 0, 64, 0)
+        val moved = listOf(block(Material.SLIME_BLOCK, 1, 64, 0), block(Material.WHITE_CARPET, 1, 64, 1), block(Material.STONE, 2, 64, 0))
+        listener.onPistonExtendDone(BlockPistonExtendEvent(piston, moved, BlockFace.EAST))
+
+        assertFalse(dropped(Material.WHITE_CARPET, 1.4, 64.3, 1.6))
+        // Stood on the moved stone without being moved itself, and landed at the far end.
+        assertTrue(dropped(Material.WHITE_CARPET, 2.5, 65.3, 0.5))
+        assertTrue(dropped(Material.WHITE_CARPET, 2.5, 64.3, 1.5))
+        tick++
+        assertTrue(dropped(Material.WHITE_CARPET, 1.4, 64.3, 1.6))
+    }
 }

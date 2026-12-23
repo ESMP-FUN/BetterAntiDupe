@@ -108,6 +108,7 @@ All notable changes to BetterAntiDupe will be documented in this file.
 - **An alert that another plugin cancels no longer makes the player more suspicious.**
 - **A typing mistake in `config.yml` or `materials.yml` is reported with its line number,** and the console says that the built-in defaults are used until it is fixed. The broken line itself is no longer printed, because it can hold a password.
 - **Chat and message formatting fixes.** Clickable hover text parses legacy and hex colours, style codes after translated item names keep the prior colour, console output shows item fallback names, and non-English defaults, unquoted scalar overrides, missing bundled translations, and `null` placeholder values behave cleanly.
+- **Rails that a piston knocks off a block** drop as an item again on Spigot, or on Paper with `allow-piston-duplication` on. The rail protection took them for a copy and removed them. Rail and carpet dupers are still stopped.
 
 ## [4.11.0] - 2026-12-21
 

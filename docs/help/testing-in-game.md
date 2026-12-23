@@ -56,12 +56,12 @@ These change the world, so use a test world or a spot nobody will miss. Each blo
 <summary>Rail and carpet dupers</summary>
 
 1. Place a piston facing sideways, with any solid block in front of it.
-2. Put a carpet on top of that block.
+2. Put a rail on top of that block.
 3. Power the piston with a lever.
 
-The piston moves and the carpet pops off as one carpet, never two. A rail in place of the carpet works the same way.
+The piston moves and the rail pops off as one rail, never two and never none.
 
-On Paper and Folia, no `[DuperPrevention]` line appears for this one, because the server itself already stops the copy. The plugin only steps in on Spigot, or when `allow-piston-duplication` is `true` in `config/paper-global.yml`. Use the TNT test to see the line.
+No `[DuperPrevention]` line appears for this one, because nothing is copied. The line shows up when a real rail or carpet duper runs on Spigot, or on Paper with `allow-piston-duplication` set to `true` in `config/paper-global.yml`. Use the TNT test to see the line.
 
 </details>
 

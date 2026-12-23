@@ -129,49 +129,29 @@ class DuperPreventionListener(
 
     private fun isCarpet(m: Material) = m.name.endsWith("_CARPET")
 
-    private fun isSlimeLike(m: Material) = m == Material.SLIME_BLOCK || m == Material.HONEY_BLOCK
-
     private fun railCarpetVector(type: Material): BlockVector? = when {
         preventRail && Tag.RAILS.isTagged(type) -> BlockVector.RAIL
         preventCarpet && isCarpet(type) -> BlockVector.CARPET
         else -> null
     }
 
-    // Beyond the "on top" case checked for every block: in the observer-driven slime-drag duper
-    // the carpet sits beside or beneath the slime column, never on a pushed block.
-    private val slimeDragFaces = arrayOf(
-        BlockFace.DOWN, BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST
-    )
+    private data class DropMark(val gameTime: Long, val staleAt: Long)
 
-    // Positions where a piston just moved a rail or carpet, and the moment that mark expires.
-    // The duplicate item appears a couple of ticks after the piston event, once the moving block
-    // finishes and the game destroys what could not survive the trip.
-    private val dropSuppressUntil = ConcurrentHashMap<String, Long>()
+    // Where a rail or carpet stood when a piston picked it up. The piston has already noted the
+    // block as moving, so an item popping out of that spot in the same tick is the copy. One that
+    // lost its support without being moved, or that breaks where it lands, drops only once.
+    private val movingFrom = ConcurrentHashMap<String, DropMark>()
 
     private fun keyOf(world: String, x: Int, y: Int, z: Int) = "$world|$x|$y|$z"
 
-    private inline fun forEachFragile(moved: List<Block>, vector: (Material) -> BlockVector?, action: (Block) -> Unit) {
-        for (block in moved) {
-            val above = block.getRelative(BlockFace.UP)
-            if (vector(above.type) != null) action(above)
-            if (isSlimeLike(block.type)) {
-                for (face in slimeDragFaces) {
-                    val neighbor = block.getRelative(face)
-                    if (vector(neighbor.type) != null) action(neighbor)
-                }
-            }
-        }
-    }
-
-    private fun markDrops(moved: List<Block>, headBlock: Block?) {
-        val vector = ::railCarpetVector
+    private fun markMoved(moved: List<Block>) {
         if (!pistonDuping || (!preventRail && !preventCarpet)) return
         val now = System.currentTimeMillis()
-        if (dropSuppressUntil.size > 512) dropSuppressUntil.values.removeIf { it < now }
-        val expiry = now + 500
-        fun mark(b: Block) { dropSuppressUntil[keyOf(b.world.name, b.x, b.y, b.z)] = expiry }
-        forEachFragile(moved, vector) { mark(it) }
-        if (headBlock != null && vector(headBlock.type) != null) mark(headBlock)
+        if (movingFrom.size > 512) movingFrom.values.removeIf { it.staleAt < now }
+        for (block in moved) {
+            if (railCarpetVector(block.type) == null) continue
+            movingFrom[keyOf(block.world.name, block.x, block.y, block.z)] = DropMark(block.world.gameTime, now + 1000)
+        }
     }
 
     private fun dupeVector(moved: List<Block>): Pair<BlockVector, Block>? {
@@ -180,28 +160,20 @@ class DuperPreventionListener(
         return BlockVector.TNT to tnt
     }
 
-    /**
-     * Deletes the duplicate rail or carpet on its way out of a piston that was deliberately left
-     * running. Only fires while a mark from that piston is still fresh, so breaking a rail by
-     * hand is untouched.
-     */
+    /** Deletes the copy of a rail or carpet that a piston is carrying off at this very moment. */
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     fun onItemSpawn(event: ItemSpawnEvent) {
-        if (dropSuppressUntil.isEmpty()) return
+        if (movingFrom.isEmpty()) return
         // Something a player threw is not a piston pop.
         if (event.entity.thrower != null) return
         val type = event.entity.itemStack.type
         val vector = railCarpetVector(type) ?: return
         val block = event.location.block
-        val now = System.currentTimeMillis()
-        for (dx in -1..1) for (dy in -1..1) for (dz in -1..1) {
-            val until = dropSuppressUntil[keyOf(block.world.name, block.x + dx, block.y + dy, block.z + dz)]
-            if (until == null || until < now) continue
-            if (ApiEvents.stepAside(vector.protection, null, event.location, type, "duplicated-drop")) return
-            event.isCancelled = true
-            logBlocked(vector, block, "Removed duplicated drop")
-            return
-        }
+        val mark = movingFrom[keyOf(block.world.name, block.x, block.y, block.z)] ?: return
+        if (mark.gameTime != block.world.gameTime) return
+        if (ApiEvents.stepAside(vector.protection, null, event.location, type, "duplicated-drop")) return
+        event.isCancelled = true
+        logBlocked(vector, block, "Removed duplicated drop")
     }
 
     // LOWEST so the cancellation is visible to every other plugin's handler.
@@ -250,18 +222,12 @@ class DuperPreventionListener(
     // Marked only once the move really happens, so a piston another plugin stopped leaves no mark.
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPistonExtendDone(event: BlockPistonExtendEvent) {
-        markDrops(event.blocks, null)
+        markMoved(event.blocks)
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPistonRetractDone(event: BlockPistonRetractEvent) {
-        // Rail or carpet on the piston arm: it sits on the head block, which never appears in
-        // event.blocks, and a plain retract moves nothing at all, yet pulling the arm back is
-        // exactly what dislodges and dupes it.
-        // getDirection() is the pull direction while a sticky piston drags a block, which points
-        // away from the head, so the head is found from the way the piston faces.
-        val facing = (event.block.blockData as? org.bukkit.block.data.Directional)?.facing ?: event.direction
-        markDrops(event.blocks, event.block.getRelative(facing).getRelative(BlockFace.UP))
+        markMoved(event.blocks)
     }
 
     /**
