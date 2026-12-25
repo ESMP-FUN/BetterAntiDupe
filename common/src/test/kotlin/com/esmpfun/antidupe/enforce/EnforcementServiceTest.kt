@@ -146,6 +146,8 @@ class EnforcementServiceTest {
     }
 
     private class ImmediateBackend(var retireEntity: Boolean = false) : PlatformScheduler.Backend {
+        /** When set, entity tasks wait here instead of running. */
+        @Volatile var heldTasks: CopyOnWriteArrayList<Runnable>? = null
         override val isFolia: Boolean = false
         override val platformName: String = "Paper"
         override fun ownsMainThread(): Boolean = true
@@ -154,6 +156,7 @@ class EnforcementServiceTest {
         override fun scheduleMain(plugin: Plugin, task: Runnable) = task.run()
         override fun scheduleEntity(plugin: Plugin, entity: Entity, task: Runnable, onRetired: Runnable?): Boolean {
             if (retireEntity) return false
+            heldTasks?.let { return it.add(task) }
             task.run()
             return true
         }
@@ -175,7 +178,8 @@ class EnforcementServiceTest {
             notifyPlayer = false
         ),
         var onlinePlayer: Player? = null,
-        val backend: ImmediateBackend = ImmediateBackend()
+        val backend: ImmediateBackend = ImmediateBackend(),
+        backupDir: java.io.File? = null
     ) {
         val logger = CapturingLogger()
         val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -196,7 +200,7 @@ class EnforcementServiceTest {
             scheduler = scheduler,
             scope = scope,
             logger = logger,
-            backupDir = null,
+            backupDir = backupDir,
             playerLookup = { onlinePlayer },
             removalAmountResolver = { _, _, wanted, _ -> wanted }
         )
@@ -211,6 +215,10 @@ class EnforcementServiceTest {
                     "getItem" -> slots[a[0] as Int]
                     "setItem" -> { slots[a[0] as Int] = a[1] as ItemStack?; null }
                     "firstEmpty" -> slots.indexOfFirst { it == null || it.type.isAir }
+                    "addItem" -> {
+                        for (stack in a[0] as Array<*>) slots[slots.indexOfFirst { it == null || it.type.isAir }] = stack as ItemStack
+                        HashMap<Int, ItemStack>()
+                    }
                     else -> null
                 }
             }
@@ -433,10 +441,7 @@ class EnforcementServiceTest {
         }
     }
 
-    @Test
-    fun `removal by hand takes no more than is extra now and settles what a filled box took along`() = runBlocking {
-        val h = Harness()
-        val dir = kotlin.io.path.createTempDirectory("adp-remove").toFile()
+    private suspend fun chainFor(h: Harness, dir: java.io.File, storage: MemoryLedgerStorage): ChainOfCustody {
         val server = proxy<org.bukkit.Server> { m, _ -> if (m == "getOnlinePlayers") emptyList<Player>() else null }
         val plugin = proxy<Plugin> { m, _ ->
             when (m) {
@@ -448,14 +453,21 @@ class EnforcementServiceTest {
                 else -> null
             }
         }
-        val storage = MemoryLedgerStorage(h.logger)
-        val coc = ChainOfCustody.initialize(
+        return ChainOfCustody.initialize(
             plugin = plugin, scope = h.scope, scheduler = h.scheduler, ledgerStorage = storage,
             trackedMaterials = setOf(Material.DIAMOND, Material.SHULKER_BOX), tmarLimits = emptyMap(),
             witnessRadius = 48.0, verifiedThreshold = 3, suspiciousSoloRatio = 0.8, reconciliationCooldownMs = 0L,
             alertThresholds = emptyMap(), defaultAlertThreshold = 1, sensitivity = 50, logger = h.logger,
             startImmediately = false
         )
+    }
+
+    @Test
+    fun `removal by hand takes no more than is extra now and settles what a filled box took along`() = runBlocking {
+        val h = Harness()
+        val dir = kotlin.io.path.createTempDirectory("adp-remove").toFile()
+        val storage = MemoryLedgerStorage(h.logger)
+        val coc = chainFor(h, dir, storage)
         h.service.setChainOfCustody(coc)
         try {
             val alice = UUID.randomUUID()
@@ -487,6 +499,76 @@ class EnforcementServiceTest {
             h.close()
             coc.shutdown()
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `nothing is taken when the saved copy cannot be written`() = runBlocking {
+        val notAFolder = kotlin.io.path.createTempFile("adp-quarantine").toFile()
+        val h = Harness(backupDir = java.io.File(notAFolder, "cases"))
+        try {
+            val alice = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            slots[10] = FakeStack(Material.DIAMOND_BLOCK, 5).also { h.ownership.setOwner(it, alice) }
+            val (player, _, _) = h.player(alice, "Alice", slots)
+            val result = h.service.removeSurplusWithCase(player, Material.DIAMOND_BLOCK, 5, "Admin")
+            assertEquals(0, result.removed)
+            assertEquals(5, slots.filterNotNull().sumOf { it.amount })
+            assertTrue(h.logger.records.any { it.message.contains("Gave Alice their items back") })
+        } finally {
+            h.close()
+            notAFolder.delete()
+        }
+    }
+
+    @Test
+    fun `items still on their way to the record are not taken`() = runBlocking {
+        val h = Harness()
+        val dir = kotlin.io.path.createTempDirectory("adp-settle").toFile()
+        val storage = MemoryLedgerStorage(h.logger)
+        val coc = chainFor(h, dir, storage)
+        h.service.setChainOfCustody(coc)
+        try {
+            val alice = UUID.randomUUID()
+            storage.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND, 2, LedgerMetadata())
+            val slots = arrayOfNulls<ItemStack>(41)
+            slots[9] = FakeStack(Material.DIAMOND, 5).also { h.ownership.setOwner(it, alice) }
+            val (player, _, _) = h.player(alice, "Alice", slots)
+            h.onlinePlayer = player
+
+            // 3 were just picked up and are not written yet.
+            val settle = coc.reconciliationEngine.settleTracker
+            settle.begin(alice)
+            h.service.handle(DupeAlert(AlertType.BALANCE_DISCREPANCY, alice, "Alice", Material.DIAMOND, "x", Severity.CRITICAL, 0L, excess = 3, messageKey = "alerts.balance-discrepancy"))
+            delay(200)
+            assertEquals(5, slots[9]?.amount)
+            storage.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND, 3, LedgerMetadata())
+            settle.end(alice)
+            delay(300)
+            assertEquals(5, slots[9]?.amount)
+        } finally {
+            h.close()
+            coc.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a removal that starts late is either done or queued, never both`() = runBlocking {
+        val alice = UUID.randomUUID()
+        val slots = arrayOfNulls<ItemStack>(41)
+        val h = Harness()
+        try {
+            slots[10] = FakeStack(Material.DIAMOND_BLOCK, 4).also { h.ownership.setOwner(it, alice) }
+            val (player, _, _) = h.player(alice, "Alice", slots)
+            h.onlinePlayer = player
+            h.backend.heldTasks = CopyOnWriteArrayList()
+            h.service.handle(DupeAlert(AlertType.BALANCE_DISCREPANCY, alice, "Alice", Material.DIAMOND_BLOCK, "x", Severity.CRITICAL, 0L, excess = 4, messageKey = "alerts.entity-dupe"))
+            withTimeout(EnforcementService.DISPATCH_TIMEOUT_MS + 3_000) { while (h.service.pendingCount() == 0) delay(20) }
+            h.backend.heldTasks!!.forEach { it.run() }
+            assertEquals(4, slots[10]?.amount, "the late run does nothing once the removal is queued")
+        } finally {
+            h.close()
         }
     }
 }
