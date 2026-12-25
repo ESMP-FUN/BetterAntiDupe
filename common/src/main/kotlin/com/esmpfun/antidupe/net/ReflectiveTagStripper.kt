@@ -610,7 +610,7 @@ class ReflectiveTagStripper(
     }
 
     private companion object {
-        const val MAX_RECURSION_DEPTH = 10
+        const val MAX_RECURSION_DEPTH = OwnershipManager.MAX_RECURSION_DEPTH
         val RELEVANT_COMPONENT_NAMES = setOf(
             "custom_data",
             "container",

@@ -56,7 +56,7 @@ class OwnershipManager(
     )
 
     companion object {
-        internal const val MAX_RECURSION_DEPTH = 10
+        internal const val MAX_RECURSION_DEPTH = 24
         internal const val MAX_CONTAINER_STACKS = 4_096
         internal const val MAX_INVENTORY_STACKS = 16_384
         internal const val MAX_UNKNOWN_KEY_IDS = 64

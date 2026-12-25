@@ -333,7 +333,7 @@ class OwnershipManagerTest {
     }
 
     @Test
-    fun `depth limit is consistent at depth 9 and excludes depth 10 across scans`() {
+    fun `depth limit is consistent at the deepest level and excludes the next one across scans`() {
         fun wrapBundles(leaf: ItemStack, levels: Int): FakeStack {
             var cur = leaf
             repeat(levels) {
@@ -342,41 +342,42 @@ class OwnershipManagerTest {
             return cur as FakeStack
         }
 
-        val leaf9 = FakeStack(Material.DIAMOND_BLOCK, 2).also { manager.setOwner(it, alice) }
-        val wrapped9 = wrapBundles(leaf9, 9) // leaf is at depth 9 (included)
-        val leaf10 = FakeStack(Material.DIAMOND_BLOCK, 3).also { manager.setOwner(it, alice) }
-        val wrapped10 = wrapBundles(leaf10, 10) // leaf is at depth 10 (excluded)
+        val deepest = OwnershipManager.MAX_RECURSION_DEPTH - 1
+        val leafDeepest = FakeStack(Material.DIAMOND_BLOCK, 2).also { manager.setOwner(it, alice) }
+        val wrappedDeepest = wrapBundles(leafDeepest, deepest)
+        val leafTooDeep = FakeStack(Material.DIAMOND_BLOCK, 3).also { manager.setOwner(it, alice) }
+        val wrappedTooDeep = wrapBundles(leafTooDeep, deepest + 1)
 
-        val player9 = fakePlayer(alice, arrayOf(wrapped9))
-        val player10 = fakePlayer(alice, arrayOf(wrapped10))
+        val playerDeepest = fakePlayer(alice, arrayOf(wrappedDeepest))
+        val playerTooDeep = fakePlayer(alice, arrayOf(wrappedTooDeep))
 
-        assertEquals(2, manager.snapshotOwnedDeep(player9, setOf(Material.DIAMOND_BLOCK))[Material.DIAMOND_BLOCK])
-        assertEquals(null, manager.snapshotOwnedDeep(player10, setOf(Material.DIAMOND_BLOCK))[Material.DIAMOND_BLOCK])
+        assertEquals(2, manager.snapshotOwnedDeep(playerDeepest, setOf(Material.DIAMOND_BLOCK))[Material.DIAMOND_BLOCK])
+        assertEquals(null, manager.snapshotOwnedDeep(playerTooDeep, setOf(Material.DIAMOND_BLOCK))[Material.DIAMOND_BLOCK])
 
-        val tally9 = HashMap<Pair<UUID, Material>, Int>()
-        val tally10 = HashMap<Pair<UUID, Material>, Int>()
-        manager.tallyOwners(wrapped9, { true }, tally9)
-        manager.tallyOwners(wrapped10, { true }, tally10)
-        assertEquals(2, tally9[alice to Material.DIAMOND_BLOCK])
-        assertEquals(null, tally10[alice to Material.DIAMOND_BLOCK])
+        val tallyDeepest = HashMap<Pair<UUID, Material>, Int>()
+        val tallyTooDeep = HashMap<Pair<UUID, Material>, Int>()
+        manager.tallyOwners(wrappedDeepest, { true }, tallyDeepest)
+        manager.tallyOwners(wrappedTooDeep, { true }, tallyTooDeep)
+        assertEquals(2, tallyDeepest[alice to Material.DIAMOND_BLOCK])
+        assertEquals(null, tallyTooDeep[alice to Material.DIAMOND_BLOCK])
 
-        val forged9 = FakeStack(Material.DIAMOND_BLOCK, 1, tags = mutableMapOf(
+        val forgedDeepest = FakeStack(Material.DIAMOND_BLOCK, 1, tags = mutableMapOf(
             OWNER_KEY to bob.toString(),
             SIG_KEY to "${signer.currentKeyId}:2:AAAAAAAAAAAAAAAA"
         ))
-        val forged10 = forged9.clone()
-        assertEquals(1, manager.findForgedDeep(fakePlayer(alice, arrayOf(wrapBundles(forged9, 9)))).size)
-        assertEquals(0, manager.findForgedDeep(fakePlayer(alice, arrayOf(wrapBundles(forged10, 10)))).size)
+        val forgedTooDeep = forgedDeepest.clone()
+        assertEquals(1, manager.findForgedDeep(fakePlayer(alice, arrayOf(wrapBundles(forgedDeepest, deepest)))).size)
+        assertEquals(0, manager.findForgedDeep(fakePlayer(alice, arrayOf(wrapBundles(forgedTooDeep, deepest + 1)))).size)
 
-        val foreign9 = FakeStack(Material.BEACON, 1).also { manager.setOwner(it, bob) }
-        val foreign10 = foreign9.clone()
-        assertEquals(1, manager.findForeignItemsDeep(fakePlayer(alice, arrayOf(wrapBundles(foreign9, 9)))).size)
-        assertEquals(0, manager.findForeignItemsDeep(fakePlayer(alice, arrayOf(wrapBundles(foreign10, 10)))).size)
+        val foreignDeepest = FakeStack(Material.BEACON, 1).also { manager.setOwner(it, bob) }
+        val foreignTooDeep = foreignDeepest.clone()
+        assertEquals(1, manager.findForeignItemsDeep(fakePlayer(alice, arrayOf(wrapBundles(foreignDeepest, deepest)))).size)
+        assertEquals(0, manager.findForeignItemsDeep(fakePlayer(alice, arrayOf(wrapBundles(foreignTooDeep, deepest + 1)))).size)
 
-        val takeFrom9 = wrapBundles(FakeStack(Material.DIAMOND_BLOCK, 2).also { manager.setOwner(it, alice) }, 9)
-        val takeFrom10 = wrapBundles(FakeStack(Material.DIAMOND_BLOCK, 2).also { manager.setOwner(it, alice) }, 10)
-        assertEquals(2, manager.takeOwnedNested(takeFrom9, alice, Material.DIAMOND_BLOCK, 5))
-        assertEquals(0, manager.takeOwnedNested(takeFrom10, alice, Material.DIAMOND_BLOCK, 5))
+        val takeFromDeepest = wrapBundles(FakeStack(Material.DIAMOND_BLOCK, 2).also { manager.setOwner(it, alice) }, deepest)
+        val takeFromTooDeep = wrapBundles(FakeStack(Material.DIAMOND_BLOCK, 2).also { manager.setOwner(it, alice) }, deepest + 1)
+        assertEquals(2, manager.takeOwnedNested(takeFromDeepest, alice, Material.DIAMOND_BLOCK, 5))
+        assertEquals(0, manager.takeOwnedNested(takeFromTooDeep, alice, Material.DIAMOND_BLOCK, 5))
     }
 
     @Test

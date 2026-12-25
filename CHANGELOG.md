@@ -5,6 +5,7 @@ All notable changes to BetterAntiDupe will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
+- **Items packed many bundles deep were not counted.** With about ten bundles inside each other, copies could be hidden from balance checks and automatic removal. Every depth the game allows is now looked at.
 - **Automatic removal could take items a player had only just received.** If something arrived while the plugin was looking up the record, it counted as extra. The plugin now waits until everything is written down and counts again. If the player keeps moving items, the removal is tried the next time they join.
 - **Removed items could be lost when the quarantine copy could not be saved,** for example on a full disk. The player now gets them back and the console tells you why. The console also no longer says a filled shulker box was saved when quarantine is turned off.
 - **A slow server could remove the same extra items twice,** once late and once more on the next join.
