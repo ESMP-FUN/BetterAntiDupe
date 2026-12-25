@@ -309,6 +309,38 @@ class PluginDeliveriesTest {
     }
 
     @Test
+    fun `items back from a grave are credited only when the death took them off the record`() = runBlocking {
+        val logger = Logger.getAnonymousLogger()
+        val plugin = proxy<Plugin> { m, _ -> if (m == "isEnabled") true else null }
+        val block = Material.DIAMOND_BLOCK
+        val storage = MemoryLedgerStorage(logger)
+        val stock = WorldStock(storage, { 1 }, logger) { _, _, _, _, _ -> }.also { it.ready = true }
+        val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        try {
+            val deliveries = PluginDeliveries(
+                plugin, storage, OwnershipManager(plugin), setOf(block), SettleTracker(), scope,
+                PlatformScheduler(plugin, ManualBackend(), logger), logger, stock
+            )
+            // The grave plugin was first, so the 3 blocks never left the record.
+            val kept = UUID.randomUUID()
+            storage.appendBuilt(kept, LedgerAction.PICKUP, block, 3, LedgerMetadata())
+            storage.adjustWorldStock(kept, block, 3)
+            deliveries.creditReturn(stock, kept, block, back = 3, held = 3, meta = LedgerMetadata())
+            assertEquals(3, storage.getBalance(kept, block))
+            assertEquals(0, storage.adjustWorldStock(kept, block, 0))
+
+            // Here the death was recorded first.
+            val debited = UUID.randomUUID()
+            storage.adjustWorldStock(debited, block, 3)
+            deliveries.creditReturn(stock, debited, block, back = 2, held = 2, meta = LedgerMetadata())
+            deliveries.creditReturn(stock, debited, block, back = 1, held = 3, meta = LedgerMetadata())
+            assertEquals(3, storage.getBalance(debited, block))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `a sale by an offline seller only takes what they were not carrying and never their stored items`() = runBlocking {
         val logger = Logger.getAnonymousLogger()
         val server = proxy<Server> { _, _ -> null }

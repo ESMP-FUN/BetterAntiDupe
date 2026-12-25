@@ -2,6 +2,22 @@
 
 All notable changes to BetterAntiDupe will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Automatic removal could take items a player had only just received.** If something arrived while the plugin was looking up the record, it counted as extra. The plugin now waits until everything is written down and counts again. If the player keeps moving items, the removal is tried the next time they join.
+- **Removed items could be lost when the quarantine copy could not be saved,** for example on a full disk. The player now gets them back and the console tells you why. The console also no longer says a filled shulker box was saved when quarantine is turned off.
+- **A slow server could remove the same extra items twice,** once late and once more on the next join.
+- **Washing a dyed shulker box in a cauldron set off a false alert,** because the plain box was not on the player's record.
+- **Taking a shulker box out of a chest after a crafter dyed it set off a false alert.**
+- **Picking up part of a stack while more of the same item slid into it** could be reported as a copied item.
+- **Leaving Creative mode while constantly moving items** could leave the record as it was, so the Creative items looked like extras later. The plugin now keeps trying for up to a minute.
+- **Collecting your own grave could add its items to your record twice** when the grave plugin took them before BetterAntiDupe saw the death. That left room to hide copies.
+- **Items with an owner mark that is not trusted** (a fake, or one from another server) no longer add to a player's record when picked up. Dropping and picking them up again added more each time.
+- **A new server joining a Redis network now follows the network's rules for old owner marks.** It used to accept marks without a signature even when the other servers did not.
+- **Buttons in chat are not clickable for player names with a space in them.** On offline-mode servers, a name like `Steve confirm` could make a button run a different command than it showed.
+- **Safer saving on network storage.** When the faster way of saving is not available, a power cut can no longer damage the ledger file.
+
 ## [5.0.0] - 2026-12-23
 
 ### Added

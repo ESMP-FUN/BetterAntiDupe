@@ -85,6 +85,9 @@ internal object BaselineHeals {
 internal class PickupReceipt(val offered: Int, val remaining: Int) {
     private val mergedIn = java.util.concurrent.atomic.AtomicInteger(0)
 
+    /** Everything the item on the ground has held, including stacks that joined it since. */
+    val initialAmount: Int get() = offered + remaining + mergedIn.get()
+
     fun recordMerge(amount: Int) {
         if (amount > 0) mergedIn.addAndGet(amount)
     }

@@ -104,6 +104,9 @@ internal class LedgerFlowCore(
     fun tally(stack: ItemStack?): MutableMap<Pair<UUID, Material>, Int> =
         HashMap<Pair<UUID, Material>, Int>().also { ownershipManager.tallyOwners(stack, ::isTracked, it) }
 
+    fun untrustedIn(stack: ItemStack): Map<Material, Int> =
+        HashMap<Material, Int>().also { ownershipManager.tallyUntrusted(stack, ::isTracked, it) }
+
     fun tallySingle(stack: ItemStack): Map<Pair<UUID, Material>, Int> = tally(singleCopy(stack))
 
     fun tallyNested(stack: ItemStack): Map<Pair<UUID, Material>, Int> {

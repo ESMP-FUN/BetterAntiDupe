@@ -93,6 +93,7 @@ class ReconciliationEngine(
         const val SETTLE_WAIT_MS = 10_000L
         const val SETTLE_POLL_MS = 50L
         const val LEAVING_CREATIVE_STALE_MS = 30_000L
+        const val LEAVING_CREATIVE_TRIES = 6
         const val FORGED_ALERT_EVERY_MS = 10 * 60_000L
         const val MAX_SUSPECTS = 5_000
         const val SETTLE_TIMEOUT_WARN_COUNT = 3
@@ -648,9 +649,17 @@ class ReconciliationEngine(
         val playerId = player.uniqueId
         try {
             if (token != null && leavingCreative[playerId]?.token != token) return
-            val settled = settledSnapshot(player, System.currentTimeMillis(), signOwn = true)
-            val (snapshot, balances) = when (settled) {
-                is SettledResult.Ready -> settled.snapshot to settled.balances
+            var settled = settledSnapshot(player, System.currentTimeMillis(), signOwn = true)
+            var tries = 1
+            // Giving up would leave creative items looking like a surplus, so keep checks away and wait.
+            while (settled is SettledResult.TimedOut && tries++ < LEAVING_CREATIVE_TRIES) {
+                val state = leavingCreative[playerId]
+                if (token != null && state?.token != token) return
+                if (state != null) leavingCreative.replace(playerId, state, LeavingCreative(System.currentTimeMillis(), state.token))
+                settled = settledSnapshot(player, System.currentTimeMillis(), signOwn = true)
+            }
+            val (snapshot, balances) = when (val result = settled) {
+                is SettledResult.Ready -> result.snapshot to result.balances
                 SettledResult.Retired -> return
                 SettledResult.TimedOut -> {
                     logger.warning("[CoC] ${player.name} kept moving items after leaving creative mode, so their record was not reset")

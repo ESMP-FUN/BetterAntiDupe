@@ -112,6 +112,10 @@ internal class PaperLedgerListeners(private val core: LedgerFlowCore) {
             }
             val result = event.result
             if (result.type.isAir) return
+            // A dyed shulker box keeps its owner, so it is stored under its new colour from here on.
+            if (core.isTracked(result.type)) core.ownershipManager.getOwner(result)?.let {
+                core.stockOut(mapOf((it to result.type) to result.amount))
+            }
             val crafterData = event.block.blockData as? org.bukkit.block.data.type.Crafter ?: return
             val facing = runCatching { BlockFace.valueOf(crafterData.orientation.name.substringBefore('_')) }.getOrNull() ?: return
             val targetBlock = event.block.getRelative(facing)

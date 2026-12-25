@@ -835,6 +835,86 @@ class LedgerHandlersTest {
     }
 
     @Test
+    fun `items merging into a stack while part of it is picked up are not copies`() = runBlocking {
+        val h = Harness()
+        try {
+            val (player, _) = h.fakePlayer(UUID.randomUUID(), "Alice")
+            val id = UUID.randomUUID()
+            val stack = FakeStack(Material.DIAMOND_BLOCK, 10)
+            h.dropsAndPickups.onPickup(EntityPickupItemEvent(player, groundItem(h, id, stack), 20))
+            fun merge(amount: Int) = h.core.dropRegistry.onItemMerge(UUID.randomUUID(), amount, false, id, 20, false)
+            merge(8)
+            stack.amount = 28
+            h.backend.runAllLater()
+            merge(4)
+            val rest = h.core.dropRegistry.recordPartialPickup(id, 32, 32, Material.DIAMOND_BLOCK, player.uniqueId)
+            assertEquals(42, rest.state.initialAmount)
+            assertFalse(rest.exceededInitial)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `picking up items with a mark that is not trusted credits nothing`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val otherKey = OwnershipManager(h.plugin, primaryKey = h.ownerKey, signer = MarkSigner(listOf(ByteArray(32) { 9 })))
+            val signedElsewhere = FakeStack(Material.DIAMOND_BLOCK, 5).also { otherKey.setOwner(it, alice) }
+            val unsigned = FakeStack(Material.DIAMOND_BLOCK, 5, tags = mutableMapOf(h.ownerKey to alice.toString()))
+            val forged = FakeStack(
+                Material.DIAMOND_BLOCK, 5,
+                tags = mutableMapOf(h.ownerKey to alice.toString(), OwnershipKeys.signatureKeyFor(h.ownerKey) to "bad:sig"),
+            )
+            for (stack in listOf(signedElsewhere, unsigned, forged)) {
+                var onGround = true
+                h.dropsAndPickups.onPickup(EntityPickupItemEvent(player, groundItem(h, UUID.randomUUID(), stack) { onGround }, 0))
+                onGround = false
+                h.backend.runAllLater()
+                assertEquals(0, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+                assertNull(h.ownership.getOwner(stack), "the mark is left as it was")
+            }
+            var onGround = true
+            h.dropsAndPickups.onPickup(
+                EntityPickupItemEvent(player, groundItem(h, UUID.randomUUID(), FakeStack(Material.DIAMOND_BLOCK, 5)) { onGround }, 0)
+            )
+            onGround = false
+            h.backend.runAllLater()
+            assertEquals(5, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `washing a dyed shulker box moves it to the plain colour on the record`() = runBlocking {
+        val h = Harness(tracked = setOf(Material.SHULKER_BOX, Material.BLUE_SHULKER_BOX))
+        try {
+            val alice = UUID.randomUUID()
+            val slots = arrayOfNulls<ItemStack>(41)
+            val blue = FakeStack(Material.BLUE_SHULKER_BOX, 1).also { h.ownership.setOwner(it, alice) }
+            slots[0] = blue
+            h.storage.appendBuilt(alice, LedgerAction.PICKUP, Material.BLUE_SHULKER_BOX, 1, LedgerMetadata())
+            val (player, _) = h.fakePlayer(alice, "Alice", slots)
+            val block = proxy<Block> { m, _ -> if (m == "getLocation") h.loc else null }
+            h.worldAndEntity.onShulkerWash(
+                org.bukkit.event.block.CauldronLevelChangeEvent(
+                    block, player, org.bukkit.event.block.CauldronLevelChangeEvent.ChangeReason.SHULKER_WASH, proxy { _, _ -> null }
+                )
+            )
+            slots[0] = FakeStack(Material.SHULKER_BOX, 1, tags = blue.tags.toMutableMap())
+            h.backend.runAllLater()
+            assertEquals(0, h.storage.getBalance(alice, Material.BLUE_SHULKER_BOX))
+            assertEquals(1, h.storage.getBalance(alice, Material.SHULKER_BOX))
+            assertTrue(h.deficits.isEmpty())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
     fun `a hopper or mob taking part of a stack leaves the rest open for pickup`() {
         val h = Harness()
         try {

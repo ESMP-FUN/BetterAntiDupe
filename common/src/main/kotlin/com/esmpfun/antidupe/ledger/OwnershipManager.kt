@@ -167,7 +167,10 @@ class OwnershipManager(
     )
 
     /** [claimed] is whoever the mark names; [trusted] is that owner only when the mark is believed. */
-    class Mark(val state: MarkState, val claimed: UUID?, val trusted: UUID?, val outdated: Boolean = false)
+    class Mark(val state: MarkState, val claimed: UUID?, val trusted: UUID?, val outdated: Boolean = false) {
+        /** Names an owner that is not believed. Such marks are never overwritten, so nothing may be credited for them. */
+        val untrusted: Boolean get() = claimed != null && trusted == null
+    }
 
     private val ownerKey = primaryKey ?: NamespacedKey("antidupepro", "adp_owner")
 
@@ -996,6 +999,16 @@ class OwnershipManager(
             }
         }
         noteTruncation(budget, "tallyOwners")
+    }
+
+    /** Adds every tracked item in [stack] with an untrusted mark to [sink], nested ones and itself included. */
+    fun tallyUntrusted(stack: ItemStack?, isTracked: (Material) -> Boolean, sink: MutableMap<Material, Int>) {
+        walkStackReadOnly(stack, 0, ScanBudget(), 1) { current, meta, multiplier ->
+            if (meta == null || !isTracked(current.type)) return@walkStackReadOnly
+            if (readMark(meta.persistentDataContainer, current.type).untrusted) {
+                sink.merge(current.type, safeMultiply(current.amount, multiplier), Int::plus)
+            }
+        }
     }
 
     /**

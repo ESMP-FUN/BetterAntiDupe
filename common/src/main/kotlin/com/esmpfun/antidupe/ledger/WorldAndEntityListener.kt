@@ -28,6 +28,7 @@ import org.bukkit.event.block.BlockExplodeEvent
 import org.bukkit.event.block.BlockPistonExtendEvent
 import org.bukkit.event.block.BlockPistonRetractEvent
 import org.bukkit.event.block.BlockPlaceEvent
+import org.bukkit.event.block.CauldronLevelChangeEvent
 import org.bukkit.event.entity.EntityDamageByEntityEvent
 import org.bukkit.event.entity.EntityDamageEvent
 import org.bukkit.event.entity.EntityExplodeEvent
@@ -405,6 +406,28 @@ internal class WorldAndEntityListener(private val core: LedgerFlowCore) : Listen
         if (materials.isEmpty()) return
         val label = if (shelf) "SHELF" else block.type.name
         core.scheduleSideDiff(player, materials, label, block.location, ceiling, isEntity = false)
+    }
+
+    /** Washing the dye off a shulker box turns it into another item, with the owner mark still on it. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onShulkerWash(event: CauldronLevelChangeEvent) {
+        if (event.reason != CauldronLevelChangeEvent.ChangeReason.SHULKER_WASH) return
+        val player = event.entity as? Player ?: return
+        if (core.shouldSkip(player)) return
+        val inv = player.inventory
+        val dyed = listOf(inv.itemInMainHand.type, inv.itemInOffHand.type)
+            .firstOrNull { it.name.endsWith("_SHULKER_BOX") } ?: return
+        val materials = setOf(dyed, Material.SHULKER_BOX).filter { core.isTracked(it) }.toSet()
+        if (materials.isEmpty()) return
+        core.scheduleSideDiff(
+            player = player,
+            materials = materials,
+            label = "CAULDRON",
+            loc = event.block.location,
+            ceiling = mapOf(Material.SHULKER_BOX to 1),
+            isEntity = false,
+            trackStock = false,
+        )
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

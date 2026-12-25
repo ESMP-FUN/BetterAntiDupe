@@ -402,7 +402,9 @@ class PluginDeliveries(
 
     /**
      * Credits a player's own items as they come back out of their grave, capped by both the actual
-     * decrease observed in the tracked grave GUI(s) and stored WorldStock.
+     * decrease observed in the tracked grave GUI(s) and stored WorldStock. Items the grave took
+     * before the death was recorded never left the player's record, so only what the record is
+     * short of is credited.
      */
     private fun creditOwnReturns(player: Player, watch: Watch) {
         val ws = worldStock ?: return
@@ -417,11 +419,11 @@ class PluginDeliveries(
             val back = minOf(gained, cap) - ret.credited
             if (back <= 0) continue
             ret.credited += back
+            val held = now[material] ?: 0
             settle.begin(id)
             scope.launch {
                 try {
-                    val fromStorage = ws.drawDown(id, material, back)
-                    if (fromStorage > 0) ledgerStorage.appendBuilt(id, LedgerAction.RECEIVE, material, fromStorage, meta)
+                    creditReturn(ws, id, material, back, held, meta)
                 } catch (e: Exception) {
                     logger.warning("[Ledger] append failed: ${e.message}")
                 } finally {
@@ -429,6 +431,12 @@ class PluginDeliveries(
                 }
             }
         }
+    }
+
+    internal suspend fun creditReturn(ws: WorldStock, id: UUID, material: Material, back: Int, held: Int, meta: LedgerMetadata) {
+        val fromStorage = ws.drawDown(id, material, back)
+        val credit = minOf(fromStorage, held - ledgerStorage.getBalance(id, material))
+        if (credit > 0) ledgerStorage.appendBuilt(id, LedgerAction.RECEIVE, material, credit, meta)
     }
 
     private fun computeGraveRemoved(owner: UUID, watch: Watch): Map<Material, Int>? {

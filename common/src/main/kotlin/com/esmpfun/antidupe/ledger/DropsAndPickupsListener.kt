@@ -125,6 +125,17 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         )
     }
 
+    /** [contents] of [holder] without the items in it whose mark is not trusted. */
+    private fun creditable(holder: ItemStack, contents: Map<Material, Int>): Map<Material, Int> {
+        if (contents.isEmpty()) return contents
+        val rejected = core.untrustedIn(holder).toMutableMap()
+        if (rejected.isEmpty()) return contents
+        if (core.isTracked(holder.type) && core.ownershipManager.readMark(holder).untrusted) {
+            rejected.merge(holder.type, -holder.amount, Int::plus)
+        }
+        return contents.mapValues { (m, c) -> c - (rejected[m] ?: 0) }.filterValues { it > 0 }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onPickup(event: EntityPickupItemEvent) {
         val player = event.entity as? Player
@@ -139,10 +150,11 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val pickedContents = core.containedTracked(item)
         if (!outerTracked && pickedContents.isEmpty()) return
         // The event stack already holds only the part that fits.
-        val initialEntityAmount = item.amount + event.remaining
         val pickedTally = core.tally(item)
 
         val outerMark = if (outerTracked) core.ownershipManager.readMark(item) else null
+        // These keep their mark, so dropping them never costs anything and picking them up must not pay.
+        val outerUntrusted = outerMark?.untrusted == true
         val previousOwner = if (outerTracked) outerMark?.trusted
             else core.ownershipManager.firstNestedOwner(item, player.uniqueId, core::isTracked)
         val base = LedgerMetadata.fromLocation(event.item.location).let {
@@ -173,12 +185,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val outerForgedMark = outerMark?.takeIf { it.state == OwnershipManager.MarkState.FORGED }
 
         if (!partial) {
-            if (outerTracked && outerMark != null &&
-                outerMark.state != OwnershipManager.MarkState.FORGED &&
-                outerMark.state != OwnershipManager.MarkState.OTHER_KEY &&
-                outerMark.state != OwnershipManager.MarkState.RETIRED_KEY &&
-                !(outerMark.state == OwnershipManager.MarkState.UNSIGNED && outerMark.trusted == null)
-            ) {
+            if (outerTracked && !outerUntrusted) {
                 core.ownershipManager.setOwner(item, player.uniqueId)
             }
             if (pickedContents.isNotEmpty()) {
@@ -202,8 +209,9 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
             if (core.scheduler.isFolia && !core.scheduler.isOwnedByCurrentRegion(itemEntity)) return receipt.offered
             return receipt.confirmed(if (itemEntity.isValid) itemEntity.itemStack.amount else 0, false)
         }
+        val creditableContents = creditable(originalStack ?: item, pickedContents)
         val nestedPerCopy = if (partial && pickedContents.isNotEmpty()) {
-            core.containedTracked(core.singleCopy(item))
+            core.singleCopy(item).let { creditable(it, core.containedTracked(it)) }
         } else emptyMap()
         val nestedOwnPerCopy = if (nestedPerCopy.isEmpty()) emptyMap()
             else core.ownByMaterial(core.tallySingle(item), player.uniqueId)
@@ -213,19 +221,21 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                 val arriving = confirmed()
                 if (arriving > 0 && outerTracked && window.acceptsMaterial(capturedMaterial)) {
                     val arrivingAs = when {
+                        outerUntrusted -> MarkCounts(unmarked = arriving)
                         !partial || previousOwner == capturedPlayerId -> MarkCounts(own = arriving)
                         previousOwner != null -> MarkCounts(foreign = arriving)
                         else -> MarkCounts(unmarked = arriving)
                     }
                     window.adjust.merge(capturedMaterial, arrivingAs, MarkCounts::plus)
-                    val ownerKey = if (!partial) capturedPlayerId else previousOwner
+                    val ownerKey = if (!partial && !outerUntrusted) capturedPlayerId else previousOwner
                     if (ownerKey != null) window.ownerAdjust.merge(ownerKey to capturedMaterial, arriving, Int::plus)
                 }
                 if (arriving > 0 && !partial) {
                     for ((m, c) in pickedContents) {
                         if (!window.acceptsMaterial(m)) continue
-                        window.adjust.merge(m, MarkCounts(own = c), MarkCounts::plus)
-                        window.ownerAdjust.merge(capturedPlayerId to m, c, Int::plus)
+                        val own = creditableContents[m] ?: 0
+                        window.adjust.merge(m, MarkCounts(own = own, unmarked = c - own), MarkCounts::plus)
+                        if (own > 0) window.ownerAdjust.merge(capturedPlayerId to m, own, Int::plus)
                     }
                 } else if (arriving > 0 && partial && nestedPerCopy.isNotEmpty()) {
                     for ((m, per) in nestedPerCopy) {
@@ -288,7 +298,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
 
                 val scaledContents = if (partial && nestedPerCopy.isNotEmpty()) {
                     nestedPerCopy.mapValues { OwnershipManager.safeMultiply(it.value, consumed) }
-                } else pickedContents
+                } else creditableContents
 
                 val contentsToCredit = HashMap<Material, Int>()
                 if (scaledContents.isNotEmpty()) {
@@ -318,19 +328,19 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                     }
                 }
                 val finalMeta = deferredMeta
+                // Before anything else can merge into what is left on the ground.
+                val partialOutcome = if (finalPickup) {
+                    core.dropRegistry.consumePartialState(entityUuid)
+                    null
+                } else core.dropRegistry.recordPartialPickup(
+                    entityUuid, receipt.initialAmount, consumed, capturedMaterial, capturedPlayerId, pickupAt
+                )
 
                 fun finalizePickup(actualOuterCredit: Int, actualNestedRetagged: Map<Material, Int>?) {
                     core.scope.launch {
                         var credited = false
                         var entityDupeDetected = false
                         try {
-                            val partialOutcome = if (!finalPickup) {
-                                core.dropRegistry.recordPartialPickup(
-                                    entityUuid, initialEntityAmount, consumed, capturedMaterial, capturedPlayerId, pickupAt
-                                )
-                            } else null
-                            if (finalPickup) core.dropRegistry.consumePartialState(entityUuid)
-
                             val prev = try {
                                 if (finalPickup) {
                                     core.ledgerStorage.markEntityPickup(entityUuid, capturedPlayerId, capturedMaterial, consumed)
@@ -411,7 +421,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                     }
                 }
 
-                val needOuterRetag = partial && outerTracked && previousOwner != capturedPlayerId && creditAmount > 0 && outerForgedMark == null
+                val needOuterRetag = partial && outerTracked && previousOwner != capturedPlayerId && creditAmount > 0 && !outerUntrusted
                 val needNestedRetag = partial && contentsToCredit.isNotEmpty()
                 if (needOuterRetag || needNestedRetag) {
                     handedOff = true
@@ -423,7 +433,7 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                                 runCatching { core.retagTaken(player, capturedMaterial, creditAmount, kind = kind).retagged }
                                     .onFailure { core.logger.warning("[Ledger] partial pickup retag failed: ${it.message}") }
                                     .getOrDefault(0)
-                            } else creditAmount
+                            } else if (outerUntrusted) 0 else creditAmount
                             val retaggedNested = if (needNestedRetag) {
                                 contentsToCredit.mapValues { (mat, count) ->
                                     val own = minOf(count, OwnershipManager.safeMultiply(nestedOwnPerCopy[mat] ?: 0, consumed))
@@ -434,11 +444,11 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                             } else null
                             finalizePickup(retaggedOuter, retaggedNested)
                         },
-                        onRetired = Runnable { finalizePickup(if (needOuterRetag) 0 else creditAmount, if (needNestedRetag) emptyMap() else null) },
+                        onRetired = Runnable { finalizePickup(if (needOuterRetag || outerUntrusted) 0 else creditAmount, if (needNestedRetag) emptyMap() else null) },
                     )
                 } else {
                     handedOff = true
-                    finalizePickup(creditAmount, null)
+                    finalizePickup(if (outerUntrusted) 0 else creditAmount, null)
                 }
 
                 if (othersNearbyAtEvent) {
@@ -854,7 +864,10 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                     }
                 }
                 handedOff = true
-                if (previousOwner != capturedPlayerId && mark.state != OwnershipManager.MarkState.FORGED) {
+                if (mark.untrusted) {
+                    core.ownershipManager.reportForged(capturedPlayerId, mark, stack)
+                    finalizeArrow(0)
+                } else if (previousOwner != capturedPlayerId) {
                     core.scheduler.runForEntity(
                         player,
                         Runnable {
