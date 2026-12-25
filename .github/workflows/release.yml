@@ -33,10 +33,10 @@ jobs:
           fi
           awk -v prefix="## [$VERSION]" '
             index($0, prefix) == 1 && (length($0) == length(prefix) || substr($0, length(prefix) + 1, 1) == " ") { found=1; print; next }
-            found && index($0, "## [") == 1 { exit }
+            found && (index($0, "## ") == 1 || index($0, "[") == 1) { exit }
             found { print }
           ' CHANGELOG.md > RELEASE_NOTES.md
-          if ! grep -q '[^[:space:]]' RELEASE_NOTES.md; then
+          if ! tail -n +2 RELEASE_NOTES.md | grep -q '[^[:space:]]'; then
             echo "Error: CHANGELOG.md has no non-empty '## [$VERSION]' section." >&2
             exit 1
           fi

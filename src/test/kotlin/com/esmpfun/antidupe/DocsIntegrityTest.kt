@@ -293,4 +293,65 @@ class DocsIntegrityTest {
             parsed.loadFromString(text)
         }
     }
+
+    @Test
+    fun `changelog follows Common Changelog format and hygiene rules`() {
+        val text = File("CHANGELOG.md").readText(Charsets.UTF_8)
+        assertTrue(text.startsWith("# Changelog"), "CHANGELOG.md should start with '# Changelog'")
+        assertFalse(text.contains('—'), "CHANGELOG.md contains an em-dash")
+        assertFalse(text.contains('→'), "CHANGELOG.md contains a Unicode arrow")
+
+        val allowedGroups = listOf("Changed", "Added", "Removed", "Fixed")
+        val releaseHeadingRegex = Regex("""^## \[\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?] - \d{4}-\d{2}-\d{2}$""")
+
+        var currentSection: String? = null
+        var lastGroupIndex = -1
+        var sectionHasBody = false
+        var publishedCount = 0
+
+        fun finishSection() {
+            val section = currentSection ?: return
+            if (section != "## [Unreleased]") {
+                assertTrue(sectionHasBody, "Published changelog section '$section' must not be empty")
+            }
+        }
+
+        for (line in text.lineSequence()) {
+            when {
+                line.startsWith("## ") -> {
+                    finishSection()
+                    val isUnreleased = line == "## [Unreleased]"
+                    assertTrue(
+                        isUnreleased || releaseHeadingRegex.matches(line),
+                        "Invalid changelog section heading: '$line'"
+                    )
+                    if (!isUnreleased) publishedCount++
+                    currentSection = line
+                    lastGroupIndex = -1
+                    sectionHasBody = false
+                }
+                line.startsWith("### ") -> {
+                    val section = currentSection
+                    assertNotNull(section, "Change group '$line' appeared before any '## ' release heading")
+                    val groupName = line.removePrefix("### ").trim()
+                    val groupIndex = allowedGroups.indexOf(groupName)
+                    assertTrue(
+                        groupIndex >= 0,
+                        "Disallowed changelog group '$line' in '$section' (allowed: $allowedGroups)"
+                    )
+                    assertTrue(
+                        groupIndex > lastGroupIndex,
+                        "Changelog group '$line' in '$section' is duplicated or out of order (expected order: $allowedGroups)"
+                    )
+                    lastGroupIndex = groupIndex
+                }
+                currentSection != null && line.isNotBlank() && !line.startsWith("[") -> {
+                    sectionHasBody = true
+                }
+            }
+        }
+        finishSection()
+
+        assertTrue(publishedCount > 0, "CHANGELOG.md should contain at least one published release section")
+    }
 }
