@@ -123,8 +123,8 @@ class MarkSignerTest {
         assertEquals(a.signer.currentKeyId, b.signer.currentKeyId)
         assertTrue(b.adopted)
         assertEquals(MarkSigner.Verdict.VALID, b.signer.verify(alice, a.signer.sign(alice)))
-        // B's own first key stays in its file as a previous key.
-        assertEquals(2, MarkKeyFile(File(bDir, "mark-signing.key")).load()!!.keys.size)
+        // B's own first key never signed anything, so it is not kept.
+        assertEquals(1, MarkKeyFile(File(bDir, "mark-signing.key")).load()!!.keys.size)
     }
 
     @Test
@@ -405,6 +405,48 @@ class MarkSignerTest {
         val hints = OwnershipManager.evaluateReadinessGuidance(unknownDiag)
         assertTrue(hints.any { it.contains("abcd") })
         assertTrue(hints.any { it.contains("retired key") })
+    }
+
+    @Test
+    fun `a server joining a network follows its rules for marks from before signing`() = runBlocking {
+        val shared = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val dirA = Files.createTempDirectory("policy-a").toFile()
+        MarkKeyring.load(dirA, MemoryLedgerStorage(logger, shared), logger)
+        // By the time B joins, the shared history would make it look like an upgraded server.
+        val storageB = MemoryLedgerStorage(logger, shared)
+        storageB.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata())
+        val dirB = Files.createTempDirectory("policy-b").toFile()
+        val b = MarkKeyring.load(dirB, storageB, logger)
+        assertEquals(MarkKeyFile.LegacyMarks.IGNORE, b.legacyMarks)
+        assertFalse(b.signer.acceptV1)
+
+        // Changing keys from a server with its own setting leaves the shared rules alone.
+        val dirC = Files.createTempDirectory("policy-c").toFile()
+        MarkKeyFile(File(dirC, "mark-signing.key")).save(
+            MarkKeyFile.Contents(listOf(MarkSigner.newSecret()), MarkKeyFile.LegacyMarks.ACCEPT, "")
+        )
+        val c = MarkKeyring.load(dirC, MemoryLedgerStorage(logger, shared), logger)
+        assertEquals(MarkKeyFile.LegacyMarks.ACCEPT, c.legacyMarks)
+        MarkKeyring.rotate(dirC, MemoryLedgerStorage(logger, shared), logger)
+        assertEquals(MarkKeyFile.LegacyMarks.IGNORE, MarkKeyring.readPolicy(shared[MarkKeyring.SHARED_KEYRING_NAME])!!.legacyMarks)
+    }
+
+    @Test
+    fun `a keyring from an older version gets its rules from a server that knows them`() = runBlocking {
+        val shared = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val dirA = Files.createTempDirectory("old-ring-a").toFile()
+        MarkKeyring.load(dirA, MemoryLedgerStorage(logger, shared), logger)
+        val name = MarkKeyring.SHARED_KEYRING_NAME
+        shared[name] = MarkKeyring.serializeKeyring(MarkKeyFile(File(dirA, "mark-signing.key")).load()!!, policy = null)
+
+        val storageB = MemoryLedgerStorage(logger, shared)
+        storageB.appendBuilt(alice, LedgerAction.PICKUP, Material.DIAMOND_BLOCK, 1, LedgerMetadata())
+        val b = MarkKeyring.load(Files.createTempDirectory("old-ring-b").toFile(), storageB, logger)
+        assertEquals(MarkKeyFile.LegacyMarks.ACCEPT, b.legacyMarks)
+        assertEquals(null, MarkKeyring.readPolicy(shared[name]), "a guess is not shared")
+
+        MarkKeyring.load(dirA, MemoryLedgerStorage(logger, shared), logger)
+        assertEquals(MarkKeyFile.LegacyMarks.IGNORE, MarkKeyring.readPolicy(shared[name])!!.legacyMarks)
     }
 
     @Test

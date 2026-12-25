@@ -469,7 +469,29 @@ object MarkKeyring {
     private const val SHARED_NAME = "mark-signing-key"
     internal const val SHARED_KEYRING_NAME = "mark-signing-keyring"
 
-    internal fun serializeKeyring(contents: MarkKeyFile.Contents): String {
+    /** What every server on a shared database does with marks from before signing. */
+    internal class SharedPolicy(val legacyMarks: MarkKeyFile.LegacyMarks, val acceptV1: Boolean)
+
+    /** Null when the keyring was written by a version that did not share this. */
+    internal fun readPolicy(keyringJson: String?): SharedPolicy? {
+        if (keyringJson.isNullOrBlank()) return null
+        val obj = runCatching { org.json.JSONObject(keyringJson) }.getOrNull() ?: return null
+        val legacy = when (obj.optString("legacyMarks", "")) {
+            "ACCEPT" -> MarkKeyFile.LegacyMarks.ACCEPT
+            "IGNORE" -> MarkKeyFile.LegacyMarks.IGNORE
+            else -> return null
+        }
+        return SharedPolicy(legacy, obj.optBoolean("acceptV1", legacy == MarkKeyFile.LegacyMarks.ACCEPT))
+    }
+
+    /** The first server's [policy] stays in place when another one with its own setting writes the keyring. */
+    private suspend fun writeKeyring(storage: LedgerStorage, contents: MarkKeyFile.Contents, policy: SharedPolicy?) =
+        storage.writeSharedValue(SHARED_KEYRING_NAME, serializeKeyring(contents, policy))
+
+    internal fun serializeKeyring(
+        contents: MarkKeyFile.Contents,
+        policy: SharedPolicy? = SharedPolicy(contents.legacyMarks, contents.acceptV1)
+    ): String {
         val encoder = Base64.getEncoder()
         val obj = org.json.JSONObject()
         obj.put("active", encoder.encodeToString(contents.keys.first()))
@@ -485,13 +507,18 @@ object MarkKeyring {
         val retiredArr = org.json.JSONArray()
         contents.retiredKeyIds.sorted().forEach { retiredArr.put(it) }
         obj.put("retired", retiredArr)
+        if (policy != null) {
+            obj.put("legacyMarks", policy.legacyMarks.name)
+            obj.put("acceptV1", policy.acceptV1)
+        }
         return obj.toString()
     }
 
     internal fun mergeRemoteKeyring(
         local: MarkKeyFile.Contents,
         remoteJson: String?,
-        remoteActiveFallback: String? = null
+        remoteActiveFallback: String? = null,
+        localJustCreated: Boolean = false
     ): Pair<MarkKeyFile.Contents, Boolean> {
         val decoder = Base64.getDecoder()
         fun decodeValid(b64: String?): ByteArray? =
@@ -534,7 +561,8 @@ object MarkKeyring {
             active = remoteActive
             seenIds.add(MarkSigner.idOf(active))
             val oldId = MarkSigner.idOf(oldActive)
-            if (oldId !in mergedRetired && seenIds.add(oldId)) {
+            // A key made moments ago has signed nothing, so there is nothing to keep it for.
+            if (!localJustCreated && oldId !in mergedRetired && seenIds.add(oldId)) {
                 mergedPrevious.add(oldActive)
                 mergedAddedAt.putIfAbsent(oldId, Instant.now().toString())
             }
@@ -567,12 +595,13 @@ object MarkKeyring {
         val activePrevIds = mergedPrevious.mapTo(HashSet()) { MarkSigner.idOf(it) }
         mergedAddedAt.keys.retainAll(activePrevIds)
         mergedRetired.remove(MarkSigner.idOf(active))
+        val policy = if (localJustCreated) readPolicy(remoteJson) else null
 
         return MarkKeyFile.Contents(
             keys = listOf(active) + mergedPrevious,
-            legacyMarks = local.legacyMarks,
+            legacyMarks = policy?.legacyMarks ?: local.legacyMarks,
             created = local.created,
-            acceptV1 = local.acceptV1,
+            acceptV1 = policy?.acceptV1 ?: local.acceptV1,
             previousAddedAt = mergedAddedAt,
             retiredKeyIds = mergedRetired
         ) to changed
@@ -655,7 +684,9 @@ object MarkKeyring {
         val localB64 = encoder.encodeToString(contents.keys.first())
         val shared = storage.sharedSecret(SHARED_NAME, localB64)
         val remoteKeyring = storage.readSharedValue(SHARED_KEYRING_NAME)
-        val (merged, adopted) = mergeRemoteKeyring(contents, remoteKeyring, remoteActiveFallback = shared.takeIf { it != localB64 })
+        val (merged, adopted) = mergeRemoteKeyring(
+            contents, remoteKeyring, remoteActiveFallback = shared.takeIf { it != localB64 }, localJustCreated = created
+        )
         contents = merged
         if (shared != localB64 && !adopted) {
             logger.warning("[Marks] The shared signing key '$SHARED_NAME' in the database is not valid Base64" +
@@ -671,8 +702,11 @@ object MarkKeyring {
         if (retiredOnLoad.isNotEmpty()) {
             logger.info("[Marks] Auto-retired ${retiredOnLoad.size} signing key(s) past grace period (${graceDays}d): ${retiredOnLoad.joinToString(", ")}")
         }
-        if (remoteKeyring == null || retiredOnLoad.isNotEmpty()) {
-            runCatching { storage.writeSharedValue(SHARED_KEYRING_NAME, serializeKeyring(contents)) }
+        val sharedPolicy = readPolicy(remoteKeyring)
+        // A server that just joined only guessed its own policy, so it leaves that to the others.
+        val ownPolicy = if (created && adopted) null else SharedPolicy(contents.legacyMarks, contents.acceptV1)
+        if (remoteKeyring == null || retiredOnLoad.isNotEmpty() || (sharedPolicy == null && ownPolicy != null)) {
+            runCatching { writeKeyring(storage, contents, sharedPolicy ?: ownPolicy) }
         }
         val effectiveAcceptV1 = acceptV1Override ?: contents.acceptV1
         return Loaded(
@@ -690,12 +724,14 @@ object MarkKeyring {
     }
 
     /** Another server may have changed the shared keys since this one last read them. */
-    private suspend fun withSharedKeys(local: MarkKeyFile.Contents, storage: LedgerStorage): MarkKeyFile.Contents =
-        mergeRemoteKeyring(
-            local,
-            storage.readSharedValue(SHARED_KEYRING_NAME),
-            remoteActiveFallback = storage.readSharedValue(SHARED_NAME)
-        ).first
+    private suspend fun withSharedKeys(
+        local: MarkKeyFile.Contents,
+        storage: LedgerStorage
+    ): Pair<MarkKeyFile.Contents, SharedPolicy> {
+        val remote = storage.readSharedValue(SHARED_KEYRING_NAME)
+        val merged = mergeRemoteKeyring(local, remote, remoteActiveFallback = storage.readSharedValue(SHARED_NAME)).first
+        return merged to (readPolicy(remote) ?: SharedPolicy(local.legacyMarks, local.acceptV1))
+    }
 
     suspend fun rotate(
         dataFolder: File,
@@ -707,7 +743,7 @@ object MarkKeyring {
         val keyFile = MarkKeyFile(File(dataFolder, FILE_NAME))
         val local = keyFile.load(logger)
             ?: throw IllegalStateException("$FILE_NAME is missing or unreadable")
-        val current = withSharedKeys(local, storage)
+        val (current, policy) = withSharedKeys(local, storage)
         val oldActive = current.keys.first()
         val oldId = MarkSigner.idOf(oldActive)
         val takenIds = current.keys.mapTo(HashSet(current.retiredKeyIds)) { MarkSigner.idOf(it) }
@@ -727,7 +763,7 @@ object MarkKeyring {
         keyFile.save(updated)
         val encoder = Base64.getEncoder()
         storage.writeSharedValue(SHARED_NAME, encoder.encodeToString(newActive))
-        storage.writeSharedValue(SHARED_KEYRING_NAME, serializeKeyring(updated))
+        writeKeyring(storage, updated, policy)
         val signer = MarkSigner(
             updated.keys,
             acceptV1 = acceptV1Override ?: updated.acceptV1,
@@ -750,7 +786,7 @@ object MarkKeyring {
         val keyFile = MarkKeyFile(File(dataFolder, FILE_NAME))
         val local = keyFile.load(logger)
             ?: return RetireResult.Rejected("$FILE_NAME is missing or unreadable.")
-        val current = withSharedKeys(local, storage)
+        val (current, policy) = withSharedKeys(local, storage)
         val activeId = MarkSigner.idOf(current.keys.first())
         if (normalized == activeId) {
             return RetireResult.Rejected("Cannot retire the active signing key ($activeId). Rotate first.")
@@ -771,7 +807,7 @@ object MarkKeyring {
             retiredKeyIds = nextRetired
         )
         keyFile.save(updated)
-        storage.writeSharedValue(SHARED_KEYRING_NAME, serializeKeyring(updated))
+        writeKeyring(storage, updated, policy)
         val signer = MarkSigner(
             updated.keys,
             acceptV1 = acceptV1Override ?: updated.acceptV1,
