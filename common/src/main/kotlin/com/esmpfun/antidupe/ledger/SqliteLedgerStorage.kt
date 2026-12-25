@@ -66,9 +66,10 @@ class SqliteLedgerStorage private constructor(
                     st.execute("PRAGMA busy_timeout=5000")
                     // Only takes effect when creating a new database; lets later prunes reclaim disk pages.
                     runCatching { st.execute("PRAGMA auto_vacuum = INCREMENTAL") }
-                    enableWriteAheadLog(st, logger)
+                    val fastSaving = enableWriteAheadLog(st, logger)
                     runCatching { st.execute("PRAGMA journal_size_limit=67108864") }
-                    st.execute("PRAGMA synchronous=NORMAL")
+                    // Without write-ahead logging, NORMAL can damage the file in a power cut.
+                    st.execute("PRAGMA synchronous=${if (fastSaving) "NORMAL" else "FULL"}")
                     st.execute("""
                         CREATE TABLE IF NOT EXISTS ledger_entries (
                             id TEXT PRIMARY KEY,
@@ -272,7 +273,7 @@ class SqliteLedgerStorage private constructor(
          * Network storage (NFS, SMB) and some container mounts cannot do that, and a full disk
          * breaks it too, so fall back to the slower journal instead of failing to start.
          */
-        private fun enableWriteAheadLog(st: java.sql.Statement, logger: Logger) {
+        private fun enableWriteAheadLog(st: java.sql.Statement, logger: Logger): Boolean {
             val mode = try {
                 st.executeQuery("PRAGMA journal_mode=WAL").use { rs ->
                     if (rs.next()) rs.getString(1)?.lowercase() else null
@@ -281,7 +282,7 @@ class SqliteLedgerStorage private constructor(
                 logger.warning("[Ledger] Could not turn on the faster saving mode: ${e.message}")
                 null
             }
-            if (mode == "wal") return
+            if (mode == "wal") return true
 
             logger.warning("[Ledger] This server's storage does not support the faster way of saving the ledger.")
             logger.warning("[Ledger] Switching to the slower, safe way. Nothing is lost and no setting needs changing.")
@@ -291,6 +292,7 @@ class SqliteLedgerStorage private constructor(
             } catch (e: java.sql.SQLException) {
                 logger.warning("[Ledger] Could not switch saving modes either: ${e.message}")
             }
+            return false
         }
     }
 
