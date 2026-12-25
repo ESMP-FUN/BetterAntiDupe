@@ -171,13 +171,15 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                                 .clickRunCommand(
                                     Messages.msgFor(sender, "commands.verdict.confirm-button"),
                                     "/adp ledger confirm $resolvedName --confirm$reasonSuffix",
-                                    Messages.msgFor(sender, "commands.verdict.confirm-hover")
+                                    Messages.msgFor(sender, "commands.verdict.confirm-hover"),
+                                    player = resolvedName
                                 )
                                 .text(" ")
                                 .clickRunCommand(
                                     Messages.msgFor(sender, "commands.verdict.cancel-button"),
                                     "/adp ledger confirm $resolvedName --cancel",
-                                    Messages.msgFor(sender, "commands.verdict.cancel-hover")
+                                    Messages.msgFor(sender, "commands.verdict.cancel-hover"),
+                                    player = resolvedName
                                 )
                                 .build()
                         )
@@ -255,19 +257,22 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                                 .clickRunCommand(
                                     Messages.msgFor(sender, "alerts.buttons.history"),
                                     "/adp ledger history $name",
-                                    Messages.msgFor(sender, "alerts.buttons.history-hover", "player" to name)
+                                    Messages.msgFor(sender, "alerts.buttons.history-hover", "player" to name),
+                                    player = name
                                 )
                                 .text(" ")
                                 .clickRunCommand(
                                     Messages.msgFor(sender, "alerts.buttons.stash"),
                                     "/adp ledger stash $name",
-                                    Messages.msgFor(sender, "alerts.buttons.stash-hover", "player" to name)
+                                    Messages.msgFor(sender, "alerts.buttons.stash-hover", "player" to name),
+                                    player = name
                                 )
                             if (canRemove) {
                                 row.text(" ").clickRunCommand(
                                     Messages.msgFor(sender, "commands.remove.confirm-button"),
                                     "/adp ledger remove $name",
-                                    Messages.msgFor(sender, "commands.buttons.remove-preview-hover", "player" to name)
+                                    Messages.msgFor(sender, "commands.buttons.remove-preview-hover", "player" to name),
+                                    player = name
                                 )
                             }
                             sender.sendChat(row.build())
@@ -364,29 +369,34 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                         row.clickRunCommand(
                             Messages.msgFor(sender, "commands.remove.confirm-button"),
                             "/adp ledger remove ${target.name}",
-                            Messages.msgFor(sender, "commands.buttons.remove-preview-hover", "player" to target.name)
+                            Messages.msgFor(sender, "commands.buttons.remove-preview-hover", "player" to target.name),
+                            player = target.name
                         ).text(" ")
                     }
                     if (sender.hasPermission("antidupe.ledger.manage")) {
                         row.clickRunCommand(
                             Messages.msgFor(sender, "commands.buttons.confirm"),
                             "/adp ledger confirm ${target.name}",
-                            Messages.msgFor(sender, "commands.buttons.confirm-hover", "player" to target.name)
+                            Messages.msgFor(sender, "commands.buttons.confirm-hover", "player" to target.name),
+                            player = target.name
                         ).text(" ").clickRunCommand(
                             Messages.msgFor(sender, "commands.buttons.clear"),
                             "/adp ledger clear ${target.name}",
-                            Messages.msgFor(sender, "commands.buttons.clear-hover", "player" to target.name)
+                            Messages.msgFor(sender, "commands.buttons.clear-hover", "player" to target.name),
+                            player = target.name
                         ).text(" ")
                     }
                     if (sender.hasPermission("antidupe.ledger.view")) {
                         row.clickRunCommand(
                             Messages.msgFor(sender, "alerts.buttons.history"),
                             "/adp ledger history ${target.name}",
-                            Messages.msgFor(sender, "alerts.buttons.history-hover", "player" to target.name)
+                            Messages.msgFor(sender, "alerts.buttons.history-hover", "player" to target.name),
+                            player = target.name
                         ).text(" ").clickRunCommand(
                             Messages.msgFor(sender, "alerts.buttons.stash"),
                             "/adp ledger stash ${target.name}",
-                            Messages.msgFor(sender, "alerts.buttons.stash-hover", "player" to target.name)
+                            Messages.msgFor(sender, "alerts.buttons.stash-hover", "player" to target.name),
+                            player = target.name
                         )
                     }
                     sender.sendChat(row.build())
@@ -443,7 +453,7 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                             .text(Messages.msgFor(sender, "commands.remove.preview-confirm").trimEnd() + " ")
                             .clickRunCommand(Messages.msgFor(sender, "commands.remove.confirm-button"),
                                 "/adp ledger remove ${target.name} confirm",
-                                hover = Messages.msgFor(sender, "commands.remove.confirm-hover"))
+                                hover = Messages.msgFor(sender, "commands.remove.confirm-hover"), player = target.name)
                             .build())
                     } else {
                         sender.sendMessage(Messages.msgFor(sender, "commands.remove.preview-confirm-console",
@@ -461,6 +471,11 @@ internal class LedgerActionCommands(private val support: CommandSupport) {
                 support.scheduler.runMain(Runnable {
                     if (outcome == null) {
                         sender.sendMessage(Messages.msgFor(sender, "commands.remove.must-be-online"))
+                        return@Runnable
+                    }
+                    if (outcome.isEmpty()) {
+                        sender.sendMessage(Messages.msgFor(sender, "commands.reconcile.skipped",
+                            "reason" to Messages.msgFor(sender, "commands.reconcile.skip-moving-items")))
                         return@Runnable
                     }
                     if (outcome.values.all { it.removed <= 0 && it.unreachable <= 0 }) {

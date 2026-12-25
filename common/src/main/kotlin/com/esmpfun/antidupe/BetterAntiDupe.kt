@@ -697,10 +697,10 @@ class BetterAntiDupe : JavaPlugin() {
                     val withButtons = com.esmpfun.antidupe.util.Chat.line()
                         .text(message).text(" ")
                         .clickRunCommand(Messages.msgFor(player, "alerts.buttons.history"), "/adp ledger history $name",
-                            hover = Messages.msgFor(player, "alerts.buttons.history-hover", "player" to name))
+                            hover = Messages.msgFor(player, "alerts.buttons.history-hover", "player" to name), player = name)
                         .text(" ")
                         .clickRunCommand(Messages.msgFor(player, "alerts.buttons.stash"), "/adp ledger stash $name",
-                            hover = Messages.msgFor(player, "alerts.buttons.stash-hover", "player" to name))
+                            hover = Messages.msgFor(player, "alerts.buttons.stash-hover", "player" to name), player = name)
                         .build()
                     with(com.esmpfun.antidupe.util.Chat) { player.sendChat(withButtons) }
                 } else {

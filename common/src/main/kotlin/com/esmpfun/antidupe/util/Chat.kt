@@ -3,6 +3,7 @@
 // on Spigot; this one path works on all three platforms and the deprecation is docs-only.
 package com.esmpfun.antidupe.util
 
+import com.esmpfun.antidupe.isSafeCommandName
 import net.md_5.bungee.api.chat.BaseComponent
 import net.md_5.bungee.api.chat.ClickEvent
 import net.md_5.bungee.api.chat.ComponentBuilder
@@ -123,12 +124,16 @@ object Chat {
         /**
          * [command] must be a plugin command: since MC 1.21.6 the client shows a permissions
          * confirmation dialog for click-events that run vanilla commands such as `/tp`.
+         * Pass the [player] named in [command]: a name with a space in it would become extra
+         * words of the command, so such a button is shown without a click.
          */
         fun clickRunCommand(
             display: String,
             command: String,
-            hover: String = ""
+            hover: String = "",
+            player: String? = null
         ): Builder {
+            if (player != null && !isSafeCommandName(player)) return text(display)
             val parts = TextComponent.fromLegacyText(display)
             for (part in parts) {
                 part.clickEvent = ClickEvent(ClickEvent.Action.RUN_COMMAND, command)

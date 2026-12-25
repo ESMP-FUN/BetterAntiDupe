@@ -297,6 +297,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
         sender: CommandSender,
         page: Int,
         hasNext: Boolean,
+        player: String? = null,
         commandForPage: (Int) -> String
     ) {
         if (page <= 1 && !hasNext) return
@@ -306,7 +307,8 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                 line.clickRunCommand(
                     Messages.msgFor(sender, "commands.pagination.prev"),
                     commandForPage(page - 1),
-                    Messages.msgFor(sender, "commands.pagination.prev-hover", "page" to (page - 1))
+                    Messages.msgFor(sender, "commands.pagination.prev-hover", "page" to (page - 1)),
+                    player
                 ).text(" ")
             }
             line.text(Messages.msgFor(sender, "commands.pagination.page", "page" to page))
@@ -314,7 +316,8 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                 line.text(" ").clickRunCommand(
                     Messages.msgFor(sender, "commands.pagination.next"),
                     commandForPage(page + 1),
-                    Messages.msgFor(sender, "commands.pagination.next-hover", "page" to (page + 1))
+                    Messages.msgFor(sender, "commands.pagination.next-hover", "page" to (page + 1)),
+                    player
                 )
             }
             sender.sendChat(line.build())
@@ -381,7 +384,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                             "time" to time, "action" to support.actionLabel(sender, entry.action), "qty" to qty,
                             "material" to if (aboutItem) entry.material.name else "", "witness" to witness).trimEnd() + attribution)
                     }
-                    sendPaginationFooter(sender, page, hasNext) { targetPage ->
+                    sendPaginationFooter(sender, page, hasNext, resolvedName) { targetPage ->
                         if (filter != null) "/adp ledger history $resolvedName $filter $targetPage"
                         else "/adp ledger history $resolvedName $targetPage"
                     }
@@ -462,29 +465,34 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                     .clickRunCommand(
                         Messages.msgFor(sender, "alerts.buttons.history"),
                         "/adp ledger history $playerName",
-                        Messages.msgFor(sender, "alerts.buttons.history-hover", "player" to playerName)
+                        Messages.msgFor(sender, "alerts.buttons.history-hover", "player" to playerName),
+                        player = playerName
                     )
                     .text(" ")
                     .clickRunCommand(
                         Messages.msgFor(sender, "alerts.buttons.stash"),
                         "/adp ledger stash $playerName",
-                        Messages.msgFor(sender, "alerts.buttons.stash-hover", "player" to playerName)
+                        Messages.msgFor(sender, "alerts.buttons.stash-hover", "player" to playerName),
+                        player = playerName
                     )
                 if (canManage) {
                     row.text(" ").clickRunCommand(
                         Messages.msgFor(sender, "commands.buttons.reconcile"),
                         "/adp ledger reconcile $playerName",
-                        Messages.msgFor(sender, "commands.buttons.reconcile-hover", "player" to playerName)
+                        Messages.msgFor(sender, "commands.buttons.reconcile-hover", "player" to playerName),
+                        player = playerName
                     )
                     row.text(" ").clickRunCommand(
                         Messages.msgFor(sender, "commands.buttons.clear"),
                         "/adp ledger clear $playerName",
-                        Messages.msgFor(sender, "commands.buttons.clear-hover", "player" to playerName)
+                        Messages.msgFor(sender, "commands.buttons.clear-hover", "player" to playerName),
+                        player = playerName
                     )
                     row.text(" ").clickRunCommand(
                         Messages.msgFor(sender, "commands.buttons.confirm"),
                         "/adp ledger confirm $playerName",
-                        Messages.msgFor(sender, "commands.buttons.confirm-hover", "player" to playerName)
+                        Messages.msgFor(sender, "commands.buttons.confirm-hover", "player" to playerName),
+                        player = playerName
                     )
                 }
                 sender.sendChat(row.build())
@@ -587,7 +595,7 @@ internal class LedgerQueryCommands(private val support: CommandSupport) {
                             sender.sendMessage(prefix + Messages.msgFor(sender, "commands.stash.location-unknown"))
                         }
                     }
-                    sendPaginationFooter(sender, page, hasNext) { targetPage -> "/adp ledger stash $resolvedName $targetPage" }
+                    sendPaginationFooter(sender, page, hasNext, resolvedName) { targetPage -> "/adp ledger stash $resolvedName $targetPage" }
                 })
             }
         }
