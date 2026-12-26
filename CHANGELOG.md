@@ -13,6 +13,7 @@ The format follows [Common Changelog](https://common-changelog.org/) (with an Un
 - Stop false alerts when washing or crafter-dyeing shulker boxes, picking up partial stacks, or leaving Creative mode while moving items.
 - Prevent grave pickups and untrusted owner marks from double-crediting a player's ledger.
 - Sync legacy owner-mark rules to new servers joining a Redis network.
+- Hide the owner mark on items shown in chat, death messages, and trade menus, where modified game clients could still read it.
 - Disable clickable chat buttons for player names containing spaces.
 - Fall back to full ledger writes when write-ahead logging is unavailable on network storage.
 

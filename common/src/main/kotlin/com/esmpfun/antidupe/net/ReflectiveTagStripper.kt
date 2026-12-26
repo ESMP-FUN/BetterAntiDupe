@@ -13,11 +13,13 @@ import org.bukkit.block.Campfire
 import org.bukkit.entity.Player
 import org.bukkit.inventory.BlockInventoryHolder
 import org.bukkit.inventory.ItemStack
+import org.bukkit.inventory.MerchantRecipe
 import org.bukkit.inventory.meta.BlockStateMeta
 import org.bukkit.inventory.meta.BundleMeta
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.LongAdder
@@ -230,13 +232,24 @@ class ReflectiveTagStripper(
         "ClientboundSetEntityDataPacket", "PacketPlayOutEntityMetadata",   // dropped items AND item frames
         "ClientboundSetPlayerInventoryPacket",   // 1.21.2+ direct slot set
         "ClientboundSetCursorItemPacket",        // 1.21.2+ carried cursor item
+        "ClientboundMerchantOffersPacket", "PacketPlayOutOpenWindowMerchant",
     )
 
-    /**
-     * Item-bearing packets deliberately left unstripped. Villager offers are built by the villager,
-     * never tagged by us, so only strict mode has anything to hide in them.
-     */
-    private val unstrippedUnlessStrict = setOf("ClientboundMerchantOffersPacket", "PacketPlayOutOpenWindowMerchant")
+    private val componentClass: Class<*>? =
+        listOf("net.minecraft.network.chat.Component", "net.minecraft.network.chat.IChatBaseComponent")
+            .firstNotNullOfOrNull { runCatching { Class.forName(it) }.getOrNull() }
+    private val textRewriter = componentClass?.let { ComponentRewriter(it, nmsItemClass, ::stripItem) }
+
+    // Rebuilding a trade goes through CraftMerchantRecipe, which copes with every version's MerchantOffer.
+    private val craftRecipeClass: Class<*>? = runCatching {
+        Class.forName(craftItemStackClass.name.replace("CraftItemStack", "CraftMerchantRecipe"))
+    }.getOrNull()
+    private val recipeFromOffer = craftRecipeClass?.declaredConstructors
+        ?.firstOrNull { it.parameterCount == 1 }?.apply { isAccessible = true }
+    private val recipeFromBukkit = runCatching { craftRecipeClass?.getMethod("fromBukkit", MerchantRecipe::class.java) }.getOrNull()
+    private val recipeToOffer = runCatching { craftRecipeClass?.getMethod("toMinecraft") }.getOrNull()
+
+    private val localeNow = ThreadLocal<Locale?>()
 
     /** Packet class names / keys already logged, so each warning fires once. */
     private val loggedKeys = ConcurrentHashMap.newKeySet<String>()
@@ -253,8 +266,6 @@ class ReflectiveTagStripper(
         compoundTagClass = compoundTagClass,
         targetPackets = targetPackets,
         tagPackets = TAG_PACKETS,
-        unstrippedUnlessStrict = unstrippedUnlessStrict,
-        stripAll = policy.stripAll,
         stripItem = ::stripItem,
         stripTag = { tag ->
             nbtStripper.strippedCopy(tag, strict = strictNow.get()) { name, effectiveStrict ->
@@ -267,6 +278,7 @@ class ReflectiveTagStripper(
             val summary = when (kind) {
                 "tag" -> "Could not remove hidden owner marks from block-entity data sent to players, so marks on blocks may be visible in game clients."
                 "bundle" -> "Could not inspect part of a bundled packet sent to players, so hidden owner marks may be visible in game clients."
+                "text" -> "Could not remove hidden owner marks from an item shown in chat, so they may be visible in game clients."
                 "chunk-entry" -> "Could not remove hidden owner marks from one block-entity entry in a chunk packet, so it may be visible in game clients."
                 else -> "Could not remove hidden owner marks from item data sent to players, so they may be visible in game clients."
             }
@@ -287,7 +299,10 @@ class ReflectiveTagStripper(
             )
         },
         onPacketInspected = { packetsInspected.increment() },
-        onTagStripped = { blockEntityTagsStripped.increment() }
+        onTagStripped = { blockEntityTagsStripped.increment() },
+        componentClass = componentClass,
+        stripText = { textRewriter?.rewrite(it, localeNow.get()) },
+        stripOffers = ::stripOffers
     )
 
     private fun logOnce(key: String, summary: String, cause: Throwable? = null) {
@@ -383,7 +398,8 @@ class ReflectiveTagStripper(
         if (channel == null || !channel.isOpen) return
         val handler = StripHandler(
             exempt = exemptStates[playerId] ?: false,
-            creative = creativeStates[playerId] ?: false
+            creative = creativeStates[playerId] ?: false,
+            locale = { runCatching { Locale.forLanguageTag(player.locale.replace('_', '-')) }.getOrNull() }
         )
         handlers.put(playerId, handler)?.active = false
         runOnEventLoop(channel) {
@@ -471,7 +487,8 @@ class ReflectiveTagStripper(
 
     private inner class StripHandler(
         @Volatile var exempt: Boolean,
-        @Volatile var creative: Boolean
+        @Volatile var creative: Boolean,
+        private val locale: () -> Locale?
     ) : ChannelOutboundHandlerAdapter() {
         @Volatile var active: Boolean = true
 
@@ -482,6 +499,7 @@ class ReflectiveTagStripper(
             }
             val out = try {
                 strictNow.set(policy.stripAll && !creative)
+                localeNow.set(locale())
                 rewriter.rewriteOutgoing(msg, 0)
             } catch (e: Throwable) {
                 failures.increment()
@@ -489,6 +507,7 @@ class ReflectiveTagStripper(
                 msg
             } finally {
                 strictNow.remove()
+                localeNow.remove()
             }
             super.write(ctx, out, promise)
         }
@@ -504,6 +523,34 @@ class ReflectiveTagStripper(
         if (!stripBukkitStack(bukkit, 0)) return null
         itemsStripped.increment()
         return asNMSCopy.invoke(null, bukkit)
+    }
+
+    /** @return a fresh trade list with the offending keys removed, or null if nothing to strip. */
+    private fun stripOffers(offers: List<*>): Any? {
+        val read = recipeFromOffer ?: return null
+        val build = recipeFromBukkit ?: return null
+        val toOffer = recipeToOffer ?: return null
+        var changed = false
+        val out = offers.map { offer ->
+            val old = read.newInstance(offer ?: return@map null) as MerchantRecipe
+            val result = old.result.clone()
+            val ingredients = old.ingredients.map { it.clone() }
+            val hit = (listOf(result) + ingredients).count { stripBukkitStack(it, 0) } > 0
+            if (!hit) return@map offer
+            changed = true
+            val new = MerchantRecipe(
+                result, old.uses, old.maxUses, old.hasExperienceReward(), old.villagerExperience,
+                old.priceMultiplier, old.demand, old.specialPrice
+            )
+            new.ingredients = ingredients
+            toOffer.invoke(build.invoke(null, new))
+        }
+        if (!changed) return null
+        @Suppress("UNCHECKED_CAST")
+        val list = offers.javaClass.getConstructor().newInstance() as MutableList<Any?>
+        list.addAll(out)
+        itemsStripped.increment()
+        return list
     }
 
     private fun stripBukkitStack(

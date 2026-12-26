@@ -294,7 +294,7 @@ Restart the server after changing `hide_tag_from_clients`, `strip_all_custom_dat
 
 * **Staff permission (`antidupe.tag.view`):** defaults to nobody. Changes apply within a few seconds without relogging. Do not grant the wildcard `antidupe.*` in LuckPerms, because it also grants `antidupe.tag.view`.
 * **Creative mode:** the game client sends its own copy of items back to the server in Creative mode. BetterAntiDupe still hides its own mark there and re-applies it when the player leaves Creative, and automatically pauses strict third-party stripping in Creative so other plugins' item data is not wiped.
-* **Packet and chat plugins:** ViaVersion works out of the box. Plugins that edit outbound items in packet listeners closer to the encoder (such as ProtocolLib or PacketEvents) run after tag hiding. Chat hover items (such as death messages or InteractiveChat) are not currently stripped.
+* **Packet and chat plugins:** ViaVersion works out of the box. Plugins that edit outbound items in packet listeners closer to the encoder (such as ProtocolLib or PacketEvents) run after tag hiding. Items shown in chat, death messages and trade menus are covered too.
 
 </details>
 

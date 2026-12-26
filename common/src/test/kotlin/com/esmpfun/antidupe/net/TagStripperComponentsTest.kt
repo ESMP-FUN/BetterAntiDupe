@@ -116,8 +116,6 @@ class TagStripperComponentsTest {
             compoundTagClass = FakeCompound::class.java,
             targetPackets = setOf("NarrowCtorPacket", "NonNullListPacket"),
             tagPackets = setOf("FakeTagPacket", "FakeChunkPacket"),
-            unstrippedUnlessStrict = emptySet(),
-            stripAll = false,
             stripItem = { obj ->
                 val item = obj as FakeItem
                 if (item.marked) FakeItem(item.id, marked = false) else null
@@ -200,8 +198,6 @@ class TagStripperComponentsTest {
             compoundTagClass = FakeCompound::class.java,
             targetPackets = setOf("NarrowCtorPacket"),
             tagPackets = setOf("FakeTagPacket"),
-            unstrippedUnlessStrict = emptySet(),
-            stripAll = false,
             stripItem = { obj ->
                 val item = obj as FakeItem
                 if (item.marked) FakeItem(item.id, marked = false) else null
@@ -222,5 +218,53 @@ class TagStripperComponentsTest {
         rewriter.rewriteOutgoing(FakeTagPacket(FakeCompound(mutableMapOf("mark" to true))))
         assertEquals(3, inspected)
         assertEquals(1, stripped)
+    }
+
+    private interface FakeText
+    private interface HoverEvent
+    @JvmRecord private data class ShowItem(val item: FakeItem) : HoverEvent
+    private class TextStyle(@JvmField val hover: HoverEvent?) {
+        fun with(hover: HoverEvent?): TextStyle = TextStyle(hover)
+    }
+    private open class Contents
+    private class Translated(@JvmField val key: String, @JvmField val fallback: String?, @JvmField val args: Array<Any?>) : Contents()
+    private class Text(
+        @JvmField val contents: Contents, @JvmField val siblings: List<FakeText>, @JvmField val style: TextStyle
+    ) : FakeText
+    @JvmRecord private data class ChatPacket(val content: FakeText, val overlay: Boolean)
+    private class OptionalChatPacket(@JvmField val content: java.util.Optional<FakeText>)
+
+    private fun itemText(marked: Boolean) = Text(Contents(), emptyList(), TextStyle(ShowItem(FakeItem("x", marked))))
+
+    @Test
+    fun `an item shown in chat loses its mark wherever it sits, and other text is passed on as it is`() {
+        val texts = ComponentRewriter(FakeText::class.java, FakeItem::class.java) {
+            val item = it as FakeItem
+            if (item.marked) FakeItem(item.id, marked = false) else null
+        }
+        val rewriter = PacketGraphRewriter(
+            nmsItemClass = FakeItem::class.java, compoundTagClass = null, targetPackets = emptySet(), tagPackets = emptySet(),
+            stripItem = { null }, stripTag = { null }, looksItemBearing = { false },
+            onPacketError = { _, _, e -> throw e }, onUnknownItemPacket = {}, onRebuildFailed = { error(it) },
+            componentClass = FakeText::class.java, stripText = { texts.rewrite(it, null) }
+        )
+        fun shown(t: FakeText) = ((t as Text).style.hover as ShowItem).item.marked
+
+        val plain = ChatPacket(itemText(false), true)
+        assertSame(plain, rewriter.rewriteOutgoing(plain))
+
+        val death = Text(Translated("death", null, arrayOf("Steve", itemText(true))), listOf(itemText(true), itemText(false)), TextStyle(null))
+        val out = rewriter.rewriteOutgoing(ChatPacket(death, true)) as ChatPacket
+        assertTrue(out.overlay)
+        val text = out.content as Text
+        val args = (text.contents as Translated).args
+        assertEquals("Steve", args[0])
+        assertFalse(shown(args[1] as FakeText))
+        assertFalse(shown(text.siblings[0]))
+        assertSame(death.siblings[1], text.siblings[1])
+        assertTrue(shown((death.contents as Translated).args[1] as FakeText), "the server's own text must not change")
+
+        val optional = rewriter.rewriteOutgoing(OptionalChatPacket(java.util.Optional.of(itemText(true)))) as OptionalChatPacket
+        assertFalse(shown(optional.content.get()))
     }
 }

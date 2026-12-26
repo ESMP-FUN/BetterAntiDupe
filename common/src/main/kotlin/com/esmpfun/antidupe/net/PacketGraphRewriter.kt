@@ -17,8 +17,6 @@ internal class PacketGraphRewriter(
     private val compoundTagClass: Class<*>?,
     private val targetPackets: Set<String>,
     private val tagPackets: Set<String>,
-    private val unstrippedUnlessStrict: Set<String>,
-    private val stripAll: Boolean,
     private val stripItem: (Any) -> Any?,
     private val stripTag: (Any) -> Any?,
     private val looksItemBearing: (Class<*>) -> Boolean,
@@ -27,8 +25,12 @@ internal class PacketGraphRewriter(
     private val onRebuildFailed: (packetName: String) -> Unit,
     private val onPacketInspected: () -> Unit = {},
     private val onTagStripped: () -> Unit = {},
+    /** The chat text type, or null where it could not be found. */
+    private val componentClass: Class<*>? = null,
+    private val stripText: (Any) -> Any? = { null },
+    private val stripOffers: (List<*>) -> Any? = { null },
 ) {
-    internal enum class PacketRoute { BUNDLE, TAG, ITEM, IGNORE_EXPECTED, IGNORE_UNKNOWN }
+    internal enum class PacketRoute { BUNDLE, TAG, ITEM, TEXT, IGNORE_UNKNOWN }
 
     private class BundleAccess(val subPacketsMethod: Method, val iterableCtor: Constructor<*>?)
     private class PairAccess(val getFirst: Method, val getSecond: Method, val ofMethod: Method)
@@ -55,10 +57,14 @@ internal class PacketGraphRewriter(
             name == "ClientboundBundlePacket" -> PacketRoute.BUNDLE
             name in tagPackets -> PacketRoute.TAG
             name in targetPackets -> PacketRoute.ITEM
-            !stripAll && name in unstrippedUnlessStrict -> PacketRoute.IGNORE_EXPECTED
+            componentClass != null && holdsText(c, componentClass) -> PacketRoute.TEXT
             else -> PacketRoute.IGNORE_UNKNOWN
         }
     }
+
+    private fun holdsText(cls: Class<*>, componentClass: Class<*>): Boolean = runCatching {
+        cls.declaredFields.any { !Modifier.isStatic(it.modifiers) && ComponentRewriter.holdsText(it, componentClass) }
+    }.getOrDefault(false)
 
     /** Rewrites [msg] (and nested bundles up to [MAX_BUNDLE_DEPTH]), returning the original on error. */
     fun rewriteOutgoing(msg: Any, bundleDepth: Int = 0): Any {
@@ -92,7 +98,15 @@ internal class PacketGraphRewriter(
                     msg
                 }
             }
-            PacketRoute.IGNORE_EXPECTED -> msg
+            PacketRoute.TEXT -> {
+                onPacketInspected()
+                try {
+                    rewritePacket(msg) ?: msg
+                } catch (e: Throwable) {
+                    onPacketError("text", cls.simpleName, e)
+                    msg
+                }
+            }
             PacketRoute.IGNORE_UNKNOWN -> {
                 val name = cls.simpleName
                 if (unknownLogged.add(name) && runCatching { looksItemBearing(cls) }.getOrDefault(false)) {
@@ -161,7 +175,11 @@ internal class PacketGraphRewriter(
 
     private fun rewriteValue(value: Any): Any? = when {
         nmsItemClass.isInstance(value) -> stripItem(value)
+        value.javaClass.simpleName in OFFER_LISTS -> stripOffers(value as List<*>)
         value is List<*> -> rewriteList(value)
+        componentClass?.isInstance(value) == true -> stripText(value)
+        value is Optional<*> && componentClass?.isInstance(value.orElse(null)) == true ->
+            stripText(value.get())?.let { Optional.of(it) }
         else -> null
     }
 
@@ -410,5 +428,6 @@ internal class PacketGraphRewriter(
 
     companion object {
         const val MAX_BUNDLE_DEPTH = 8
+        private val OFFER_LISTS = setOf("MerchantOffers", "MerchantRecipeList")
     }
 }

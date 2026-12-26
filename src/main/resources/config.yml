@@ -407,8 +407,7 @@ block_collect_to_cursor: false
 # wildcard antidupe.* in LuckPerms, because it also grants antidupe.tag.view.
 # ViaVersion works out of the box. Plugins that edit items in packet listeners
 # closer to the network encoder (such as ProtocolLib or PacketEvents) run after
-# hiding, and chat hover items from InteractiveChat or death messages are not
-# stripped.
+# hiding. Items shown in chat, death messages and trade menus are covered too.
 # Turn this off only if you need to see the mark on a client while debugging.
 hide_tag_from_clients: true
 

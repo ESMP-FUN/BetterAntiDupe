@@ -103,7 +103,7 @@ internal class NbtTreeStripper(
     }
 
     companion object {
-        const val DEFAULT_MAX_DEPTH = 32
+        const val DEFAULT_MAX_DEPTH = 160
         /** Where Bukkit keeps plugin item data inside the item's custom data. */
         const val BUKKIT_VALUES = "PublicBukkitValues"
     }
