@@ -1,5 +1,6 @@
 package com.esmpfun.antidupe.ledger
 
+import com.badbones69.crazycrates.paper.api.events.PlayerPrizeEvent
 import com.esmpfun.antidupe.platform.PlatformScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +15,7 @@ import org.bukkit.Server
 import org.bukkit.World
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Player
+import org.bukkit.event.Event
 import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerCommandPreprocessEvent
 import org.bukkit.inventory.Inventory
@@ -24,10 +26,14 @@ import org.bukkit.inventory.meta.BundleMeta
 import org.bukkit.inventory.meta.ItemMeta
 import org.bukkit.persistence.PersistentDataContainer
 import org.bukkit.persistence.PersistentDataType
+import org.bukkit.plugin.EventExecutor
 import org.bukkit.plugin.Plugin
+import org.bukkit.plugin.PluginManager
 import java.lang.reflect.Proxy
 import java.util.UUID
 import java.util.logging.Logger
+import su.nightexpress.excellentcrates.api.event.CrateObtainRewardEvent
+import su.nightexpress.excellentcrates.api.event.CrateOpenEvent
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -194,14 +200,17 @@ class PluginDeliveriesTest {
     }
 
     @Test
-    fun `DeliveryWatchPolicy merges baselines upward and isolates unbounded window`() {
+    fun `DeliveryWatchPolicy merges baselines upward and lowers them without ever raising one`() {
         val merged = DeliveryWatchPolicy.mergeBaselineUpward(
             mapOf("a" to 2, "b" to 5),
             mapOf("a" to 4, "b" to 3, "c" to 1),
         )
         assertEquals(mapOf("a" to 4, "b" to 5, "c" to 1), merged)
-        assertTrue(DeliveryWatchPolicy.isUnboundedActive(1000L, 1001L))
-        assertFalse(DeliveryWatchPolicy.isUnboundedActive(1001L, 1001L))
+        val lowered = DeliveryWatchPolicy.lowerBaseline(
+            mapOf("a" to 2, "b" to 5, "gone" to 3),
+            mapOf("a" to 4, "b" to 3, "c" to 1),
+        )
+        assertEquals(mapOf("a" to 2, "b" to 3), lowered)
     }
 
     @Test
@@ -281,6 +290,145 @@ class PluginDeliveriesTest {
             assertEquals(null, slots[2])
         } finally {
             scope.cancel()
+        }
+    }
+
+    /** A player with an inventory, and the listener for one hooked plugin's events. */
+    private class HookedShop(pluginName: String) {
+        val logger: Logger = Logger.getAnonymousLogger()
+        val alice: UUID = UUID.randomUUID()
+        val bob: UUID = UUID.randomUUID()
+        val slots = arrayOfNulls<ItemStack>(36)
+        val backend = ManualBackend()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val storage = MemoryLedgerStorage(logger)
+        private val executors = HashMap<Class<*>, EventExecutor>()
+        private val manager: PluginManager = proxy<PluginManager> { m, a ->
+            when (m) {
+                "registerEvent" -> { executors[a[0] as Class<*>] = a[3] as EventExecutor; null }
+                "getPlugins" -> arrayOf(plugin(pluginName))
+                else -> null
+            }
+        }
+        private val server: Server = proxy<Server> { m, _ ->
+            when (m) {
+                "getOnlinePlayers" -> emptyList<Player>()
+                "getPluginManager" -> manager
+                else -> null
+            }
+        }
+        private fun plugin(name: String): Plugin = proxy<Plugin> { m, _ ->
+            when (m) {
+                "isEnabled" -> true
+                "getName" -> name
+                "getLogger" -> logger
+                "getServer" -> server
+                else -> null
+            }
+        }
+        private val own = plugin("BetterAntiDupe")
+        val ownership = OwnershipManager(own, primaryKey = NamespacedKey("betterantidupe", "adp_owner"))
+        val deliveries = PluginDeliveries(
+            own, storage, ownership, setOf(Material.DIAMOND_BLOCK), SettleTracker(), scope,
+            PlatformScheduler(own, backend, logger), logger, null,
+        )
+        private val world = proxy<World> { m, _ -> if (m == "getName") "world" else null }
+        private val top = proxy<Inventory> { m, _ ->
+            when (m) {
+                "getType" -> InventoryType.CRAFTING
+                "getSize" -> 5
+                "getContents" -> arrayOfNulls<ItemStack>(5)
+                else -> null
+            }
+        }
+        private val view = proxy<InventoryView> { m, _ -> if (m == "getTopInventory") top else null }
+        private val inv = proxy<PlayerInventory> { m, a ->
+            when (m) {
+                "getSize" -> slots.size
+                "getContents", "getStorageContents" -> slots.clone()
+                "getItem" -> slots[a[0] as Int]
+                "setItem" -> { slots[a[0] as Int] = a[1] as ItemStack?; null }
+                "firstEmpty" -> slots.indexOfFirst { it == null || it.type.isAir }
+                else -> null
+            }
+        }
+        val player = proxy<Player> { m, _ ->
+            when (m) {
+                "getUniqueId" -> alice
+                "getName" -> "Alice"
+                "getGameMode" -> GameMode.SURVIVAL
+                "isOnline" -> true
+                "getServer" -> server
+                "getLocation" -> Location(world, 0.0, 64.0, 0.0)
+                "getInventory" -> inv
+                "getOpenInventory" -> view
+                "getItemOnCursor" -> FakeStack(Material.AIR, 0)
+                else -> null
+            }
+        }
+
+        init { deliveries.hookRunningPlugins() }
+
+        fun fire(event: Event) = executors.getValue(event.javaClass).execute(deliveries, event)
+        fun blocks(count: Int, owner: UUID? = null) = FakeStack(Material.DIAMOND_BLOCK, count).also { if (owner != null) ownership.setOwner(it, owner) }
+        fun held(owner: UUID?): Int = slots.filterNotNull().filter { ownership.getOwner(it) == owner }.sumOf { it.amount }
+        fun recorded(): Long = runBlocking { storage.getBalance(alice, Material.DIAMOND_BLOCK).toLong() }
+        fun scan() = repeat(3) { backend.runNext() }
+    }
+
+    @Test
+    fun `a prize announced before it is handed over does not credit copies already carried`() {
+        val shop = HookedShop("CrazyCrates")
+        try {
+            shop.slots[0] = shop.blocks(30)
+            shop.slots[1] = shop.blocks(20, shop.bob)
+            shop.fire(PlayerPrizeEvent(shop.player))
+            shop.slots[2] = shop.blocks(3)
+            shop.scan()
+
+            assertEquals(3L, shop.recorded())
+            assertEquals(3, shop.held(shop.alice))
+            assertEquals(30, shop.held(null))
+            assertEquals(20, shop.held(shop.bob))
+        } finally {
+            shop.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `a reward handed over before its event is credited from the count taken at the opening`() {
+        val shop = HookedShop("ExcellentCrates")
+        try {
+            shop.slots[0] = shop.blocks(30)
+            shop.fire(CrateOpenEvent(shop.player))
+            shop.slots[2] = shop.blocks(3)
+            shop.fire(CrateObtainRewardEvent(shop.player))
+            shop.scan()
+
+            assertEquals(3L, shop.recorded())
+            assertEquals(30, shop.held(null))
+        } finally {
+            shop.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `items sold during a watch make room for the same items coming back`() {
+        val shop = HookedShop("CrazyCrates")
+        try {
+            shop.slots[0] = shop.blocks(10)
+            shop.deliveries.onCommand(PlayerCommandPreprocessEvent(shop.player, "/ah"))
+            shop.slots[0] = null
+            shop.fire(PlayerPrizeEvent(shop.player))
+            // A command typed before the next scan must not count what arrived as already held.
+            shop.slots[0] = shop.blocks(10)
+            shop.deliveries.onCommand(PlayerCommandPreprocessEvent(shop.player, "/ah"))
+            shop.scan()
+
+            assertEquals(10L, shop.recorded())
+            assertEquals(10, shop.held(shop.alice))
+        } finally {
+            shop.scope.cancel()
         }
     }
 

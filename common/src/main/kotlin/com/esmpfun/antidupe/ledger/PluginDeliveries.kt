@@ -90,13 +90,13 @@ class PluginDeliveries(
 
     private class Watch {
         @Volatile var until = 0L
-        /** Separate window for hooked plugin events so generic commands can never extend it. */
-        @Volatile var unboundedUntil = 0L
+        /** While a hooked plugin may still be handing items over, a command must not count them as held. */
+        @Volatile var hookedUntil = 0L
         @Volatile var lastInteractionAt = 0L
         @Volatile var lastFingerprint = 0
         @Volatile var source = ""
         // Keys are detached single-item copies, retaining the prior owner and other metadata.
-        @Volatile var baselineClaimable: Map<ItemStack, Int>? = null
+        @Volatile var baselineClaimable: Map<ItemStack, Int> = emptyMap()
         @Volatile var originalSlots: List<ItemStack?> = emptyList()
         /** A player's own items coming back out of a grave, per material. */
         val ownReturns = ConcurrentHashMap<Material, OwnReturn>()
@@ -136,16 +136,19 @@ class PluginDeliveries(
     }
 
     /**
-     * Watches [player]'s inventory for a few seconds, crediting what arrives to [source]. With
-     * [onlyChanges], what the player already held when the watch began is left alone: any
-     * command, even a mistyped one, starts a watch. Commands never extend an unbounded hooked-event
-     * watch and merge their baseline upward when no plugin menu is open.
+     * Watches [player]'s inventory for a few seconds, crediting what arrives to [source]. What the
+     * player already held when the watch began is left alone, or any cheap purchase would credit
+     * copies they carry. Commands merge their baseline upward when no plugin menu is open.
+     *
+     * A [hooked] plugin event may come just before the items or just after them. Lowering the
+     * baseline to what is held now, never raising it, is right in both cases.
      */
     private fun watch(
         player: Player,
         source: String,
-        onlyChanges: Boolean = true,
+        hooked: Boolean = false,
         isCommand: Boolean = false,
+        lastsMs: Long = DeliveryWatchPolicy.WATCH_MS,
         now: Long = System.currentTimeMillis(),
     ): Watch? {
         var started: Watch? = null
@@ -153,39 +156,31 @@ class PluginDeliveries(
         val watch = watches.compute(player.uniqueId) { _, current ->
             val target = current ?: Watch().also { fresh ->
                 started = fresh
-                if (onlyChanges) {
-                    fresh.baselineClaimable = countClaimable(player)
-                    fresh.originalSlots = player.inventory.contents.map { it?.clone() }
-                }
+                fresh.baselineClaimable = countClaimable(player)
+                fresh.originalSlots = player.inventory.contents.map { it?.clone() }
             }
             target.lastInteractionAt = now
             target.source = source
             when {
-                !onlyChanges -> {
-                    target.unboundedUntil = maxOf(target.unboundedUntil, now + DeliveryWatchPolicy.HOOKED_WATCH_MS)
-                    target.until = maxOf(target.until, now + DeliveryWatchPolicy.WATCH_MS)
+                hooked -> {
+                    target.hookedUntil = now + DeliveryWatchPolicy.HOOKED_WATCH_MS
+                    target.until = maxOf(target.until, now + lastsMs)
+                    if (current != null) {
+                        target.baselineClaimable =
+                            DeliveryWatchPolicy.lowerBaseline(target.baselineClaimable, countClaimable(player))
+                        val slots = player.inventory.contents
+                        target.originalSlots = target.originalSlots.mapIndexed { i, was -> was?.takeIf { it == slots.getOrNull(i) } }
+                    }
                 }
                 isCommand -> {
                     target.until = maxOf(target.until, now + DeliveryWatchPolicy.COMMAND_WATCH_MS)
-                    if (current != null) {
-                        val snap = countClaimable(player)
-                        val existing = target.baselineClaimable
-                        if (existing == null) {
-                            target.baselineClaimable = snap
-                            target.originalSlots = player.inventory.contents.map { it?.clone() }
-                        } else if (!inMenu) {
-                            target.baselineClaimable = DeliveryWatchPolicy.mergeBaselineUpward(existing, snap)
-                            target.originalSlots = player.inventory.contents.map { it?.clone() }
-                        }
-                    }
-                }
-                else -> {
-                    target.until = maxOf(target.until, now + DeliveryWatchPolicy.WATCH_MS)
-                    if (current != null && target.baselineClaimable == null) {
-                        target.baselineClaimable = countClaimable(player)
+                    if (current != null && !inMenu && now >= target.hookedUntil) {
+                        target.baselineClaimable =
+                            DeliveryWatchPolicy.mergeBaselineUpward(target.baselineClaimable, countClaimable(player))
                         target.originalSlots = player.inventory.contents.map { it?.clone() }
                     }
                 }
+                else -> target.until = maxOf(target.until, now + lastsMs)
             }
             target
         }
@@ -272,7 +267,7 @@ class PluginDeliveries(
         if (!blocked) {
             val fp = inventoryFingerprint(player)
             val isIdleMenu = inPluginMenu && watch.ownReturns.isEmpty() &&
-                !DeliveryWatchPolicy.isUnboundedActive(now, watch.unboundedUntil) &&
+                now >= watch.hookedUntil &&
                 now - watch.lastInteractionAt > DeliveryWatchPolicy.IDLE_BACKOFF_AFTER_MS &&
                 fp == watch.lastFingerprint
             if (isIdleMenu) {
@@ -280,7 +275,7 @@ class PluginDeliveries(
             } else {
                 watch.lastFingerprint = fp
                 try {
-                    claim(player, watch, now)
+                    claim(player, watch)
                     if (watch.ownReturns.isNotEmpty()) creditOwnReturns(player, watch)
                 } catch (e: Exception) {
                     logger.warning("[Ledger] could not mark items another plugin gave ${player.name}: ${e.message}")
@@ -299,23 +294,18 @@ class PluginDeliveries(
         }
     }
 
-    private fun claim(player: Player, watch: Watch, now: Long = System.currentTimeMillis()) {
+    private fun claim(player: Player, watch: Watch) {
         if (player.gameMode == org.bukkit.GameMode.SPECTATOR) return
         val source = watch.source
-        val useUnbounded = DeliveryWatchPolicy.isUnboundedActive(now, watch.unboundedUntil)
-        val baseline = if (useUnbounded) null else watch.baselineClaimable
-        val budget = if (baseline != null) {
-            DeliveryBudget(baseline, countClaimable(player)) { it.type }.also {
-                if (it.exhausted()) return
-            }
-        } else null
+        val budget = DeliveryBudget(watch.baselineClaimable, countClaimable(player)) { it.type }
+        if (budget.exhausted()) return
         val id = player.uniqueId
         val claimed = HashMap<Material, Int>()
         val released = HashMap<Pair<UUID, Material>, Int>()
         val inv = player.inventory
         val claimedSlots = ArrayList<Int>()
         for (slot in 0 until inv.size) {
-            if (budget != null && budget.exhausted()) break
+            if (budget.exhausted()) break
             val stack = inv.getItem(slot) ?: continue
             if (stack == watch.originalSlots.getOrNull(slot)) continue
             if (claimStack(stack, id, claimed, released, budget, inv, slot, claimedSlots)) {
@@ -323,7 +313,7 @@ class PluginDeliveries(
             }
         }
         val cursor = player.itemOnCursor
-        if ((budget == null || !budget.exhausted()) &&
+        if (!budget.exhausted() &&
             claimStack(cursor, id, claimed, released, budget, inv, -1, claimedSlots)
         ) {
             player.setItemOnCursor(cursor)
@@ -488,7 +478,7 @@ class PluginDeliveries(
         owner: UUID,
         claimed: MutableMap<Material, Int>,
         released: MutableMap<Pair<UUID, Material>, Int>,
-        budget: DeliveryBudget<ItemStack>?,
+        budget: DeliveryBudget<ItemStack>,
         inv: org.bukkit.inventory.PlayerInventory?,
         slot: Int,
         claimedSlots: MutableList<Int>,
@@ -505,10 +495,10 @@ class PluginDeliveries(
         var splitTarget: Int? = null
         if (topClaimable) {
             val key = identity(stack)
-            val allowed = budget?.available(key, stack.type) ?: Int.MAX_VALUE
+            val allowed = budget.available(key, stack.type)
             if (allowed > 0) {
                 if (stack.amount <= allowed) {
-                    budget?.reserve(key, stack.type, stack.amount)
+                    budget.reserve(key, stack.type, stack.amount)
                     ownershipManager.setOwner(stack, owner)
                     changed = true
                 } else if (inv != null) {
@@ -518,7 +508,7 @@ class PluginDeliveries(
                         ownershipManager.setOwner(split, owner)
                         stack.amount -= allowed
                         inv.setItem(free, split)
-                        budget?.reserve(key, stack.type, allowed)
+                        budget.reserve(key, stack.type, allowed)
                         splitStack = split
                         splitTarget = free
                         changed = true
@@ -530,14 +520,14 @@ class PluginDeliveries(
             val copies = stack.amount.coerceAtLeast(1)
             val nested = ownershipManager.retagNested(stack, owner, ::isTracked, claimable = {
                 ownershipManager.isClaimable(it, owner) &&
-                    (budget == null || budget.reserve(identity(it), it.type, OwnershipManager.safeMultiply(it.amount, copies)))
+                    budget.reserve(identity(it), it.type, OwnershipManager.safeMultiply(it.amount, copies))
             })
             if (nested.changed) changed = true
             if (splitStack != null) {
                 val splitCopies = splitStack.amount.coerceAtLeast(1)
                 val nestedSplit = ownershipManager.retagNested(splitStack, owner, ::isTracked, claimable = {
                     ownershipManager.isClaimable(it, owner) &&
-                        (budget == null || budget.reserve(identity(it), it.type, OwnershipManager.safeMultiply(it.amount, splitCopies)))
+                        budget.reserve(identity(it), it.type, OwnershipManager.safeMultiply(it.amount, splitCopies))
                 })
                 if (nestedSplit.changed && inv != null && splitTarget != null) {
                     inv.setItem(splitTarget, splitStack)
@@ -625,7 +615,7 @@ class PluginDeliveries(
     fun onCommand(event: PlayerCommandPreprocessEvent) {
         val label = event.message.removePrefix("/").substringBefore(' ').lowercase()
         if (label.isEmpty() || !deliveryConfig.isCommandAllowed(label)) return
-        watch(event.player, "command /$label", onlyChanges = true, isCommand = true)
+        watch(event.player, "command /$label", isCommand = true)
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -693,7 +683,8 @@ class PluginDeliveries(
                 val handle = Runnable {
                     try {
                         when (known.role) {
-                            Role.WATCH -> watch(player, owner.name, onlyChanges = false)
+                            Role.WATCH -> watch(player, owner.name, hooked = true)
+                            Role.OPENING -> watch(player, owner.name, hooked = true, lastsMs = OPENING_WATCH_MS)
                             Role.SALE_START -> saleStarted(player, owner.name)
                             Role.SALE_END -> saleEnded(player, owner.name)
                             Role.GRAVE -> graveOpened(player, event, owner.name)
@@ -725,7 +716,7 @@ class PluginDeliveries(
 
     private fun saleStarted(player: Player, source: String) {
         // Start watching before delivery so non-menu buys (signs, NPCs, API) capture a clean baseline.
-        watch(player, source, onlyChanges = true)
+        watch(player, source, hooked = true)
         saleSnapshots[player.uniqueId] = SaleSnapshot(
             counts = markedCounts(player, null, includeMenu = true),
             startedAt = System.currentTimeMillis(),
@@ -742,11 +733,11 @@ class PluginDeliveries(
             val sold = had - (after[key] ?: 0)
             if (sold > 0) append(key.first, LedgerAction.GIVE, key.second, -sold, meta)
         }
-        watch(player, source, onlyChanges = true)
+        watch(player, source)
     }
 
     private fun graveOpened(player: Player, event: Event, source: String) {
-        val watch = watch(player, source, onlyChanges = false) ?: return
+        val watch = watch(player, source, hooked = true) ?: return
         val grave = event.javaClass.getMethod("getGrave").invoke(event) ?: return
         val owner = (grave.javaClass.getMethod("getPlayer").invoke(grave) as? org.bukkit.OfflinePlayer)?.uniqueId
         if (owner != player.uniqueId) return
@@ -769,7 +760,7 @@ class PluginDeliveries(
         }
     }
 
-    private enum class Role { WATCH, SALE_START, SALE_END, GRAVE }
+    private enum class Role { WATCH, OPENING, SALE_START, SALE_END, GRAVE }
 
     private class KnownEvent(
         val plugin: String,
@@ -779,6 +770,8 @@ class PluginDeliveries(
     )
 
     internal companion object {
+        /** A crate can roll for a while before it hands out the prize. */
+        const val OPENING_WATCH_MS = 30_000L
         const val FIRST_SCAN_TICKS = 1L
         const val SCAN_TICKS = 10L
         const val IDLE_SCAN_TICKS = 40L
@@ -809,7 +802,10 @@ class PluginDeliveries(
             KnownEvent("ShopGUIPlus", "net.brcdev.shopgui.event.ShopPostTransactionEvent", "getPlayer", Role.SALE_END),
             KnownEvent("PlayerAuctions", "com.olziedev.playerauctions.api.events.auction.PlayerAuctionBuyEvent", "getBuyer"),
             KnownEvent("AxAuctions", "com.artillexstudios.axauctions.api.events.AxAuctionsBuyEvent", "getBuyer"),
+            // The reward event comes after the items, so the opening is what sets the count before them.
+            KnownEvent("ExcellentCrates", "su.nightexpress.excellentcrates.api.event.CrateOpenEvent", "getPlayer", Role.OPENING),
             KnownEvent("ExcellentCrates", "su.nightexpress.excellentcrates.api.event.CrateObtainRewardEvent", "getPlayer"),
+            KnownEvent("CrazyCrates", "com.badbones69.crazycrates.paper.api.events.PlayerPrizeEvent", "getPlayer"),
             KnownEvent("CrazyCrates", "com.badbones69.crazycrates.api.events.PlayerPrizeEvent", "getPlayer"),
             KnownEvent("DonutOrders", "me.donut.orders.api.event.OrderCollectEvent", "getPlayer"),
         )

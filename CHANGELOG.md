@@ -15,11 +15,11 @@ The format follows [Common Changelog](https://common-changelog.org/) (with an Un
 - Wait for pending writes before automatic removal so newly received items or slow servers cannot remove items prematurely or twice.
 - Return items and log the reason if a quarantine backup fails to save, and stop logging shulker saves when quarantine is off.
 - Stop false alerts when washing or crafter-dyeing shulker boxes, picking up partial stacks, or leaving Creative mode while moving items.
-- Prevent grave pickups and untrusted owner marks from double-crediting a player's ledger.
-- Sync legacy owner-mark rules to new servers joining a Redis network.
+- Credit only what a shop, auction house, crate, or grave really hands over, not copied items the player was already carrying.
+- Mark prizes from current CrazyCrates versions so they stack with a player's other items, and stop crediting items twice over an untrusted owner mark.
 - Hide the owner mark on items shown in chat, death messages, and trade menus, where modified game clients could still read it.
 - Disable clickable chat buttons for player names containing spaces.
-- Fall back to full ledger writes when write-ahead logging is unavailable on network storage.
+- Sync legacy owner-mark rules to new servers on a Redis network, and save the ledger in full on storage without write-ahead logging.
 
 ## [5.0.0] - 2026-12-23
 

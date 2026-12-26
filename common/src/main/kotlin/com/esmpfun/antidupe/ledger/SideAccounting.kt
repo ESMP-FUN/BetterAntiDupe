@@ -173,7 +173,14 @@ internal object DeliveryWatchPolicy {
         return out
     }
 
-    fun isUnboundedActive(now: Long, unboundedUntil: Long): Boolean = now < unboundedUntil
+    fun <K> lowerBaseline(existing: Map<K, Int>, current: Map<K, Int>): Map<K, Int> {
+        val out = HashMap<K, Int>()
+        for ((key, held) in existing) {
+            val low = minOf(held, current[key] ?: 0)
+            if (low > 0) out[key] = low
+        }
+        return out
+    }
 }
 
 /** Sideways faces perpendicular to a shelf's facing direction. */
