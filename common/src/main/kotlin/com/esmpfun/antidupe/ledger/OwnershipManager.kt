@@ -57,8 +57,11 @@ class OwnershipManager(
 
     companion object {
         internal const val MAX_RECURSION_DEPTH = 24
+        /**
+         * Per top-level item, never shared between slots, or junk in the first slots hides the rest.
+         * The fullest box survival allows, 27 bundles of 64 single items, holds 1,756.
+         */
         internal const val MAX_CONTAINER_STACKS = 4_096
-        internal const val MAX_INVENTORY_STACKS = 16_384
         internal const val MAX_UNKNOWN_KEY_IDS = 64
 
         /** Plain-English readiness hints derived from runtime mark diagnostics. */
@@ -714,39 +717,46 @@ class OwnershipManager(
         return changed
     }
 
+    private inline fun <T> withSlotBudget(where: String, scan: (ScanBudget) -> T): T {
+        val budget = ScanBudget()
+        return scan(budget).also { noteTruncation(budget, where) }
+    }
+
     /** Visits every stack in inventory (slot index), cursor (-1), and open personal input slots (-1). */
-    private fun forEachPlayerSlot(player: Player, visitor: (slot: Int, stack: ItemStack) -> Unit) {
+    private fun forEachPlayerSlot(player: Player, where: String, visitor: (slot: Int, stack: ItemStack, budget: ScanBudget) -> Unit) {
+        fun visit(slot: Int, item: ItemStack) = withSlotBudget(where) { visitor(slot, item, it) }
         val contents = player.inventory.contents
         for (slot in contents.indices) {
             val item = contents[slot] ?: continue
-            if (!item.type.isAir) visitor(slot, item)
+            if (!item.type.isAir) visit(slot, item)
         }
         val cursor = player.itemOnCursor
-        if (!cursor.type.isAir) visitor(-1, cursor)
+        if (!cursor.type.isAir) visit(-1, cursor)
         val top = player.openInventory.topInventory
         for (slot in personalInputSlots(top)) {
             val item = top.getItem(slot) ?: continue
-            if (!item.type.isAir) visitor(-1, item)
+            if (!item.type.isAir) visit(-1, item)
         }
     }
 
     /** Mutates inventory, cursor, and personal input slots, writing back only modified slots. */
-    private fun mutatePlayerSlots(player: Player, mutator: (slot: Int, stack: ItemStack) -> Boolean) {
+    private fun mutatePlayerSlots(player: Player, where: String, mutator: (slot: Int, stack: ItemStack, budget: ScanBudget) -> Boolean) {
+        fun mutate(slot: Int, item: ItemStack) = withSlotBudget(where) { mutator(slot, item, it) }
         val inventory = player.inventory
         for (slot in 0 until inventory.size) {
             val item = inventory.getItem(slot) ?: continue
             if (item.type.isAir) continue
-            if (mutator(slot, item)) inventory.setItem(slot, item)
+            if (mutate(slot, item)) inventory.setItem(slot, item)
         }
         val cursor = player.itemOnCursor
-        if (!cursor.type.isAir && mutator(-1, cursor)) {
+        if (!cursor.type.isAir && mutate(-1, cursor)) {
             player.setItemOnCursor(cursor)
         }
         val top = player.openInventory.topInventory
         for (slot in personalInputSlots(top)) {
             val item = top.getItem(slot) ?: continue
             if (item.type.isAir) continue
-            if (mutator(-1, item)) top.setItem(slot, item)
+            if (mutate(-1, item)) top.setItem(slot, item)
         }
     }
 
@@ -759,12 +769,10 @@ class OwnershipManager(
      */
     fun claimUnmarked(player: Player, tracked: (Material) -> Boolean): Map<Material, Int> {
         val owner = player.uniqueId
-        val budget = ScanBudget(MAX_INVENTORY_STACKS)
         val claimed = HashMap<Material, Int>()
-        mutatePlayerSlots(player) { _, item ->
+        mutatePlayerSlots(player, "claimUnmarked") { _, item, budget ->
             claimStack(item, owner, tracked, claimed, 0, budget, 1)
         }
-        noteTruncation(budget, "claimUnmarked")
         signOwnMarks(player)
         return claimed
     }
@@ -807,15 +815,13 @@ class OwnershipManager(
      * Must run on the player's thread.
      */
     fun signOwnMarks(player: Player): Int {
-        val budget = ScanBudget(MAX_INVENTORY_STACKS)
         var count = 0
         val owner = player.uniqueId
-        mutatePlayerSlots(player) { _, item ->
+        mutatePlayerSlots(player, "signOwnMarks") { _, item, budget ->
             val signed = signOwnMarks(item, owner, 0, budget)
             count += signed
             signed > 0
         }
-        noteTruncation(budget, "signOwnMarks")
         if (count > 0) resigned.addAndGet(count.toLong())
         return count
     }
@@ -862,10 +868,9 @@ class OwnershipManager(
         val ownedCounts = HashMap<Material, Int>()
         val foreignItems = ArrayList<ForeignItem>()
         val forged = ArrayList<ForgedMark>()
-        val budget = ScanBudget(MAX_INVENTORY_STACKS)
         var resignedCount = 0
 
-        fun visitStack(stack: ItemStack, outerSlot: Int, depth: Int, multiplier: Int): Boolean {
+        fun visitStack(stack: ItemStack, outerSlot: Int, depth: Int, multiplier: Int, budget: ScanBudget): Boolean {
             if (depth >= MAX_RECURSION_DEPTH || stack.type.isAir || !budget.tryConsume()) return false
             val meta = metaOf(stack)
             if (meta == null && stack.type != SulfurCubeAccess.bucketMaterial) return false
@@ -901,15 +906,14 @@ class OwnershipManager(
                 childDepth = depth + 1,
                 budget = budget,
                 onChild = { inner, childDepth ->
-                    visitStack(inner, outerSlot, childDepth, childMultiplier)
+                    visitStack(inner, outerSlot, childDepth, childMultiplier, budget)
                 }
             )
         }
 
-        mutatePlayerSlots(player) { slot, item ->
-            visitStack(item, slot, 0, 1)
+        mutatePlayerSlots(player, "snapshotPlayerDeep") { slot, item, budget ->
+            visitStack(item, slot, 0, 1, budget)
         }
-        noteTruncation(budget, "snapshotPlayerDeep")
         if (resignedCount > 0) resigned.addAndGet(resignedCount.toLong())
         return PlayerDeepSnapshot(ownedCounts, foreignItems, forged)
     }
@@ -918,8 +922,7 @@ class OwnershipManager(
     fun findForgedDeep(player: Player): List<ForgedMark> {
         if (signer == null) return emptyList()
         val found = ArrayList<ForgedMark>()
-        val budget = ScanBudget(MAX_INVENTORY_STACKS)
-        forEachPlayerSlot(player) { _, item ->
+        forEachPlayerSlot(player, "findForgedDeep") { _, item, budget ->
             walkStackReadOnly(item, 0, budget) { stack, meta, multiplier ->
                 if (meta == null) return@walkStackReadOnly
                 val mark = readMark(meta.persistentDataContainer, stack.type)
@@ -928,7 +931,6 @@ class OwnershipManager(
                 }
             }
         }
-        noteTruncation(budget, "findForgedDeep")
         return found
     }
 
@@ -1154,30 +1156,26 @@ class OwnershipManager(
 
     /** Counts [player]'s owned [material] across inventory, cursor, personal inputs, and nested items. */
     fun countOwnedInInventoryDeep(player: Player, material: Material): Int {
-        val budget = ScanBudget(MAX_INVENTORY_STACKS)
         val ownKey = player.uniqueId
         var count = 0
-        forEachPlayerSlot(player) { _, item ->
+        forEachPlayerSlot(player, "countOwnedInInventoryDeep") { _, item, budget ->
             walkStackReadOnly(item, 0, budget) { stack, meta, multiplier ->
                 if (meta != null && stack.type == material && readMark(meta.persistentDataContainer, stack.type).trusted == ownKey) {
                     count += safeMultiply(stack.amount, multiplier)
                 }
             }
         }
-        noteTruncation(budget, "countOwnedInInventoryDeep")
         return count
     }
 
     /** Counts all [material] (marked or not) across inventory, cursor, personal inputs, and nested items. */
     fun countAllInInventoryDeep(player: Player, material: Material): Int {
-        val budget = ScanBudget(MAX_INVENTORY_STACKS)
         var count = 0
-        forEachPlayerSlot(player) { _, item ->
+        forEachPlayerSlot(player, "countAllInInventoryDeep") { _, item, budget ->
             walkStackReadOnly(item, 0, budget) { stack, _, multiplier ->
                 if (stack.type == material) count += safeMultiply(stack.amount, multiplier)
             }
         }
-        noteTruncation(budget, "countAllInInventoryDeep")
         return count
     }
 
@@ -1188,16 +1186,14 @@ class OwnershipManager(
      */
     fun snapshotOwnedDeep(player: Player, materials: Set<Material>): Map<Material, Int> {
         val counts = HashMap<Material, Int>()
-        val budget = ScanBudget(MAX_INVENTORY_STACKS)
         val ownKey = player.uniqueId
-        forEachPlayerSlot(player) { _, item ->
+        forEachPlayerSlot(player, "snapshotOwnedDeep") { _, item, budget ->
             walkStackReadOnly(item, 0, budget) { stack, meta, multiplier ->
                 if (meta != null && stack.type in materials && readMark(meta.persistentDataContainer, stack.type).trusted == ownKey) {
                     counts.merge(stack.type, safeMultiply(stack.amount, multiplier), Int::plus)
                 }
             }
         }
-        noteTruncation(budget, "snapshotOwnedDeep")
         return counts
     }
 
@@ -1327,9 +1323,8 @@ class OwnershipManager(
 
     fun findForeignItemsDeep(player: Player): List<ForeignItem> {
         val foreign = mutableListOf<ForeignItem>()
-        val budget = ScanBudget(MAX_INVENTORY_STACKS)
         val ownKey = player.uniqueId
-        forEachPlayerSlot(player) { slot, item ->
+        forEachPlayerSlot(player, "findForeignItemsDeep") { slot, item, budget ->
             walkStackReadOnly(item, 0, budget) { stack, meta, multiplier ->
                 if (meta == null) return@walkStackReadOnly
                 val owner = readMark(meta.persistentDataContainer, stack.type).trusted
@@ -1338,7 +1333,6 @@ class OwnershipManager(
                 }
             }
         }
-        noteTruncation(budget, "findForeignItemsDeep")
         return foreign
     }
 

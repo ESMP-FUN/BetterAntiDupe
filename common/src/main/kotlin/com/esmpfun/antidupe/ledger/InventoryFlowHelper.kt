@@ -176,9 +176,8 @@ internal object InventoryFlowHelper {
         val totals = HashMap<Material, Int>(materials.size * 2)
         for (m in materials) totals[m] = 0
         val owners = HashMap<Pair<UUID, Material>, Int>()
-        val budget = OwnershipManager.ScanBudget(OwnershipManager.MAX_INVENTORY_STACKS)
 
-        fun walk(stack: ItemStack?, depth: Int, multiplier: Int) {
+        fun walk(stack: ItemStack?, depth: Int, multiplier: Int, budget: OwnershipManager.ScanBudget = OwnershipManager.ScanBudget()) {
             if (stack == null || stack.type.isAir || depth >= OwnershipManager.MAX_RECURSION_DEPTH || !budget.tryConsume()) return
             val mat = stack.type
             val hasMeta = stack.hasItemMeta()
@@ -198,16 +197,16 @@ internal object InventoryFlowHelper {
             if (meta is BlockStateMeta && meta.hasBlockState()) {
                 when (val state = runCatching { meta.blockState }.getOrNull()) {
                     is BlockInventoryHolder ->
-                        runCatching { state.inventory.contents }.getOrNull()?.forEach { walk(it, depth + 1, childMultiplier) }
+                        runCatching { state.inventory.contents }.getOrNull()?.forEach { walk(it, depth + 1, childMultiplier, budget) }
                     is Campfire ->
-                        for (slot in 0 until state.size) walk(state.getItem(slot), depth + 1, childMultiplier)
+                        for (slot in 0 until state.size) walk(state.getItem(slot), depth + 1, childMultiplier, budget)
                     is BrushableBlock ->
-                        walk(runCatching { state.item }.getOrNull(), depth + 1, childMultiplier)
+                        walk(runCatching { state.item }.getOrNull(), depth + 1, childMultiplier, budget)
                 }
             }
-            if (meta is BundleMeta) meta.items.forEach { walk(it, depth + 1, childMultiplier) }
+            if (meta is BundleMeta) meta.items.forEach { walk(it, depth + 1, childMultiplier, budget) }
             if (mat == SulfurCubeAccess.bucketMaterial) {
-                SulfurCubeAccess.absorbedItem(stack, logger)?.let { walk(it, depth + 1, childMultiplier) }
+                SulfurCubeAccess.absorbedItem(stack, logger)?.let { walk(it, depth + 1, childMultiplier, budget) }
             }
         }
 

@@ -210,13 +210,12 @@ class PluginDeliveries(
     private fun countClaimable(player: Player): Map<ItemStack, Int> {
         val owner = player.uniqueId
         val counts = HashMap<ItemStack, Int>()
-        val budget = OwnershipManager.ScanBudget(OwnershipManager.MAX_INVENTORY_STACKS)
         fun add(stack: ItemStack?) {
             if (stack == null || stack.type.isAir) return
             if (stack.type in trackedMaterials && ownershipManager.isClaimable(stack, owner)) {
                 counts.merge(identity(stack), stack.amount, Int::plus)
             }
-            if (mightHoldItems(stack)) collectClaimableNested(stack, owner, counts, 0, budget, stack.amount.coerceAtLeast(1))
+            if (mightHoldItems(stack)) collectClaimableNested(stack, owner, counts, 0, multiplier = stack.amount.coerceAtLeast(1))
         }
         player.inventory.contents.forEach { add(it) }
         ownershipManager.heldOutsideInventory(player).forEach { add(it) }

@@ -314,6 +314,62 @@ class OwnershipManagerTest {
     }
 
     @Test
+    fun `boxes full of junk in the first slots do not hide the slots behind them`() {
+        fun junkBox() = FakeStack(Material.BUNDLE, bundleItems = MutableList(27) {
+            FakeStack(Material.BUNDLE, bundleItems = MutableList(64) { FakeStack(Material.STICK) })
+        })
+        val block = Material.DIAMOND_BLOCK
+        val mine = FakeStack(block, 5).also { manager.setOwner(it, alice) }
+        val foreign = FakeStack(Material.BEACON, 2).also { manager.setOwner(it, bob) }
+        val forged = FakeStack(Material.NETHERITE_INGOT, tags = mutableMapOf(
+            OWNER_KEY to bob.toString(),
+            SIG_KEY to "${signer.currentKeyId}:2:AAAAAAAAAAAAAAAA"
+        ))
+        val slots = Array<ItemStack?>(41) { if (it < 36) junkBox() else null }
+        slots[36] = mine
+        slots[37] = foreign
+        slots[38] = forged
+        slots[39] = FakeStack(Material.GOLD_BLOCK, 3)
+        val cursor = arrayOf<ItemStack>(FakeStack(block, 7).also { manager.setOwner(it, alice) })
+        val grid = arrayOfNulls<ItemStack>(5)
+        grid[1] = FakeStack(block, 1).also { manager.setOwner(it, alice) }
+        val player = fakePlayer(alice, slots, cursorHolder = cursor, topSlots = grid)
+
+        assertEquals(13, manager.countOwnedInInventoryDeep(player, block))
+        assertEquals(13, manager.countAllInInventoryDeep(player, block))
+        assertEquals(13, manager.snapshotOwnedDeep(player, setOf(block))[block])
+        assertEquals(listOf(Material.BEACON), manager.findForeignItemsDeep(player).map { it.material })
+        assertEquals(1, manager.findForgedDeep(player).size)
+
+        val snap = manager.snapshotPlayerDeep(player, setOf(block))
+        assertEquals(13, snap.ownedCounts[block])
+        assertEquals(1, snap.foreignItems.size)
+        assertEquals(1, snap.forged.size)
+
+        val side = InventoryFlowHelper.snapshotSide(
+            player, setOf(block, Material.BEACON), manager, { true }, includePersonalInputs = true
+        )
+        assertEquals(13, side.owners[alice to block])
+        assertEquals(2, side.owners[bob to Material.BEACON])
+
+        manager.claimUnmarked(player) { it == Material.GOLD_BLOCK }
+        assertEquals(3, manager.countOwnedInInventoryDeep(player, Material.GOLD_BLOCK))
+    }
+
+    @Test
+    fun `signing own marks reaches slots behind boxes full of junk`() {
+        val lenient = OwnershipManager(plugin, primaryKey = OWNER_KEY, signer = signer, acceptUnsigned = true)
+        val slots = Array<ItemStack?>(36) {
+            FakeStack(Material.BUNDLE, bundleItems = MutableList(27) {
+                FakeStack(Material.BUNDLE, bundleItems = MutableList(64) { FakeStack(Material.STICK) })
+            })
+        }
+        slots[35] = FakeStack(Material.DIAMOND_BLOCK, tags = mutableMapOf(OWNER_KEY to alice.toString()))
+        assertEquals(1, lenient.signOwnMarks(fakePlayer(alice, slots)))
+        assertEquals(OwnershipManager.MarkState.SIGNED, lenient.readMark(slots[35]!!).state)
+    }
+
+    @Test
     fun `transmute source names include netherite horse, nautilus armor and spear but exclude blocks`() {
         assertEquals(listOf("DIAMOND_HORSE_ARMOR"), OwnershipManager.transmuteSourceNames("NETHERITE_HORSE_ARMOR"))
         assertEquals(listOf("DIAMOND_NAUTILUS_ARMOR"), OwnershipManager.transmuteSourceNames("NETHERITE_NAUTILUS_ARMOR"))

@@ -7,6 +7,7 @@ The format follows [Common Changelog](https://common-changelog.org/) (with an Un
 
 ### Fixed
 - Count tracked items packed arbitrarily deep inside nested bundles.
+- Count every inventory slot even when a player carries many shulker boxes full of junk, which could hide copied items.
 - Wait for pending writes before automatic removal so newly received items or slow servers cannot remove items prematurely or twice.
 - Return items and log the reason if a quarantine backup fails to save, and stop logging shulker saves when quarantine is off.
 - Stop false alerts when washing or crafter-dyeing shulker boxes, picking up partial stacks, or leaving Creative mode while moving items.
