@@ -5,6 +5,10 @@ The format follows [Common Changelog](https://common-changelog.org/) (with an Un
 
 ## [Unreleased]
 
+## [5.0.1] - 2026-12-26
+
+*Closes ways to hide copied items, makes automatic removal safer, and stops several false alerts.*
+
 ### Fixed
 - Count tracked items packed arbitrarily deep inside nested bundles.
 - Count every inventory slot even when a player carries many shulker boxes full of junk, which could hide copied items.

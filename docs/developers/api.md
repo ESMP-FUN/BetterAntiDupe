@@ -22,7 +22,7 @@ The API is split into three packages:
    }
 
    dependencies {
-       compileOnly("com.github.ESMP-FUN:BetterAntiDupe:v5.0.0")
+       compileOnly("com.github.ESMP-FUN:BetterAntiDupe:v5.0.1")
    }
    ```
 
@@ -37,7 +37,7 @@ The API is split into three packages:
    <dependency>
        <groupId>com.github.ESMP-FUN</groupId>
        <artifactId>BetterAntiDupe</artifactId>
-       <version>v5.0.0</version>
+       <version>v5.0.1</version>
        <scope>provided</scope>
    </dependency>
    ```
