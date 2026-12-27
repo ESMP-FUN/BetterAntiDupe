@@ -32,6 +32,7 @@ alerts:
     disconnect-action: "Aktion nach Trennung"
   balance-discrepancy: "Trägt {actual}, aber nur {expected} sind nachgewiesen ({excess} extra)"
   entity-dupe: "Genaue Kopie eines Items aufgehoben, das schon {seconds}s vorher aufgehoben wurde"
+  entity-dupe-world: "Ein Trichter oder Mob bei {where} hat eine genaue Kopie von {excess} {material} von {owner} genommen, die schon {seconds}s vorher aufgehoben wurde"
   drop-excess: "{excess} {material} mehr aufgehoben als nahe Quellen erzeugt haben ({source})"
   washed-surplus: "{excess} {material} ohne nachgewiesene Herkunft vor der Prüfung eingelagert"
   world-stock: "{excess} {material} von {owner} wurde häufiger aus Lagern entnommen als hineingelegt (zuletzt bei {where})"

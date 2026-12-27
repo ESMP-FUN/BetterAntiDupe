@@ -156,6 +156,14 @@ The exact same dropped item was picked up a second time, so it was copied. This 
 
 <details>
 
+<summary><strong>"A hopper or mob ... took an exact copy of ..."</strong></summary>
+
+A dropped item that was already picked up once was taken again, this time by a hopper, a hopper minecart or a mob. It was copied, but nobody was holding it, so no player is blamed and nothing is removed. Go to the place in the alert, look at what was built there, and check the player named as the owner.
+
+</details>
+
+<details>
+
 <summary><strong>"Picked up ... extra ... beyond what nearby sources produced"</strong></summary>
 
 A block was broken or an item frame was knocked down, and the player picked up more of that item there than it should have dropped. Look at what was broken there and who was around, then follow steps 2 to 5 as usual.

@@ -32,7 +32,7 @@ class BetterAntiDupe : JavaPlugin() {
         private const val FORGET_AFTER_QUIT_MS = 5 * 60_000L
 
         /** A crash rolls player data back past what the ledger saw, which can raise these by itself. */
-        private val CRASH_SENSITIVE_ALERTS = setOf("alerts.entity-dupe", "alerts.world-stock", "alerts.balance-discrepancy", "alerts.washed-surplus")
+        private val CRASH_SENSITIVE_ALERTS = setOf("alerts.entity-dupe", "alerts.entity-dupe-world", "alerts.world-stock", "alerts.balance-discrepancy", "alerts.washed-surplus")
 
         /** Shared alert formatter for in-game staff chat and external channels (Discord, Telegram, Slack). */
         internal fun formatAlertLine(

@@ -38,6 +38,7 @@ internal class LedgerFlowCore(
     @Volatile var maxHopperTrailEntries: Int = 10_000,
 ) {
     val dropRegistry = ExpectedDropRegistry()
+    val groundCopies = GroundItemCopies()
     val stockQueue = SerialQueue(scope)
     val stationCredits = StationCredits()
     val sideDiffCoordinator = SideDiffCoordinator(this)
@@ -376,6 +377,60 @@ internal class LedgerFlowCore(
             val state = dropRegistry.consumePartialState(entityUuid) ?: return@Runnable
             markEntityConsumedAsync(entityUuid, state.firstPlayer, state.material, state.consumed.get())
         })
+    }
+
+    /** Called while a hopper or mob takes [item]; whether it really left the ground shows when it is removed. */
+    fun expectMachinePickup(item: org.bukkit.entity.Item) {
+        val stack = item.itemStack
+        // A full hopper asks again and again, and what is packed in an item does not change.
+        if (!isTracked(stack.type) &&
+            (groundCopies.isExpected(item.uniqueId) || containedTracked(stack).isEmpty())
+        ) return
+        val owner = tally(stack).keys.firstOrNull()?.first
+        groundCopies.expect(item.uniqueId, GroundItemCopies.Expected(stack.type, stack.amount, owner))
+    }
+
+    /** A hopper or mob took [entity] off the ground; alerts when it, or something merged into it, was taken before. */
+    fun machineTook(entity: UUID, item: GroundItemCopies.Expected, where: Location) {
+        val by = GroundItemCopies.Taken(System.currentTimeMillis(), null, item.material, item.amount)
+        val parts = groundCopies.takeMerged(entity)
+        val place = locationLabel(where)
+        scope.launch {
+            val whole = takenTwice(mapOf(entity to item.amount), by)
+            val inside = takenTwice(parts, by)
+            val copy = whole ?: inside ?: return@launch
+            scheduler.runMain(Runnable {
+                reconciliationEngine.flagMachineCopy(
+                    item.material, copy.amount.coerceAtMost(item.amount), copy.first, nameOf(item.owner), nameOf(copy.first.player), place
+                )
+            })
+        }
+    }
+
+    class CopiedParts(val amount: Int, val first: GroundItemCopies.Taken)
+
+    /** Records every ground item in [parts] as taken, and returns those that had already been taken before. */
+    suspend fun takenTwice(parts: Map<UUID, Int>, by: GroundItemCopies.Taken): CopiedParts? {
+        var amount = 0
+        var first: GroundItemCopies.Taken? = null
+        for ((id, count) in parts) {
+            val earlier = groundCopies.markTaken(id, by.copy(amount = count))?.takeIf { it.at < by.at }
+                ?: try {
+                    ledgerStorage.getEntityPickup(id)?.takeIf { it.pickedUpAt < by.at }
+                        ?.let { GroundItemCopies.Taken(it.pickedUpAt, it.playerUuid, it.material, it.amount) }
+                } catch (e: Exception) {
+                    logger.warning("[Ledger] entity pickup check failed: ${e.message}")
+                    null
+                } ?: continue
+            amount += count
+            if (first == null || earlier.at < first.at) first = earlier
+        }
+        return first?.let { CopiedParts(amount, it) }
+    }
+
+    private fun nameOf(id: UUID?): String? {
+        val player = id ?: return null
+        return plugin.server.getOfflinePlayer(player)?.name ?: player.toString()
     }
 
     fun markEntityConsumedAsync(entityUuid: UUID, playerUuid: UUID, material: Material, amount: Int) {

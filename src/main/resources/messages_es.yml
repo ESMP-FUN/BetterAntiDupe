@@ -32,6 +32,7 @@ alerts:
     disconnect-action: "Acción tras salir"
   balance-discrepancy: "Lleva {actual}, pero solo {expected} están registrados ({excess} extra)"
   entity-dupe: "Recogió una copia exacta de un objeto ya recogido {seconds}s antes"
+  entity-dupe-world: "Una tolva o criatura en {where} tomó una copia exacta de {excess} {material} de {owner}, ya recogida {seconds}s antes"
   drop-excess: "Recogió {excess} {material} extra por encima de lo que produjeron las fuentes cercanas ({source})"
   washed-surplus: "{excess} {material} sin origen registrado se guardaron antes de la comprobación"
   world-stock: "{excess} {material} de {owner} salieron de los almacenes por encima de lo que se guardó (última vez en {where})"

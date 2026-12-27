@@ -113,6 +113,9 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
     fun onItemMerge(event: ItemMergeEvent) {
         val source = event.entity
         val target = event.target
+        if (core.isTracked(source.itemStack.type)) {
+            core.groundCopies.recordMerge(source.uniqueId, source.itemStack.amount, target.uniqueId)
+        }
         val sourceHasThrower = runCatching { source.thrower }.getOrNull() != null
         val targetHasThrower = runCatching { target.thrower }.getOrNull() != null
         core.dropRegistry.onItemMerge(
@@ -124,6 +127,8 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
             targetHasThrower = targetHasThrower,
         )
     }
+
+    private fun takerName(id: UUID): String = if (id == UUID(0L, 0L)) "a hopper or mob" else id.toString()
 
     /** [contents] of [holder] without the items in it whose mark is not trusted. */
     private fun creditable(holder: ItemStack, contents: Map<Material, Int>): Map<Material, Int> {
@@ -140,9 +145,11 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
     fun onPickup(event: EntityPickupItemEvent) {
         val player = event.entity as? Player
         if (player == null) {
+            core.expectMachinePickup(event.item)
             core.settlePartialRemnant(event.item)
             return
         }
+        core.groundCopies.clearExpected(event.item.uniqueId)
         if (core.shouldSkip(player)) return
 
         val item = event.item.itemStack
@@ -335,22 +342,29 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                 } else core.dropRegistry.recordPartialPickup(
                     entityUuid, receipt.initialAmount, consumed, capturedMaterial, capturedPlayerId, pickupAt
                 )
+                val mergedIn = core.groundCopies.takeMerged(entityUuid)
 
                 fun finalizePickup(actualOuterCredit: Int, actualNestedRetagged: Map<Material, Int>?) {
                     core.scope.launch {
                         var credited = false
                         var entityDupeDetected = false
+                        var copiedAmount = 0
                         try {
                             val prev = try {
                                 if (finalPickup) {
                                     core.ledgerStorage.markEntityPickup(entityUuid, capturedPlayerId, capturedMaterial, consumed)
                                 } else {
                                     core.ledgerStorage.getEntityPickup(entityUuid)?.takeIf { it.pickedUpAt < pickupAt }
+                                } ?: core.groundCopies.takenBefore(entityUuid, pickupAt)?.let {
+                                    PreviousPickup(it.player ?: UUID(0L, 0L), it.material, it.amount, it.at)
                                 }
                             } catch (e: Exception) {
                                 core.logger.warning("[Ledger] entity pickup check failed: ${e.message}")
                                 null
                             }
+                            val copies = core.takenTwice(
+                                mergedIn, GroundItemCopies.Taken(pickupAt, capturedPlayerId, capturedMaterial, consumed)
+                            )
 
                             if (prev != null || partialOutcome?.exceededInitial == true) {
                                 entityDupeDetected = true
@@ -362,16 +376,30 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                                     )
                                     core.scheduler.runMain(Runnable {
                                         val online = core.plugin.server.getPlayer(capturedPlayerId) ?: return@Runnable
-                                        core.logger.severe("[DUPE] ${online.name} picked up entity $entityUuid which was previously consumed by ${previousRecord.playerUuid} ${(System.currentTimeMillis() - previousRecord.pickedUpAt) / 1000}s ago")
+                                        core.logger.severe("[DUPE] ${online.name} picked up entity $entityUuid which was previously consumed by ${takerName(previousRecord.playerUuid)} ${(System.currentTimeMillis() - previousRecord.pickedUpAt) / 1000}s ago")
                                         core.reconciliationEngine.flagEntityDupe(online, capturedMaterial, consumed, previousRecord)
                                     })
                                 }
                                 return@launch
                             }
 
-                            if (actualOuterCredit > 0 && outerTracked) {
+                            // Copies that merged into an honest stack: only the rest of the stack counts.
+                            copiedAmount = copies?.amount?.coerceAtMost(consumed) ?: 0
+                            if (copies != null) {
+                                entityDupeDetected = excess <= copiedAmount
+                                val first = PreviousPickup(
+                                    copies.first.player ?: UUID(0L, 0L), copies.first.material, copies.first.amount, copies.first.at
+                                )
+                                core.scheduler.runMain(Runnable {
+                                    val online = core.plugin.server.getPlayer(capturedPlayerId) ?: return@Runnable
+                                    core.logger.severe("[DUPE] ${online.name} picked up a stack holding $copiedAmount $capturedMaterial which was previously consumed by ${takerName(first.playerUuid)}")
+                                    core.reconciliationEngine.flagEntityDupe(online, capturedMaterial, copiedAmount, first)
+                                })
+                            }
+                            val outerCredit = minOf(actualOuterCredit, consumed - copiedAmount)
+                            if (outerCredit > 0 && outerTracked) {
                                 try {
-                                    core.ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, capturedMaterial, actualOuterCredit, finalMeta)
+                                    core.ledgerStorage.appendBuilt(capturedPlayerId, LedgerAction.PICKUP, capturedMaterial, outerCredit, finalMeta)
                                 } catch (e: Exception) {
                                     core.logger.warning("[Ledger] PICKUP append failed: ${e.message}")
                                 }
@@ -414,7 +442,11 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
                                     }
                                 }
                                 map
-                            } else pickedTally
+                            } else pickedTally.toMutableMap()
+                            // Already alerted about, so the copies are not reported as coming out of storage too.
+                            if (copiedAmount > 0) previousOwner?.let { owner ->
+                                cameBack.computeIfPresent(owner to capturedMaterial) { _, n -> (n - copiedAmount).takeIf { it > 0 } }
+                            }
                             core.stockBack(capturedPlayerId, cameBack, core.locationLabel(pickupLoc))
                         }
                         if (credited && checkAfterCredit && player.isOnline) core.reconciliationEngine.reconcileAsync(player)
@@ -900,6 +932,10 @@ internal class DropsAndPickupsListener(private val core: LedgerFlowCore) : Liste
         val cause = event.cause
         when (val entity = event.entity) {
             is Item -> {
+                val expected = core.groundCopies.clearExpected(entity.uniqueId)
+                if (cause == EntityRemoveEvent.Cause.PICKUP && expected != null) {
+                    core.machineTook(entity.uniqueId, expected, entity.location)
+                }
                 if (cause != EntityRemoveEvent.Cause.DEATH && cause != EntityRemoveEvent.Cause.OUT_OF_WORLD) return
                 drawDownGroundItem(entity.itemStack)
                 core.dropRegistry.consumePartialState(entity.uniqueId)?.let { state ->

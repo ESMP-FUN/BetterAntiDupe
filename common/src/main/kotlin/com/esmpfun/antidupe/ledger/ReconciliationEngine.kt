@@ -81,6 +81,7 @@ class ReconciliationEngine(
 
     private val forgedAlertAt = ConcurrentHashMap<Pair<UUID, Material>, Long>()
     private val consecutiveSettleTimeouts = ConcurrentHashMap<UUID, AtomicInteger>()
+    private val machineCopyThrottle = KeyedThrottle(30_000L)
     private val settleTimeoutWarnThrottle = KeyedThrottle(5 * 60_000L)
 
     internal val settleTracker: SettleTracker get() = settle
@@ -726,6 +727,36 @@ class ReconciliationEngine(
             placeholders = mapOf("seconds" to "$seconds"),
             originTimestamp = previous.pickedUpAt
         )) { holdAgainst(player, material, amount, SuspicionManager.DETERMINISTIC_FLOOR_BUMP, now) }
+    }
+
+    /**
+     * A hopper or mob took a ground item that had been taken before. Nobody is standing there to
+     * blame, so this is an alert only: no suspicion is added and nothing is removed.
+     */
+    internal fun flagMachineCopy(
+        material: Material, amount: Int, first: GroundItemCopies.Taken, ownerName: String?, firstTaker: String?, where: String
+    ) {
+        if (!machineCopyThrottle.allow("$where|$material")) return
+        val now = System.currentTimeMillis()
+        val seconds = ((now - first.at) / 1000).coerceAtLeast(0L)
+        val friendly = humanizeEnumName(material.name)
+        emitAlert(DupeAlert(
+            type = AlertType.BALANCE_DISCREPANCY,
+            player = UUID(0L, 0L),
+            playerName = "world",
+            material = material,
+            details = "A hopper or mob at $where took an exact copy of $amount $friendly belonging to ${ownerName ?: "?"}," +
+                " already picked up ${seconds}s earlier by ${firstTaker ?: "a hopper or mob"}",
+            severity = Severity.HIGH,
+            timestamp = now,
+            excess = amount,
+            messageKey = "alerts.entity-dupe-world",
+            placeholders = mapOf(
+                "seconds" to "$seconds", "excess" to "$amount", "material" to friendly,
+                "owner" to (ownerName ?: "?"), "where" to where
+            ),
+            originTimestamp = first.at
+        ))
     }
 
     /**

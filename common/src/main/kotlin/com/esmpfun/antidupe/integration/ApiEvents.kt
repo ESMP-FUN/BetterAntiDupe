@@ -62,7 +62,7 @@ object ApiEvents {
     }
 
     fun kindOf(alert: DupeAlert): AlertKind = when (alert.messageKey) {
-        "alerts.entity-dupe" -> AlertKind.SAME_ITEM_TWICE
+        "alerts.entity-dupe", "alerts.entity-dupe-world" -> AlertKind.SAME_ITEM_TWICE
         "alerts.drop-excess" -> AlertKind.PICKUP_BEYOND_SOURCE
         "alerts.washed-surplus" -> AlertKind.STORED_AWAY_EXTRA
         "alerts.world-stock" -> AlertKind.STORAGE_SHORTFALL

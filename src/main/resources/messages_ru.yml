@@ -32,6 +32,7 @@ alerts:
     disconnect-action: "Действие после выхода"
   balance-discrepancy: "При себе {actual}, но учтено только {expected} (лишних: {excess})"
   entity-dupe: "Подобрана точная копия предмета, подобранного уже {seconds} с назад"
+  entity-dupe-world: "Воронка или моб в {where} забрали точную копию предмета ({excess} {material}, владелец {owner}), подобранного уже {seconds} с назад"
   drop-excess: "Подобрано {excess} лишних {material} сверх того, что дали ближайшие источники ({source})"
   washed-surplus: "{excess} {material} без записанного источника были сложены до проверки"
   world-stock: "{excess} {material} игрока {owner} вытащено из хранилищ сверх положенного (последний раз в {where})"

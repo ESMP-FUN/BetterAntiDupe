@@ -136,6 +136,8 @@ A check runs when a player picks something up, when they close a container, a fe
 
 Every dropped item in the world has its own id. If the exact same one is picked up a second time, something has copied it. This is the most certain alert the plugin raises, and the item is not counted for the player.
 
+This also works when a hopper or mob takes one of the two, and when the copy lands on another stack and merges with it. If a hopper or mob takes the second one, staff get an alert with the place, and no player is blamed.
+
 The one innocent cause is a server crash at just the wrong moment. See [Troubleshooting](../help/troubleshooting.md).
 
 </details>

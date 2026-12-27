@@ -94,6 +94,7 @@ internal class HopperAutomationListener(private val core: LedgerFlowCore) {
     }
 
     private fun recordHopperPartialConsumption(event: InventoryPickupItemEvent) {
+        core.expectMachinePickup(event.item)
         core.settlePartialRemnant(event.item)
     }
 

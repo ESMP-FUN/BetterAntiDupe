@@ -32,6 +32,7 @@ alerts:
     disconnect-action: "Ação após sair"
   balance-discrepancy: "Carregando {actual}, mas apenas {expected} estão registrados ({excess} extra)"
   entity-dupe: "Coletou uma cópia exata de um item já coletado {seconds}s antes"
+  entity-dupe-world: "Um funil ou criatura em {where} pegou uma cópia exata de {excess} {material} de {owner}, já coletada {seconds}s antes"
   drop-excess: "Coletou {excess} {material} extra além do que as fontes próximas produziram ({source})"
   washed-surplus: "{excess} {material} sem origem registrada foram guardados antes da verificação"
   world-stock: "{excess} {material} de {owner} saíram dos armazenamentos além do que foi guardado (última vez em {where})"

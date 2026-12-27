@@ -834,6 +834,129 @@ class LedgerHandlersTest {
         }
     }
 
+    private fun Harness.hopperTakes(id: UUID, stack: ItemStack, room: Boolean = true) {
+        val item = groundItem(this, id, stack)
+        val listener = hopperAutomation.createPartialPickupHook()
+        val inv = proxy<Inventory> { m, _ -> if (m == "getType") InventoryType.HOPPER else null }
+        listener.javaClass.getDeclaredMethod("onPickup", org.bukkit.event.inventory.InventoryPickupItemEvent::class.java)
+            .also { it.isAccessible = true }
+            .invoke(listener, org.bukkit.event.inventory.InventoryPickupItemEvent(inv, item))
+        if (room) remove(item, org.bukkit.event.entity.EntityRemoveEvent.Cause.PICKUP)
+        Thread.sleep(3)
+    }
+
+    private fun Harness.remove(item: Item, cause: org.bukkit.event.entity.EntityRemoveEvent.Cause) =
+        dropsAndPickups.onItemDestroyed(org.bukkit.event.entity.EntityRemoveEvent(item, cause))
+
+    private fun Harness.playerTakes(player: Player, id: UUID, amount: Int) {
+        var there = true
+        val item = groundItem(this, id, FakeStack(Material.DIAMOND_BLOCK, amount)) { there }
+        dropsAndPickups.onPickup(EntityPickupItemEvent(player, item, 0))
+        remove(item, org.bukkit.event.entity.EntityRemoveEvent.Cause.PICKUP)
+        there = false
+        backend.runAllLater()
+        Thread.sleep(3)
+    }
+
+    private fun Harness.merge(source: UUID, amount: Int, target: UUID, onto: Int) = dropsAndPickups.onItemMerge(
+        org.bukkit.event.entity.ItemMergeEvent(
+            groundItem(this, source, FakeStack(Material.DIAMOND_BLOCK, amount)),
+            groundItem(this, target, FakeStack(Material.DIAMOND_BLOCK, onto)),
+        )
+    )
+
+    private fun Harness.collectAlerts() = mutableListOf<DupeAlert>().also { list -> engine.addAlertListener { list.add(it) } }
+
+    @Test
+    fun `a copy of a ground item is noticed when a hopper took one of the two`() = runBlocking {
+        val h = Harness()
+        try {
+            val alerts = h.collectAlerts()
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+
+            val hopperFirst = UUID.randomUUID()
+            h.hopperTakes(hopperFirst, FakeStack(Material.DIAMOND_BLOCK, 5))
+            assertTrue(alerts.isEmpty())
+            h.playerTakes(player, hopperFirst, 5)
+            assertEquals(0, h.storage.getBalance(alice, Material.DIAMOND_BLOCK), "a copy is not credited")
+
+            val playerFirst = UUID.randomUUID()
+            h.playerTakes(player, playerFirst, 4)
+            assertEquals(4, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+            assertTrue(alerts.isEmpty(), "one pickup by a player is not a hopper pickup as well")
+            h.hopperTakes(playerFirst, FakeStack(Material.DIAMOND_BLOCK, 4))
+            assertEquals(listOf("alerts.entity-dupe-world" to 4), alerts.map { it.messageKey to it.excess })
+            assertEquals(UUID(0L, 0L), alerts.single().player, "nobody is blamed")
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a full hopper that keeps trying takes nothing`() = runBlocking {
+        val h = Harness()
+        try {
+            val alerts = h.collectAlerts()
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val id = UUID.randomUUID()
+            repeat(3) { h.hopperTakes(id, FakeStack(Material.DIAMOND_BLOCK, 5), room = false) }
+            h.playerTakes(player, id, 5)
+            assertEquals(5, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+            h.hopperTakes(UUID.randomUUID(), FakeStack(Material.DIAMOND_BLOCK, 5))
+            assertTrue(alerts.isEmpty())
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `a copy that merges into another stack is still a copy`() = runBlocking {
+        val h = Harness()
+        try {
+            val alerts = h.collectAlerts()
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val copied = UUID.randomUUID()
+            h.playerTakes(player, copied, 6)
+            assertEquals(6, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+
+            // Through two stacks, so it has to be followed from one to the next.
+            val middle = UUID.randomUUID()
+            val last = UUID.randomUUID()
+            h.merge(copied, 6, middle, 3)
+            h.merge(middle, 9, last, 10)
+            h.playerTakes(player, last, 19)
+            assertEquals(6 + 13, h.storage.getBalance(alice, Material.DIAMOND_BLOCK), "only the honest part of the stack counts")
+
+            val fresh = UUID.randomUUID()
+            h.merge(copied, 6, fresh, 1)
+            h.hopperTakes(fresh, FakeStack(Material.DIAMOND_BLOCK, 7))
+            assertEquals(listOf(6), alerts.map { it.excess })
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun `honest stacks that merge are credited in full, and copies of them are noticed later`() = runBlocking {
+        val h = Harness()
+        try {
+            val alice = UUID.randomUUID()
+            val (player, _) = h.fakePlayer(alice, "Alice")
+            val source = UUID.randomUUID()
+            val target = UUID.randomUUID()
+            h.merge(source, 5, target, 5)
+            h.playerTakes(player, target, 10)
+            assertEquals(10, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+            h.playerTakes(player, source, 5)
+            assertEquals(10, h.storage.getBalance(alice, Material.DIAMOND_BLOCK))
+        } finally {
+            h.close()
+        }
+    }
+
     @Test
     fun `items merging into a stack while part of it is picked up are not copies`() = runBlocking {
         val h = Harness()

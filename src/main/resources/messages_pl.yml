@@ -32,6 +32,7 @@ alerts:
     disconnect-action: "Akcja po wyjściu"
   balance-discrepancy: "Posiada {actual}, ale tylko {expected} ma potwierdzenie ({excess} nadwyżki)"
   entity-dupe: "Podniesiono dokładną kopię przedmiotu podniesionego już {seconds}s wcześniej"
+  entity-dupe-world: "Lej lub mob w {where} zabrał dokładną kopię {excess} {material} należących do {owner}, podniesioną już {seconds}s wcześniej"
   drop-excess: "Podniesiono {excess} dodatkowych {material} ponad to, co wytworzyły pobliskie źródła ({source})"
   washed-surplus: "{excess} {material} bez zapisanego źródła zostało odłożone przed sprawdzeniem"
   world-stock: "{excess} {material} należące do {owner} wyjęto ze schowków ponad to, co włożono (ostatnio w {where})"

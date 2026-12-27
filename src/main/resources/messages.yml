@@ -47,6 +47,7 @@ alerts:
     disconnect-action: "Action after leaving"
   balance-discrepancy: "Carrying {actual}, but only {expected} are accounted for ({excess} extra)"
   entity-dupe: "Picked up an exact copy of an item already picked up {seconds}s earlier"
+  entity-dupe-world: "A hopper or mob at {where} took an exact copy of {excess} {material} belonging to {owner}, already picked up {seconds}s earlier"
   drop-excess: "Picked up {excess} extra {material} beyond what nearby sources produced ({source})"
   washed-surplus: "{excess} {material} had no recorded source and were stored away before a balance check"
   # More of one player's items came back out of chests, frames or the ground than they ever put

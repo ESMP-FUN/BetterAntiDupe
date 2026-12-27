@@ -5,6 +5,9 @@ The format follows [Common Changelog](https://common-changelog.org/) (with an Un
 
 ## [Unreleased]
 
+### Fixed
+- Notice copied ground items when a hopper or mob takes one of them, or when the copy merges into another stack.
+
 ## [5.0.1] - 2026-12-26
 
 *Closes ways to hide copied items, makes automatic removal safer, and stops several false alerts.*
