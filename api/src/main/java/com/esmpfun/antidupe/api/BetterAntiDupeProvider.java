@@ -4,15 +4,11 @@ import java.util.Optional;
 import org.bukkit.Bukkit;
 
 /**
- * Finds the running API. BetterAntiDupe registers it with Bukkit's services manager while it
- * enables and removes it when it disables.
+ * Looks up the running API through Bukkit's services manager.
  *
- * <p>Do not keep a cached {@link BetterAntiDupeApi} reference across plugin reloads. Call
- * {@link #find()} when needed, or refresh your reference using Bukkit's
- * {@code ServiceRegisterEvent} and {@code ServiceUnregisterEvent}.
- *
- * <p>Before calling methods added in a newer API level, compare
- * {@link BetterAntiDupeApi#apiLevel()}:
+ * <p>Do not keep a cached {@link BetterAntiDupeApi} across reloads. Call {@link #find()} when
+ * needed, or watch {@code ServiceRegisterEvent} and {@code ServiceUnregisterEvent}. Check
+ * {@link BetterAntiDupeApi#apiLevel()} before calling methods from a newer level:
  * <pre>{@code
  * BetterAntiDupeProvider.find().ifPresent(api -> {
  *     if (api.apiLevel() >= 4) {
@@ -29,9 +25,9 @@ public final class BetterAntiDupeProvider {
     }
 
     /**
-     * The running API.
+     * Returns the running API.
      *
-     * @throws IllegalStateException when BetterAntiDupe is not installed or not enabled
+     * @throws IllegalStateException if BetterAntiDupe is missing or disabled
      */
     public static BetterAntiDupeApi get() {
         return find().orElseThrow(() -> new IllegalStateException(
@@ -39,14 +35,15 @@ public final class BetterAntiDupeProvider {
                 + "and check isAvailable() first if it is optional."));
     }
 
-    /** The running API, or empty when BetterAntiDupe is not installed or not enabled. */
+    /** Returns the running API, or empty if BetterAntiDupe is missing or disabled. */
     public static Optional<BetterAntiDupeApi> find() {
         return Optional.ofNullable(Bukkit.getServicesManager().load(BetterAntiDupeApi.class));
     }
 
     /**
-     * True when BetterAntiDupe is enabled. Without the plugin installed this class is missing too,
-     * so an optional hook checks {@code isPluginEnabled("BetterAntiDupe")} before touching it.
+     * True when BetterAntiDupe is enabled. Optional hooks should check
+     * {@code isPluginEnabled("BetterAntiDupe")} first, since this class is missing without the
+     * plugin.
      */
     public static boolean isAvailable() {
         return find().isPresent();

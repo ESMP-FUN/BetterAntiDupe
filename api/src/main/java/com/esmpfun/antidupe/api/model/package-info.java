@@ -1,4 +1,4 @@
-/** Values the API hands out. All of them are immutable. */
+/** Immutable values returned by the API. */
 @NullMarked
 package com.esmpfun.antidupe.api.model;
 

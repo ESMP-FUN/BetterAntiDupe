@@ -5,13 +5,13 @@ import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Outcome of a balance check.
+ * Result of a balance check.
  *
- * @param player     the checked player's UUID
- * @param timestamp  epoch time in milliseconds when the check ran
- * @param skipped    true when the check could not run right now, see {@code skipReason}
- * @param skipReason why it was skipped, in English, or null when it ran
- * @param extra      every kind of item the player held more of than the record explains
+ * @param player     checked player's UUID
+ * @param timestamp  when the check ran, in epoch milliseconds
+ * @param skipped    true when the check did not run (see {@code skipReason})
+ * @param skipReason why it was skipped, in English, or null if it ran
+ * @param extra      materials held above the recorded amount
  * @since API level 1
  */
 public record CheckResult(
@@ -25,7 +25,7 @@ public record CheckResult(
         extra = List.copyOf(extra);
     }
 
-    /** True when the check ran and found more than the record explains. */
+    /** True when the check ran and found unexplained extra items. */
     public boolean foundExtra() {
         return !skipped && !extra.isEmpty();
     }

@@ -1,41 +1,40 @@
 package com.esmpfun.antidupe.api;
 
 /**
- * Entry point of the BetterAntiDupe API.
+ * Main entry point for the BetterAntiDupe API.
  *
- * <p>Methods that work only with IDs, counts or primitives are safe to call from any thread.
- * Methods that take a live Bukkit {@code ItemStack} or {@code Player} state their own thread
- * requirements.
+ * <p>Calls that only take IDs, counts, or materials work from any thread. Calls that take a live
+ * {@code ItemStack} or {@code Player} state their own thread rule.
  *
  * @since API level 1
  */
 public interface BetterAntiDupeApi {
 
-    /** Initial API release (ledger queries/grants/removals, ownership marks, suspects, and events). */
+    /** First API level: ledger grants, removals, and queries, owner marks, suspects, and events. */
     int API_LEVEL_1 = 1;
 
-    /** Added {@link OwnershipMarks#state(org.bukkit.inventory.ItemStack)}. */
+    /** Adds {@link OwnershipMarks#state(org.bukkit.inventory.ItemStack)}. */
     int API_LEVEL_2 = 2;
 
-    /** Added {@link ItemLedger#inspect(org.bukkit.entity.Player)} and {@code MarkState.RETIRED_KEY}. */
+    /** Adds {@link ItemLedger#inspect(org.bukkit.entity.Player)} and {@link com.esmpfun.antidupe.api.model.MarkState#RETIRED_KEY}. */
     int API_LEVEL_3 = 3;
 
     /**
-     * Added {@link #supports(int)}, batch/stack/quantity/transfer ledger methods,
-     * {@code DupeRemovalEvent#setAmount(int)}, and context getters on {@code DupeBlockedEvent}.
+     * Adds {@link #supports(int)}, stack, batch, quantity, and transfer ledger methods,
+     * {@link com.esmpfun.antidupe.api.event.DupeRemovalEvent#setAmount(int)}, and extra getters on
+     * {@link com.esmpfun.antidupe.api.event.DupeBlockedEvent}.
      */
     int API_LEVEL_4 = 4;
 
-    /** Raised whenever the API gains methods or events, so callers can check before using them. */
+    /** Current API level. Goes up whenever the API adds new methods, events, or enum values. */
     int API_LEVEL = API_LEVEL_4;
 
-    /** The {@link #API_LEVEL} of the BetterAntiDupe that is actually installed. */
+    /** The {@link #API_LEVEL} this server has installed. */
     int apiLevel();
 
     /**
-     * True when the installed BetterAntiDupe implements at least the given API level. Missing on
-     * installs below level 4, where calling it throws {@link NoSuchMethodError}; compare
-     * {@link #apiLevel()} when those must work too.
+     * True when this server runs at least {@code level}. Installs below level 4 lack this method
+     * and throw {@link NoSuchMethodError}, so check {@link #apiLevel()} if you support them.
      *
      * @since API level 4
      */
@@ -43,18 +42,18 @@ public interface BetterAntiDupeApi {
         return apiLevel() >= level;
     }
 
-    /** The installed BetterAntiDupe version, for example {@code "4.11.0"}. */
+    /** Running BetterAntiDupe version, such as {@code "5.0.1"}. */
     String pluginVersion();
 
-    /** False when item tracking could not start; the duping-machine protections still run. */
+    /** False when item tracking could not start. Dupe-machine protections still run. */
     boolean isTracking();
 
-    /** Recording and querying what players earned. */
+    /** Records and queries what players earned. */
     ItemLedger ledger();
 
-    /** Reading and removing the owner mark on items. */
+    /** Reads and clears owner marks on items. */
     OwnershipMarks ownership();
 
-    /** How suspicious players currently look. */
+    /** Checks how suspicious players look. */
     Suspects suspects();
 }

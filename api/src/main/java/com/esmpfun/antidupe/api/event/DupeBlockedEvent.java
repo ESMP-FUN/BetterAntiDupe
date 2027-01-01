@@ -11,14 +11,13 @@ import org.bukkit.event.HandlerList;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Fired when a protection is about to stop something. Cancel it to let that one action through,
- * for example an action your own menu plugin performs on purpose.
+ * Fired before a protection stops an action. Cancel it to let that one action through.
  *
- * <p>Outside Folia, this always fires on the main thread. On Folia, machine guards and
- * {@code REVERTED_PLACEMENT} fire on the thread that owns {@link #getLocation()}, while
- * {@code HIDDEN_MENU}, {@code DISCONNECT}, and {@code CONTAINER_DESYNC} fire on the thread that owns {@link #getPlayer()}.
- * For {@code CONTAINER_DESYNC}, {@link #getLocation()} may belong to a different region or world,
- * so check {@code Bukkit.isOwnedByCurrentRegion(Location)} before reading blocks there.
+ * <p>Fires on the main thread outside Folia. On Folia, machine guards and
+ * {@code REVERTED_PLACEMENT} fire on {@link #getLocation()}'s thread, while {@code HIDDEN_MENU},
+ * {@code DISCONNECT}, and {@code CONTAINER_DESYNC} fire on {@link #getPlayer()}'s thread. For
+ * {@code CONTAINER_DESYNC}, check {@code Bukkit.isOwnedByCurrentRegion(Location)} before reading
+ * blocks at {@link #getLocation()}.
  *
  * @since API level 1
  */
@@ -57,22 +56,23 @@ public final class DupeBlockedEvent extends Event implements Cancellable {
         this.detail = detail;
     }
 
+    /** Protection that caught the action. */
     public Protection getProtection() {
         return protection;
     }
 
-    /** The player involved, or null for machines nobody is directly operating. */
+    /** Player involved, or null when no player is directly tied to the action. */
     public @Nullable Player getPlayer() {
         return player;
     }
 
-    /** Where it happened. A copy, so changing it changes nothing. */
+    /** Copy of where it happened, so changing it does nothing. */
     public Location getLocation() {
         return location.clone();
     }
 
     /**
-     * The block or item material involved when known, or null.
+     * Block or item involved, or null if none.
      *
      * @since API level 4
      */
@@ -81,7 +81,7 @@ public final class DupeBlockedEvent extends Event implements Cancellable {
     }
 
     /**
-     * Short context string (for example the menu type or action name) when available, or null.
+     * Short extra detail, such as a menu type or action, or null.
      *
      * @since API level 4
      */
@@ -89,7 +89,7 @@ public final class DupeBlockedEvent extends Event implements Cancellable {
         return detail;
     }
 
-    /** True means the protection steps aside this once. */
+    /** True to let this one action through. */
     @Override
     public boolean isCancelled() {
         return cancelled;

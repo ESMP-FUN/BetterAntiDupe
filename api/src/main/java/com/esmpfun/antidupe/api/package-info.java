@@ -1,20 +1,18 @@
 /**
- * BetterAntiDupe public API. Get it with {@link com.esmpfun.antidupe.api.BetterAntiDupeProvider#get()}.
- * Events live in {@code com.esmpfun.antidupe.api.event}, and immutable value models live in
- * {@code com.esmpfun.antidupe.api.model}.
+ * Public API for BetterAntiDupe. Get it from
+ * {@link com.esmpfun.antidupe.api.BetterAntiDupeProvider#get()}. Events live in
+ * {@code com.esmpfun.antidupe.api.event} and values in {@code com.esmpfun.antidupe.api.model}.
  *
- * <h2>Versioning and compatibility policy</h2>
+ * <h2>Compatibility</h2>
  * <ul>
- *   <li>{@link com.esmpfun.antidupe.api.BetterAntiDupeApi#API_LEVEL} is raised whenever new types,
- *       methods, event getters, or enum constants are added. Check
- *       {@code apiLevel() >= N} before calling methods added in a newer level.</li>
- *   <li>Binary and source compatibility are preserved for existing methods within a major release
- *       line.</li>
- *   <li>New enum constants may be added to {@code AlertKind}, {@code Protection}, {@code Severity},
- *       or {@code MarkState} in future API levels, so always keep a {@code default} branch in
- *       {@code switch} statements and expressions.</li>
- *   <li>Methods or types marked {@code @Deprecated} remain functional for at least one minor
- *       release cycle before removal.</li>
+ *   <li>{@link com.esmpfun.antidupe.api.BetterAntiDupeApi#API_LEVEL} goes up whenever the API
+ *       adds types, methods, or enum values. Check {@code apiLevel() >= N} before using newer
+ *       additions.</li>
+ *   <li>Existing methods keep working without breaking changes within a major release.</li>
+ *   <li>Enums may gain new values in later levels, so keep a {@code default} branch when switching
+ *       on them.</li>
+ *   <li>Anything marked {@code @Deprecated} keeps working for at least one minor release before it
+ *       is removed.</li>
  * </ul>
  *
  * @since API level 1

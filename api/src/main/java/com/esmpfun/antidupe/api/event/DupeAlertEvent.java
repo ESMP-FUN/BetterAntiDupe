@@ -10,12 +10,11 @@ import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
 
 /**
- * Fired before an alert reaches staff, webhooks and automatic removal. Cancel it to drop the
- * alert completely, for example when your plugin knows the items are legitimate.
+ * Fired before an alert reaches staff, webhooks, or automatic removal. Cancel it to drop the alert
+ * completely, such as when your plugin knows the items are legitimate.
  *
- * <p>Always fired off the main thread. Listeners may run concurrently on background worker threads,
- * so hop back to the main thread (or the owning region thread on Folia) before calling Bukkit
- * world or inventory APIs.
+ * <p>Always fires off the main thread and may run concurrently. Hop back to the main thread (or
+ * owning region thread on Folia) before touching worlds or inventories.
  *
  * @since API level 1
  */
@@ -46,40 +45,42 @@ public final class DupeAlertEvent extends Event implements Cancellable {
         this.afterUncleanShutdown = afterUncleanShutdown;
     }
 
-    /** The player the alert is about. */
+    /** Player the alert is about. */
     public UUID getPlayerId() {
         return playerId;
     }
 
-    /** Their name as it was when the alert was raised. */
+    /** Player's name when the alert fired. */
     public String getPlayerName() {
         return playerName;
     }
 
-    /** The item involved, or AIR when the alert is not about one kind of item. */
+    /** Item involved, or {@code Material.AIR} when not tied to one material. */
     public Material getMaterial() {
         return material;
     }
 
+    /** What triggered the alert. */
     public AlertKind getKind() {
         return kind;
     }
 
+    /** How serious the alert is. */
     public Severity getSeverity() {
         return severity;
     }
 
-    /** How many items automatic removal may take back; 0 when nothing can be taken. */
+    /** How many items automatic removal may take, or 0 if none. */
     public int getExcess() {
         return excess;
     }
 
-    /** The alert text in English, as it appears in the console. */
+    /** Alert message in English, as logged to the console. */
     public String getDetails() {
         return details;
     }
 
-    /** True when the server crashed shortly before, which can cause this alert by itself. */
+    /** True when the server crashed shortly before, which can trigger this alert on its own. */
     public boolean isAfterUncleanShutdown() {
         return afterUncleanShutdown;
     }

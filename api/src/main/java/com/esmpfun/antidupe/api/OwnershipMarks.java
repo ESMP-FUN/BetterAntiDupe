@@ -6,51 +6,41 @@ import java.util.UUID;
 import org.bukkit.inventory.ItemStack;
 
 /**
- * The owner mark BetterAntiDupe keeps on tracked items. The mark is hidden from players' games
- * and signed with a key only the server holds, so a mark made anywhere else is not trusted.
+ * Hidden, server-signed owner marks on tracked items. Marks made outside this server are not
+ * trusted.
  *
- * <p>Plugins that copy items from a template (shop displays, kits saved from someone's
- * inventory, crate previews) should {@link #strip(ItemStack)} the copy, or every copy carries
- * the original holder's mark.
- *
- * <p>All methods read (and {@link #strip(ItemStack)} modifies) {@code ItemMeta} and nested
- * container {@code BlockStateMeta} synchronously on the calling thread. Pass live inventory
- * stacks only from their owning thread (the main thread on Paper/Spigot, or the owning
- * entity/region thread on Folia), or clone them on that thread first.
+ * <p>Call {@link #strip(ItemStack)} on clones used as templates (shop displays, saved kits, crate
+ * previews) so copies do not carry the original player's mark. All methods touch {@code ItemMeta}
+ * on the calling thread, so pass live inventory stacks only on their owning thread (main thread on
+ * Paper/Spigot, entity or region thread on Folia), or clone them first.
  *
  * @since API level 1
  */
 public interface OwnershipMarks {
 
     /**
-     * The player this item is marked as belonging to, if the mark is trusted.
-     * Returns empty when {@link BetterAntiDupeApi#isTracking()} is {@code false}.
-     * Must be called on the stack's owning thread for live inventory items.
+     * Trusted owner of {@code stack}, or empty if unmarked, untrusted, or tracking is off. Call on
+     * the stack's owning thread.
      */
     Optional<UUID> owner(ItemStack stack);
 
     /**
-     * True when the item carries a trusted owner mark.
-     * Returns {@code false} when {@link BetterAntiDupeApi#isTracking()} is {@code false}.
-     * Must be called on the stack's owning thread for live inventory items.
+     * True when {@code stack} carries a trusted owner mark, or false when tracking is off. Call on
+     * the stack's owning thread.
      */
     boolean isMarked(ItemStack stack);
 
     /**
-     * What the item's mark looks like: signed, from before signing, faked, or signed elsewhere.
-     * Returns {@link MarkState#NONE} when {@link BetterAntiDupeApi#isTracking()} is {@code false}
-     * because the signing key is not loaded.
-     * Must be called on the stack's owning thread for live inventory items.
+     * State of {@code stack}'s mark, or {@link MarkState#NONE} when tracking is off. Call on the
+     * stack's owning thread.
      *
      * @since API level 2
      */
     MarkState state(ItemStack stack);
 
     /**
-     * Removes the owner mark from this stack in place, including marks under older names and
-     * nested containers. Still clears configured primary and legacy keys and their signatures
-     * when {@link BetterAntiDupeApi#isTracking()} is {@code false}.
-     * Must be called on the stack's owning thread for live inventory items.
+     * Clears owner marks and signatures from {@code stack} in place, including older mark names
+     * and nested containers. Still works when tracking is off. Call on the stack's owning thread.
      */
     void strip(ItemStack stack);
 }

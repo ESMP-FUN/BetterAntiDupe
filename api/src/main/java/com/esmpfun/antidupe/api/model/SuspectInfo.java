@@ -5,12 +5,14 @@ import java.util.UUID;
 import org.bukkit.Material;
 
 /**
- * What was found on a suspect.
+ * Summary of what was found on a suspect.
  *
- * @param violations  how many times they were flagged
- * @param firstFlagged when they were first flagged, in epoch milliseconds
- * @param lastFlagged  when they were last flagged, in epoch milliseconds
- * @param totalExcess  extra items found across their recent flags, per item
+ * @param player       player's UUID
+ * @param name         player's last known name
+ * @param violations   times flagged
+ * @param firstFlagged first flag time, in epoch milliseconds
+ * @param lastFlagged  latest flag time, in epoch milliseconds
+ * @param totalExcess  extra items across recent flags, per material
  * @since API level 1
  */
 public record SuspectInfo(

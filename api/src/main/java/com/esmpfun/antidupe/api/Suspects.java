@@ -5,18 +5,18 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Read-only view of how suspicious players look. Staff decisions stay with staff.
+ * Read-only view of player suspicion.
  *
  * @since API level 1
  */
 public interface Suspects {
 
-    /** Current suspicion from 0 (none) to 100 (certain). It fades over time. */
+    /** Suspicion score from 0 (none) to 100 (certain), which fades over time. */
     double suspicion(UUID player);
 
-    /** True when the player is on the suspect list that {@code /adp ledger suspects} shows. */
+    /** True when the player is on the {@code /adp ledger suspects} list. */
     boolean isSuspect(UUID player);
 
-    /** What was found on a suspect, or empty when they are not on the list. */
+    /** Details recorded for a suspect, or empty if they are not listed. */
     Optional<SuspectInfo> info(UUID player);
 }

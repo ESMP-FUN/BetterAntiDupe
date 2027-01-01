@@ -12,16 +12,17 @@ import org.bukkit.inventory.ItemStack;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The record of what each player earned. Items that reach a player through normal play are
- * recorded automatically; only items your plugin hands out or takes away outside of that need
- * the record methods below.
+ * Tracks what each player earned. Normal play is recorded on its own. Use the {@code record*}
+ * methods only for items your plugin gives, takes, or moves.
  *
- * <p>Futures complete off the main thread and complete exceptionally if the underlying storage
- * backend fails. Hop back before touching the world.
+ * <p>Every {@code source} label has formatting and control codes stripped, is trimmed, and is
+ * capped at 64 characters. Returned futures finish off the main thread and fail if storage fails,
+ * so hop back before touching the world. Pass live inventory stacks only on their owning thread
+ * (main thread on Paper/Spigot, entity or region thread on Folia), or clone them first.
  *
- * <p>When {@link BetterAntiDupeApi#isTracking()} is {@code false}, record methods complete
- * immediately as no-ops (after validating arguments), {@link #balance(UUID, Material)} returns
- * {@code 0}, {@link #balances(UUID)} returns an empty map, and {@link #check(Player)} and
+ * <p>When {@link BetterAntiDupeApi#isTracking()} is {@code false}, {@code record*} methods check
+ * arguments and do nothing, {@link #balance(UUID, Material)} returns {@code 0},
+ * {@link #balances(UUID)} returns an empty map, and {@link #check(Player)} and
  * {@link #inspect(Player)} return a skipped {@link CheckResult}.
  *
  * @since API level 1
@@ -29,138 +30,122 @@ import org.jspecify.annotations.Nullable;
 public interface ItemLedger {
 
     /**
-     * True when this kind of item is watched. Untracked items need no recording at all.
+     * True when this material is tracked. Untracked items need no recording.
      *
      * @since API level 1
      */
     boolean isTracked(Material material);
 
     /**
-     * Every kind of item currently watched. Returns an unmodifiable snapshot.
+     * All currently tracked materials, as an unmodifiable set.
      *
      * @since API level 1
      */
     Set<Material> trackedMaterials();
 
     /**
-     * Declares items your plugin gave a player (a reward, a shop sale, a kit), so carrying them
-     * is never treated as a dupe. Call it once per handout. Untracked materials and an
-     * {@code amount} of {@code 0} are ignored. Control and formatting codes are stripped from
-     * {@code source}, and it is trimmed and capped at 64 characters.
+     * Credits items your plugin gave a player, such as a reward, kit, or shop purchase. Call once
+     * per handout with the amount actually given. Ignores untracked materials and {@code 0}.
      *
-     * @param source short label that shows in the player's history, for example {@code "MyShop"}
+     * @param source short label shown in history, such as {@code "MyShop"}
      * @throws IllegalArgumentException if {@code amount} is negative or {@code source} is blank
-     *     after sanitization
+     *     after cleaning
      * @since API level 1
      */
     CompletableFuture<@Nullable Void> recordGrant(UUID player, Material material, int amount, String source);
 
     /**
-     * Declares an item stack your plugin gave a player, signs/marks the tracked item (and any
-     * tracked items nested inside shulker boxes, bundles, block containers, or sulfur cube
-     * buckets) to {@code player} in place, and credits all tracked counts in the ledger.
+     * Marks {@code stack} and any nested tracked items (in shulker boxes, bundles, containers, or
+     * sulfur cube buckets) for {@code player} in place, then credits their counts. Ignores
+     * {@code null} and air stacks, and leaves faked marks alone while reporting them.
      *
-     * <p>Call this before the stack goes into an inventory: {@code Inventory.addItem} and
-     * {@code setItem} store a copy, so marking your own stack afterwards leaves the player's item
-     * unmarked. When only part of a stack may fit, use the amount overload with what was added.
+     * <p>Call on the stack's owning thread before putting it in an inventory, since {@code addItem}
+     * and {@code setItem} store a copy. If only part of a stack fits, use the amount overload.
      *
-     * <p>Reads and modifies {@code stack} synchronously on the calling thread, so pass a live
-     * inventory stack only from its owning thread (main thread on Paper/Spigot, or owning
-     * entity/region thread on Folia). {@code null} and air stacks are ignored. Forged marks are
-     * left untouched and reported rather than overwritten.
-     *
-     * @param source short label that shows in the player's history
-     * @throws IllegalArgumentException if {@code source} is blank after sanitization
+     * @param source short label shown in history
+     * @throws IllegalArgumentException if {@code source} is blank after cleaning
      * @since API level 4
      */
     CompletableFuture<@Nullable Void> recordGrant(UUID player, @Nullable ItemStack stack, String source);
 
     /**
-     * Declares multiple tracked material grants for a player in one call (for example a kit or
-     * crate payout). Untracked materials and {@code 0} amounts are ignored.
+     * Credits several materials for a player in one call, such as a kit or crate payout. Ignores
+     * untracked materials and {@code 0} amounts.
      *
-     * @param source short label that shows in the player's history
-     * @throws IllegalArgumentException if any quantity is negative or {@code source} is blank
-     *     after sanitization
+     * @param source short label shown in history
+     * @throws IllegalArgumentException if any amount is negative or {@code source} is blank after
+     *     cleaning
      * @since API level 4
      */
     CompletableFuture<@Nullable Void> recordGrants(UUID player, Map<Material, Integer> grants, String source);
 
     /**
-     * Declares items your plugin took out of a player's inventory (a sell shop, a custom recipe,
-     * a tax). Pass the stacks exactly as they were removed: only items marked as this player's
-     * are counted, including ones nested inside other items. {@code null} and air entries
-     * are safely ignored, so {@code Arrays.asList(inventory.getContents())} can be passed
-     * directly. Reads the stacks synchronously on the calling thread, so live inventory stacks
-     * must be passed from their owning thread (the main thread on Paper/Spigot, or the owning
-     * entity/region thread on Folia) or cloned there first. Once this returns, the passed stacks
-     * may be changed. Control and formatting codes are stripped from {@code source}, and it is
-     * trimmed and capped at 64 characters.
+     * Takes items your plugin removed from a player off their record, such as in a sell shop,
+     * recipe, or tax. Counts only items marked as theirs, including nested ones, and ignores
+     * {@code null} and air entries.
      *
-     * @param source short label that shows in the player's history
-     * @throws IllegalArgumentException if {@code source} is blank after sanitization
+     * <p>Reads the stacks right away on the calling thread, so pass live stacks on their owning
+     * thread. Once this returns, you can change the stacks freely.
+     *
+     * @param source short label shown in history
+     * @throws IllegalArgumentException if {@code source} is blank after cleaning
      * @since API level 1
      */
     CompletableFuture<@Nullable Void> recordRemoval(UUID player, Collection<@Nullable ItemStack> removed, String source);
 
     /**
-     * Declares a quantity-based removal of a tracked material from a player's record (for example
-     * virtual or offline storage removals). Untracked materials and an {@code amount} of {@code 0}
-     * are ignored.
+     * Takes a fixed amount of a material off a player's record, such as for virtual or offline
+     * storage. Ignores untracked materials and {@code 0}.
      *
-     * @param source short label that shows in the player's history
+     * @param source short label shown in history
      * @throws IllegalArgumentException if {@code amount} is negative or {@code source} is blank
-     *     after sanitization
+     *     after cleaning
      * @since API level 4
      */
     CompletableFuture<@Nullable Void> recordRemoval(UUID player, Material material, int amount, String source);
 
     /**
-     * Transfers tracked items from one player to another (trade, auction house, or mail).
+     * Moves tracked items from {@code from} to {@code to}, such as in a trade, auction, or mail.
+     * Takes {@code from}'s marked items off their record, re-marks valid tracked items and nested
+     * contents to {@code to} in place, and credits {@code to}.
      *
-     * <p>Synchronously tallies stacks owned by {@code from} (to debit {@code from}) and all
-     * non-forged tracked stacks (to credit {@code to}), re-marks non-forged tracked items and
-     * nested contents to {@code to} in place, and skips forged marks without overwriting them,
-     * reporting them against {@code from}. Stacks that still carry a third player's mark come off
-     * that player's record as far as they are on it. Call on the stacks' owning thread for live
-     * inventory stacks. When {@code from} equals {@code to}, this validates {@code source} and does nothing.
+     * <p>Ignores {@code null} and air entries, leaves faked marks alone while reporting them
+     * against {@code from}, and settles any third player's mark off their record. Call on the
+     * stacks' owning thread. Checks {@code source} and does nothing when {@code from} and
+     * {@code to} are the same.
      *
-     * @param source short label that shows in both players' histories
-     * @throws IllegalArgumentException if {@code source} is blank after sanitization
+     * @param source short label shown in both players' histories
+     * @throws IllegalArgumentException if {@code source} is blank after cleaning
      * @since API level 4
      */
     CompletableFuture<@Nullable Void> recordTransfer(UUID from, UUID to, Collection<@Nullable ItemStack> stacks, String source);
 
     /**
-     * What the record says the player should hold of one item.
+     * How many of this material the player's record expects them to hold.
      *
      * @since API level 1
      */
     CompletableFuture<Integer> balance(UUID player, Material material);
 
     /**
-     * What the record says the player should hold, per tracked item. Returns an unmodifiable snapshot.
+     * Expected counts for every tracked material the player has, as an unmodifiable map.
      *
      * @since API level 1
      */
     CompletableFuture<Map<Material, Integer>> balances(UUID player);
 
     /**
-     * Runs a full balance check on an online player and reports what it found.
-     *
-     * <p>Unlike {@link #inspect(Player)}, this may heal negative records, sign older marks, raise
-     * alerts, update suspicion, and trigger automatic removal when configured. It respects the
-     * configured per-player cooldown. Safe to call from any thread.
+     * Runs a full balance check on an online player from any thread. Respects the per-player
+     * cooldown and may heal negative balances, sign old marks, raise alerts, update suspicion, and
+     * remove extra items.
      *
      * @since API level 1
      */
     CompletableFuture<CheckResult> check(Player player);
 
     /**
-     * Runs a read-only balance check on an online player and reports what it found.
-     *
-     * <p>Ignores the per-player cooldown and writes nothing, signs nothing, alerts nobody, removes
-     * nothing, and leaves suspicion unchanged. Safe to call from any thread.
+     * Runs a read-only balance check on an online player from any thread. Ignores the cooldown and
+     * leaves records, marks, alerts, items, and suspicion alone.
      *
      * @since API level 3
      */

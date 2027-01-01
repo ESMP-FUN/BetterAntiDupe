@@ -9,11 +9,11 @@ import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;
 
 /**
- * Fired just before automatic removal takes duped items from a player (only when
- * {@code auto_delete_dupes} is on and {@code shadow_mode} is off). Cancel it to leave the items where they are, or lower the
- * quantity with {@link #setAmount(int)}.
+ * Fired before automatic removal takes extra items from a player (when {@code auto_delete_dupes} is
+ * on and {@code shadow_mode} is off). Cancel it to leave them alone, or lower the count with
+ * {@link #setAmount(int)}.
  *
- * <p>Fired on the player's own thread (the main thread outside Folia).
+ * <p>Fires on the player's owning thread (main thread outside Folia).
  *
  * @since API level 1
  */
@@ -36,15 +36,18 @@ public final class DupeRemovalEvent extends Event implements Cancellable {
         this.severity = Objects.requireNonNull(severity, "severity");
     }
 
+    /** Player items will be taken from. */
     public Player getPlayer() {
         return player;
     }
 
+    /** Material being removed. */
     public Material getMaterial() {
         return material;
     }
 
-    /** The original maximum amount BetterAntiDupe planned to remove before listeners ran.
+    /**
+     * Starting amount before any listener lowered it.
      *
      * @since API level 4
      */
@@ -52,14 +55,14 @@ public final class DupeRemovalEvent extends Event implements Cancellable {
         return originalAmount;
     }
 
-    /** The most it will take; fewer when the player no longer holds that many marked items. */
+    /** Most items it will take, or fewer if the player holds less. */
     public int getAmount() {
         return amount;
     }
 
     /**
-     * Adjusts how many items will be removed, clamped to {@code 0..getOriginalAmount()}.
-     * Setting {@code 0} leaves all items untouched.
+     * Lowers how many items it will take, kept between {@code 0} and {@link #getOriginalAmount()}.
+     * Use {@code 0} to take nothing.
      *
      * @since API level 4
      */
@@ -67,7 +70,7 @@ public final class DupeRemovalEvent extends Event implements Cancellable {
         this.amount = Math.max(0, Math.min(originalAmount, amount));
     }
 
-    /** Severity of the alert that led to the removal. */
+    /** Severity of the alert behind this removal. */
     public Severity getSeverity() {
         return severity;
     }

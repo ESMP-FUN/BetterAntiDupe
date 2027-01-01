@@ -1,23 +1,23 @@
 package com.esmpfun.antidupe.api.model;
 
 /**
- * What an item's owner mark looks like to this server. New states may be added later.
+ * State of an item's owner mark. New states may be added later, so keep a {@code default} branch.
  *
  * @since API level 2
  */
 public enum MarkState {
-    /** The item carries no owner mark. */
+    /** No owner mark. */
     NONE,
-    /** Signed by this server or its network, so the owner is trusted. */
+    /** Signed by this server or network. Trusted. */
     SIGNED,
-    /** Made before signing was switched on. Trusted or not depending on the server's settings. */
+    /** Marked before signing was turned on. Trusted only if settings allow it. */
     UNSIGNED,
-    /** The signature does not match: the mark was faked. Not trusted. */
+    /** Faked mark with a bad signature. Not trusted. */
     FORGED,
-    /** Signed with a key this server does not have, usually an item from another server. Not trusted. */
+    /** Signed with an unknown key, such as from another server. Not trusted. */
     OTHER_KEY,
     /**
-     * Signed with a key this server intentionally retired during key rotation. Not trusted.
+     * Signed with a retired key. Not trusted.
      *
      * @since API level 3
      */
